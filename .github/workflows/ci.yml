@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - dev
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  # make ci is the whole set a contributor runs locally: lint (go mod tidy -diff, go vet on Linux
+  # and macOS, go fix -diff, shellcheck, govulncheck), format, test and build, which cross-builds
+  # sluice for darwin/amd64 and darwin/arm64, over every module of go.work. It needs no KVM, Docker
+  # or root.
+  ci:
+    # A hosted runner label cannot be pinned. It names the version, and the step below records
+    # what it resolved to. Moved by: the PM, when GitHub announces the label's retirement.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      # Moved by Dependabot (.github/dependabot.yml), which proposes the bump of each pinned action
+      # SHA.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            **/go.sum
+      - name: Record the toolchain and the runner this run resolved
+        run: |
+          go version
+          test -n "$ImageOS" || { echo "ImageOS is empty"; exit 1; }
+          test -n "$ImageVersion" || { echo "ImageVersion is empty"; exit 1; }
+          echo "runner image: $ImageOS $ImageVersion"
+      # TEST_TIMEOUT bounds each package's tests below the job's timeout: a test that hangs fails its
+      # package with every goroutine printed, instead of the job being cancelled with no log.
+      - name: Run the whole check set
+        env:
+          TEST_TIMEOUT: 15m
+        run: make ci

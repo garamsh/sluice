@@ -1,0 +1,330 @@
+name: release
+
+# A pushed tag v* builds the release assets with `make release`, publishes them to the release store
+# under <prefix>/<tag>/ of an S3-compatible bucket, at the address RELEASES_PUBLIC_URL serves, and
+# pushes the container image <IMAGE_REPOSITORY>:<tag> for linux/amd64 and linux/arm64.
+# workflow_dispatch repeats a run for a tag that already exists. The store, the registry, their
+# addresses and the secrets that write to them are settings (the env block below), and no step names
+# a vendor. The secrets are the environment `releases`'s, which only a v* tag deploys to
+# (garamsh/garam#3015 puts them in).
+#
+# The assets are a tarball of sluice for linux and darwin on amd64 and arm64, which a PC runs on its
+# own, and the .deb, .rpm and .pkg.tar.zst of sluice for linux on amd64 and arm64; SHA256SUMS lists
+# them. garam's desktop app and mvmd's install bundles take a release by its tag (docs/adr/0001).
+#
+# A release carries the tags of the two library modules too: egressapi and sealed are Go modules in
+# subdirectories, and Go resolves their versions from the tags egressapi/<tag> and sealed/<tag>. The
+# build fails unless both exist and name the same commit as <tag>, and unless the go.mod files
+# require the libraries at <tag>, so a release never goes out beside a library version a client
+# cannot fetch. The three tags are pushed together.
+#
+# A tag with "-" in its name (v0.1.0-dev.1 or v0.1.0-rc.1) is a pre-release. The publish job signs
+# SHA256SUMS with cosign, keyless through this workflow's OIDC identity, and attests the provenance
+# of every asset in it. The packages carry no OpenPGP signature yet: that needs the project's
+# signing key as a secret (garamsh/garam#3015).
+#
+# A tag publishes once. A run for a tag whose SHA256SUMS is published compares the new build's with
+# it: if they agree it uploads, signs and attests nothing more, and if they differ it fails.
+#
+# Moved by (every pin below): Dependabot (.github/dependabot.yml) proposes the bump of each action
+# SHA. The cosign version is moved by the PM, when an advisory is published for it and at each Go
+# minor release.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The existing tag to build and publish, for example v0.1.0-dev.1"
+        required: true
+        type: string
+
+permissions: read-all
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  # Where a release is put and where it is read: an S3-compatible store, addressed by path, and the
+  # public address its objects are served at, and the repository the image is pushed to. They are
+  # settings, repository or environment variables, and the values here are the ones that stand when
+  # none is set. The secrets are RELEASES_ACCESS_KEY_ID and RELEASES_SECRET_ACCESS_KEY, a key pair
+  # that may only write under the prefix, and REGISTRY_USERNAME and REGISTRY_PASSWORD, which may push
+  # to IMAGE_REPOSITORY.
+  RELEASES_ENDPOINT: ${{ vars.RELEASES_ENDPOINT || 'https://s3.garam.sh' }}
+  RELEASES_BUCKET: ${{ vars.RELEASES_BUCKET || 'releases' }}
+  RELEASES_PREFIX: ${{ vars.RELEASES_PREFIX || 'sluice' }}
+  RELEASES_REGION: ${{ vars.RELEASES_REGION || 'us-east-1' }}
+  RELEASES_PUBLIC_URL: ${{ vars.RELEASES_PUBLIC_URL || 'https://dl.garam.sh' }}
+  IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY || 'registry.garam.sh/sluice' }}
+  # The S3 client: the region the store signs for, the checksums an operation requires and no more,
+  # and no lookup of an instance's credentials.
+  AWS_DEFAULT_REGION: ${{ vars.RELEASES_REGION || 'us-east-1' }}
+  AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+  AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+  AWS_EC2_METADATA_DISABLED: "true"
+
+jobs:
+  build:
+    # A hosted runner label cannot be pinned. It names the version, and the first steps record what
+    # it resolved to. Moved by: the PM, when GitHub announces the label's retirement.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+    steps:
+      - name: Check the tag names a file
+        run: |
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z][0-9A-Za-z.]*)?$'; then
+            echo "release: the tag $TAG is not v and a semantic version" >&2
+            exit 1
+          fi
+
+      - name: Record what the runner resolved to
+        run: |
+          test -n "$ImageOS" || { echo "ImageOS is empty"; exit 1; }
+          test -n "$ImageVersion" || { echo "ImageVersion is empty"; exit 1; }
+          echo "runner image: $ImageOS $ImageVersion"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - name: Record the commit built
+        id: commit
+        run: |
+          commit=$(git rev-parse HEAD)
+          echo "release: $TAG is commit $commit"
+          echo "commit=$commit" >>"$GITHUB_OUTPUT"
+
+      # The libraries' tags are read from the repository and not from the checkout, which holds one
+      # tag. An annotated tag is followed to the commit it names.
+      - name: Check the libraries' tags name the same commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ steps.commit.outputs.commit }}
+        run: |
+          for lib in egressapi sealed; do
+            ref=$(gh api "repos/$GH_REPO/git/ref/tags/$lib/$TAG" --jq '.object.type + " " + .object.sha') \
+              || { echo "release: the tag $lib/$TAG does not exist; push it with $TAG" >&2; exit 1; }
+            set -- $ref
+            if [ "$1" = tag ]; then
+              set -- commit "$(gh api "repos/$GH_REPO/git/tags/$2" --jq .object.sha)"
+            fi
+            if [ "$2" != "$COMMIT" ]; then
+              echo "release: $lib/$TAG is $2 and $TAG is $COMMIT; they name one commit" >&2
+              exit 1
+            fi
+            echo "release: $lib/$TAG and $TAG both name $COMMIT"
+          done
+
+      # A module that requires egressapi gets sealed at the version egressapi's go.mod names, so the
+      # go.mod files name the libraries at the tag they are released with.
+      - name: Check the go.mod files require the libraries at the tag
+        run: |
+          check() {
+            grep -Eq "^[[:space:]]*(require[[:space:]]+)?github.com/garamsh/sluice/$2 $TAG\$" "$1" \
+              || { echo "release: $1 does not require github.com/garamsh/sluice/$2 at $TAG" >&2; exit 1; }
+            echo "release: $1 requires $2 $TAG"
+          }
+          check go.mod egressapi
+          check go.mod sealed
+          check egressapi/go.mod sealed
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          cache-dependency-path: |
+            **/go.sum
+
+      # The checks of a contributor's tree, before any asset is built from it.
+      - name: Check the tree
+        env:
+          TEST_TIMEOUT: 15m
+        run: make ci
+
+      - name: Build the release assets
+        run: make release VERSION="$TAG"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: build/release/
+          if-no-files-found: error
+          retention-days: 7
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-context
+          path: build/image/
+          if-no-files-found: error
+          retention-days: 7
+
+  # The image holds the linux binaries the build job built, so it is the release's sluice. BuildKit
+  # copies each architecture's binary onto the pinned base; nothing is run in the image, so no
+  # emulator is needed for arm64.
+  image:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: releases
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-context
+          path: build/image
+
+      # Without the registry's secrets a pre-release builds the image and pushes nothing, with a
+      # notice; a release fails.
+      - name: Build and push the image
+        env:
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          docker buildx version
+          docker buildx create --use --name sluice
+          push=--push
+          if [ -z "$REGISTRY_USERNAME" ] || [ -z "$REGISTRY_PASSWORD" ]; then
+            case "$TAG" in
+              *-*) ;;
+              *) echo "release: the environment releases lacks the secrets REGISTRY_USERNAME and REGISTRY_PASSWORD, and $TAG is not a pre-release" >&2; exit 1 ;;
+            esac
+            echo "::notice::image: the secrets REGISTRY_USERNAME and REGISTRY_PASSWORD are not set, so the image of the pre-release $TAG is built and not pushed"
+            push=
+          else
+            printf '%s' "$REGISTRY_PASSWORD" | docker login "${IMAGE_REPOSITORY%%/*}" --username "$REGISTRY_USERNAME" --password-stdin
+          fi
+          docker buildx build --platform linux/amd64,linux/arm64 --file packaging/image/Dockerfile \
+            --tag "$IMAGE_REPOSITORY:$TAG" --metadata-file image.json $push .
+          digest=$(jq -r '."containerimage.digest"' image.json)
+          echo "image: $IMAGE_REPOSITORY:$TAG is $digest" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # The environment holds the secrets of the release store, which only a v* tag may use (its
+    # deployment rule). A run for a tag by workflow_dispatch is the tag's too.
+    environment: releases
+    permissions:
+      # id-token: the keyless signature and the provenance attestation are made with this run's
+      # OIDC token. attestations: the attestation is stored with the repository.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: release
+
+      # The 10 assets and their SHA256SUMS and nothing else. The cosign bundle is added below, and
+      # is not in SHA256SUMS because it signs it.
+      - name: Check the assets against SHA256SUMS
+        working-directory: release
+        run: |
+          sha256sum --check SHA256SUMS
+          n=$(ls | wc -l)
+          listed=$(wc -l <SHA256SUMS)
+          echo "release: $n file(s), SHA256SUMS lists $listed"
+          [ "$n" -eq 11 ] && [ "$listed" -eq 10 ] || { echo "release: expected 10 assets and SHA256SUMS" >&2; exit 1; }
+
+      # SHA256SUMS is the last file a publication puts, so a tag with one is complete. It is read
+      # from the public address, which is what a user reads. If it is there it must be this build's,
+      # and then nothing is uploaded, signed or attested again; a run that stopped before SHA256SUMS
+      # is put leaves a tag that is published again, over what it put.
+      - name: Compare with the release already published for the tag
+        id: existing
+        run: |
+          mkdir published
+          url="$RELEASES_PUBLIC_URL/$RELEASES_PREFIX/$TAG/SHA256SUMS"
+          code=$(curl -sS --retry 3 -o published/SHA256SUMS -w '%{http_code}' "$url")
+          case "$code" in
+            404)
+              echo "release: $TAG has no release yet"
+              echo "identical=false" >>"$GITHUB_OUTPUT"
+              exit 0
+              ;;
+            200) ;;
+            *) echo "release: $url answered $code" >&2; exit 1 ;;
+          esac
+          if ! diff published/SHA256SUMS release/SHA256SUMS; then
+            echo "release: this build of $TAG differs from the published release in the lines above" >&2
+            exit 1
+          fi
+          echo "release: $TAG is already published and this build agrees with it; nothing to upload, sign or attest"
+          echo "identical=true" >>"$GITHUB_OUTPUT"
+
+      # cosign signs SHA256SUMS keyless: Fulcio issues a certificate for this workflow's OIDC
+      # identity, and the bundle holds the signature, the certificate and the Rekor entry. SHA256SUMS
+      # vouches for every other asset, so one signature covers the release.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: steps.existing.outputs.identical != 'true'
+        with:
+          cosign-release: "v3.1.6"
+
+      - name: Sign SHA256SUMS
+        if: steps.existing.outputs.identical != 'true'
+        working-directory: release
+        run: |
+          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          test -s SHA256SUMS.sigstore.json
+
+      # The SLSA provenance of every asset SHA256SUMS lists, stored with the repository.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.existing.outputs.identical != 'true'
+        with:
+          subject-checksums: release/SHA256SUMS
+
+      # Every file is put under <prefix>/<tag>/, SHA256SUMS last, as immutable: a tag is never put
+      # over. `aws s3 cp` of one file to a full key lists nothing, which the key could not do.
+      - name: Upload the release
+        if: steps.existing.outputs.identical != 'true'
+        working-directory: release
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.RELEASES_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RELEASES_SECRET_ACCESS_KEY }}
+        run: |
+          test -n "$AWS_ACCESS_KEY_ID" && test -n "$AWS_SECRET_ACCESS_KEY" \
+            || { echo "release: the environment releases lacks the secrets RELEASES_ACCESS_KEY_ID and RELEASES_SECRET_ACCESS_KEY" >&2; exit 1; }
+          aws --version
+          aws configure set default.s3.addressing_style path
+          put() {
+            aws s3 cp --endpoint-url "$RELEASES_ENDPOINT" --only-show-errors \
+              --cache-control 'public, max-age=31536000, immutable' \
+              "$1" "s3://$RELEASES_BUCKET/$RELEASES_PREFIX/$TAG/$1"
+            echo "release: uploaded $RELEASES_PREFIX/$TAG/$1"
+          }
+          for f in *; do
+            case "$f" in
+              SHA256SUMS | SHA256SUMS.sigstore.json) ;;
+              *) put "$f" ;;
+            esac
+          done
+          put SHA256SUMS.sigstore.json
+          put SHA256SUMS
+
+      # What a user is told to check: a file is the one SHA256SUMS lists, and SHA256SUMS the one this
+      # workflow signed. The first run of a tag is checked from outside by this step.
+      - name: Check the published files
+        if: steps.existing.outputs.identical != 'true'
+        env:
+          WORKFLOW_REF: ${{ github.ref }}
+        run: |
+          mkdir check
+          for f in SHA256SUMS SHA256SUMS.sigstore.json; do
+            curl -fsS --retry 3 -o "check/$f" "$RELEASES_PUBLIC_URL/$RELEASES_PREFIX/$TAG/$f"
+          done
+          cmp check/SHA256SUMS release/SHA256SUMS
+          cosign verify-blob --bundle check/SHA256SUMS.sigstore.json \
+            --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com check/SHA256SUMS

@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/ca"
 	"github.com/garamsh/sluice/internal/provider"
@@ -67,6 +69,18 @@ type Config struct {
 	ListenSocket func(path string) (net.Listener, error)
 	// ControlSocket is the path of the control API's socket, which no workspace's socket may be.
 	ControlSocket string
+	// HTTPPort is the port of the transparent HTTP listener at the table's address, where the
+	// host's firewall sends a workspace's TCP port 80 (sluice ADR 0003): none when 0.
+	HTTPPort uint16
+	// TLSPort is the port of the transparent TLS listener at the table's address, where the host's
+	// firewall sends a workspace's TCP port 443: none when 0.
+	TLSPort uint16
+	// ListenTransparent opens a transparent listener at the table's address on port:
+	// ListenFreebind.
+	ListenTransparent func(addr netip.Addr, port uint16) (net.Listener, error)
+	// Meter makes the gateway's OpenTelemetry instruments (sluice ADR 0003): a meter that records
+	// nothing when nil.
+	Meter metric.Meter
 }
 
 // DefaultStateDir is the gateway's state directory, which systemd makes for sluice.service,
@@ -110,10 +124,12 @@ type Gateway struct {
 	meter     *meter
 	// records are what the host reads: counts of use, seals that did not open, LLM counts.
 	records *records
+	// tele counts what the records and log lines hold, as OpenTelemetry metrics.
+	tele *telemetry
 
-	mu          sync.Mutex // held while a table is set; guards listener, llmListener and sockets
-	listener    net.Listener
-	llmListener net.Listener
+	mu sync.Mutex // held while a table is set; guards tcp and sockets
+	// tcp are the listeners at the table's address.
+	tcp *tcpListeners
 	// sockets are the listeners of the workspaces' sockets, by path.
 	sockets map[string]openSocket
 }
@@ -166,8 +182,13 @@ func New(conf Config) *Gateway {
 	if conf.ListenSocket == nil {
 		conf.ListenSocket = ListenUnix
 	}
+	if conf.ListenTransparent == nil {
+		conf.ListenTransparent = func(addr netip.Addr, port uint16) (net.Listener, error) {
+			return ListenFreebind(netip.AddrPortFrom(addr, port))
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: newMeter(), records: newRecords(), sockets: map[string]openSocket{}}
+	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: newMeter(), records: newRecords(), tele: newTelemetry(conf.Meter), sockets: map[string]openSocket{}}
 	// An answer that redirects is the provider's answer, not a place to send a key or a token to.
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	transport := func() *http.Transport {
@@ -288,9 +309,9 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 		oldListen = old.Listen()
 	}
 	moved := rules.Listen() != oldListen
-	var l, ll net.Listener
+	var tcp *tcpListeners
 	if moved && rules.Listen().IsValid() {
-		if l, ll, err = g.listenTCP(rules.Listen()); err != nil {
+		if tcp, err = g.listenTCP(rules.Listen()); err != nil {
 			closeSockets(opened)
 			return err
 		}
@@ -307,18 +328,23 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 		if s.tag.llm {
 			g.serveLLMListener(s.l, path)
 		} else {
-			g.conns.Go(func() { g.accept(s.l, &s.tag) })
+			g.conns.Go(func() { g.accept(s.l, func(c net.Conn) { g.serve(c, &s.tag) }) })
 		}
 	}
 	if moved {
-		if g.listener != nil {
-			_ = g.listener.Close()
-			_ = g.llmListener.Close()
+		if g.tcp != nil {
+			_ = g.tcp.close()
 		}
-		g.listener, g.llmListener = l, ll
-		if l != nil {
-			g.conns.Go(func() { g.accept(l, nil) })
-			g.serveLLMListener(ll, ll.Addr().String())
+		g.tcp = tcp
+		if tcp != nil {
+			g.conns.Go(func() { g.accept(tcp.proxy, func(c net.Conn) { g.serve(c, nil) }) })
+			g.serveLLMListener(tcp.llm, tcp.llm.Addr().String())
+			if tcp.http != nil {
+				g.conns.Go(func() { g.accept(tcp.http, g.serveHTTP) })
+			}
+			if tcp.tls != nil {
+				g.conns.Go(func() { g.accept(tcp.tls, g.serveTLS) })
+			}
 		}
 	}
 	g.records.seals(g.conf.Now(), lacking)
@@ -344,18 +370,48 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 	return nil
 }
 
-// listenTCP opens the proxy's and the LLM listener's TCP listeners at addr, or neither.
-func (g *Gateway) listenTCP(addr netip.Addr) (net.Listener, net.Listener, error) {
-	l, err := g.conf.Listen(addr)
-	if err != nil {
-		return nil, nil, fmt.Errorf("listen at %v: %w", addr, err)
+// tcpListeners are the TCP listeners at the table's address: the proxy's and the LLM listener's,
+// and the transparent ones the gateway was configured with, nil when it was not.
+type tcpListeners struct {
+	proxy, llm, http, tls net.Listener
+}
+
+// close closes every listener of t.
+func (t *tcpListeners) close() error {
+	var err error
+	for _, l := range []net.Listener{t.proxy, t.llm, t.http, t.tls} {
+		if l != nil {
+			err = errors.Join(err, l.Close())
+		}
 	}
-	ll, err := g.conf.ListenLLM(addr)
-	if err != nil {
-		_ = l.Close()
-		return nil, nil, fmt.Errorf("listen for the LLM listener at %v: %w", addr, err)
+	return err
+}
+
+// listenTCP opens the proxy's, the LLM listener's and the configured transparent listeners at
+// addr, or none of them.
+func (g *Gateway) listenTCP(addr netip.Addr) (*tcpListeners, error) {
+	t := &tcpListeners{}
+	var err error
+	if t.proxy, err = g.conf.Listen(addr); err != nil {
+		return nil, fmt.Errorf("listen at %v: %w", addr, err)
 	}
-	return l, ll, nil
+	if t.llm, err = g.conf.ListenLLM(addr); err != nil {
+		_ = t.close()
+		return nil, fmt.Errorf("listen for the LLM listener at %v: %w", addr, err)
+	}
+	if g.conf.HTTPPort != 0 {
+		if t.http, err = g.conf.ListenTransparent(addr, g.conf.HTTPPort); err != nil {
+			_ = t.close()
+			return nil, fmt.Errorf("listen for transparent HTTP at %v: %w", addr, err)
+		}
+	}
+	if g.conf.TLSPort != 0 {
+		if t.tls, err = g.conf.ListenTransparent(addr, g.conf.TLSPort); err != nil {
+			_ = t.close()
+			return nil, fmt.Errorf("listen for transparent TLS at %v: %w", addr, err)
+		}
+	}
+	return t, nil
 }
 
 // serveLLMListener serves the LLM listener on l, which is at where, until l is closed.
@@ -521,10 +577,10 @@ func (g *Gateway) Health() egressapi.Health {
 		return egressapi.Health{}
 	}
 	h := egressapi.Health{Table: true, Workspaces: r.Workspaces()}
-	if g.listener == nil {
+	if g.tcp == nil {
 		return h
 	}
-	if ap, err := netip.ParseAddrPort(g.listener.Addr().String()); err == nil {
+	if ap, err := netip.ParseAddrPort(g.tcp.proxy.Addr().String()); err == nil {
 		h.Listen = ap
 	}
 	return h
@@ -537,8 +593,12 @@ func (g *Gateway) Close() error {
 	g.cancel()
 	// Closing the LLM server closes the LLM listeners it serves, the sockets' among them.
 	err := g.llm.Close()
-	if g.listener != nil {
-		err = errors.Join(err, g.listener.Close())
+	if g.tcp != nil {
+		// The LLM server closed the LLM listener already, so its second close is not an error.
+		_ = g.tcp.llm.Close()
+		g.tcp.llm = nil
+		err = errors.Join(err, g.tcp.close())
+		g.tcp = nil
 	}
 	for path, s := range g.sockets {
 		if s.tag.llm {
@@ -557,9 +617,8 @@ func (g *Gateway) Close() error {
 // acceptRetry is how long the gateway waits after an accept that failed before it accepts again.
 const acceptRetry = 100 * time.Millisecond
 
-// accept serves each connection l accepts until l is closed: l is the socket tag names, or the TCP
-// listener when tag is nil.
-func (g *Gateway) accept(l net.Listener, tag *socketTag) {
+// accept serves each connection l accepts with serve until l is closed.
+func (g *Gateway) accept(l net.Listener, serve func(net.Conn)) {
 	for {
 		c, err := l.Accept()
 		if errors.Is(err, net.ErrClosed) {
@@ -571,6 +630,6 @@ func (g *Gateway) accept(l net.Listener, tag *socketTag) {
 			time.Sleep(acceptRetry)
 			continue
 		}
-		g.conns.Go(func() { g.serve(c, tag) })
+		g.conns.Go(func() { serve(c) })
 	}
 }

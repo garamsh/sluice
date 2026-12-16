@@ -11,11 +11,18 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+	otelprom "go.opentelemetry.io/otel/exporters/prometheus"
+	"go.opentelemetry.io/otel/metric"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"github.com/garamsh/sluice/internal/ca"
 	"github.com/garamsh/sluice/internal/gateway"
@@ -35,6 +42,9 @@ func run() error {
 	llmPort := flag.Uint("llm-port", uint(gateway.DefaultLLMPort), "the TCP port of the LLM listener at the table's listen address")
 	state := flag.String("state", gateway.DefaultStateDir, "the directory, mode 0700, that keeps each workspace's CA")
 	keyDir := flag.String("keys", gateway.DefaultKeyDir, "the directory of the private keys secrets are sealed to, one PKCS#8 PEM file each, mode 0600")
+	httpPort := flag.Uint("transparent-http-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 80; 0 opens no transparent HTTP listener")
+	tlsPort := flag.Uint("transparent-tls-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 443; 0 opens no transparent TLS listener")
+	metricsAt := flag.String("metrics", "", "the TCP address, host:port, where the gateway's OpenTelemetry metrics are served for Prometheus at /metrics; empty serves none")
 	createKey := flag.Bool("create-key", false, "make an X25519 key in the --keys directory, PKCS#8 PEM, mode 0600, when it holds none, as a gateway run on its own on a PC needs")
 	flag.Parse()
 	proxyAt, err := port("proxy-port", *proxyPort)
@@ -42,6 +52,14 @@ func run() error {
 		return err
 	}
 	llmAt, err := port("llm-port", *llmPort)
+	if err != nil {
+		return err
+	}
+	httpAt, err := optionalPort("transparent-http-port", *httpPort)
+	if err != nil {
+		return err
+	}
+	tlsAt, err := optionalPort("transparent-tls-port", *tlsPort)
 	if err != nil {
 		return err
 	}
@@ -67,9 +85,15 @@ func run() error {
 		log.Error("egress refused a key", "err", err)
 	}
 	log.Info("keys", "dir", *keyDir, "ids", keys.IDs(held))
-	g := gateway.New(gateway.Config{Log: log, Authorities: ca.NewStore(*state), ControlSocket: *control,
+	meter, metricsSrv, err := serveMetrics(*metricsAt, log)
+	if err != nil {
+		return err
+	}
+	g := gateway.New(gateway.Config{Meter: meter, Log: log, Authorities: ca.NewStore(*state), ControlSocket: *control,
 		ProxyPort: proxyAt,
 		LLMPort:   llmAt,
+		HTTPPort:  httpAt,
+		TLSPort:   tlsAt,
 		Keys:      func() (map[string]*ecdh.PrivateKey, []error) { return keys.Load(*keyDir) }})
 	srv := &http.Server{Handler: g.ControlHandler(), ReadHeaderTimeout: 5 * time.Second}
 	errs := make(chan error, 1)
@@ -81,7 +105,11 @@ func run() error {
 	}
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return errors.Join(err, srv.Shutdown(sctx), g.Close())
+	err = errors.Join(err, srv.Shutdown(sctx), g.Close())
+	if metricsSrv != nil {
+		err = errors.Join(err, metricsSrv.Shutdown(sctx))
+	}
+	return err
 }
 
 // port returns the flag name's value as a TCP port, or an error when it is 0 or above 65535.
@@ -90,4 +118,51 @@ func port(name string, p uint) (uint16, error) {
 		return 0, fmt.Errorf("--%s %d is not a TCP port", name, p)
 	}
 	return uint16(p), nil
+}
+
+// optionalPort returns the flag name's value as a TCP port, 0 for none, or an error when it is
+// above 65535.
+func optionalPort(name string, p uint) (uint16, error) {
+	if p == 0 {
+		return 0, nil
+	}
+	return port(name, p)
+}
+
+// serveMetrics serves the gateway's OpenTelemetry metrics in Prometheus's format at /metrics on
+// addr, and returns the meter the gateway counts with and the server. An empty addr serves none,
+// and the gateway counts with no meter.
+func serveMetrics(addr string, log *slog.Logger) (metric.Meter, *http.Server, error) {
+	if addr == "" {
+		return nil, nil, nil
+	}
+	meter, h, err := metricsHandler()
+	if err != nil {
+		return nil, nil, err
+	}
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("listen for metrics at %s: %w", addr, err)
+	}
+	srv := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second}
+	go func() {
+		if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
+			log.Error("serve metrics", "err", err)
+		}
+	}()
+	log.Info("serving metrics", "listen", l.Addr().String())
+	return meter, srv, nil
+}
+
+// metricsHandler returns a meter and the handler that serves what it counts at /metrics in
+// Prometheus's format, from a registry of its own.
+func metricsHandler() (metric.Meter, http.Handler, error) {
+	reg := prometheus.NewRegistry()
+	exporter, err := otelprom.New(otelprom.WithRegisterer(reg))
+	if err != nil {
+		return nil, nil, fmt.Errorf("make the metrics exporter: %w", err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+	return sdkmetric.NewMeterProvider(sdkmetric.WithReader(exporter)).Meter("github.com/garamsh/sluice"), mux, nil
 }

@@ -157,4 +157,10 @@ The gateway logs to its standard error, one line per tunnel, request and refusal
 
 `journalctl -u sluice` on the Machine's host holds one line for each tunnel (`egress tunnel`), each request it forwarded (`egress request`) and each refusal (`egress refused`). Each line has the source address, `workspace=<the Machine's id>`, the method, the host and port, and the outcome. A forwarded request also names the secrets put in, as `secrets=[<caller>/<name>]`, and a refusal its status and reason. No line holds a value, a sealed value, a header value, a path or a query. The LLM listener adds a line for each request (`egress llm`, with the secret, the model, the status and the tokens), each limit hit (`egress llm limit`), and, once each minute ends, the minute's counts of each Machine, secret and model (`egress llm usage`: `requests`, `inputTokens`, `outputTokens` and `refused`). No line holds a prompt, an answer or the key.
 
+With `--metrics 127.0.0.1:9464`, the same counts are OpenTelemetry metrics at `http://127.0.0.1:9464/metrics` in Prometheus's format: `sluice_connections_total`, `sluice_secret_uses_total`, `sluice_llm_requests_total`, `sluice_llm_tokens_total` and `sluice_llm_limits_total`, by workspace and secret and never by value, path or query. Bind it where only the collector reaches it.
+
 With the gateway stopped, a Machine reaches nothing but its direct exceptions. Once the gateway runs again, hostd gives it its table within 5 seconds ([egress.md](egress.md) §Fail closed).
+
+## Take ports 80 and 443 without the proxy
+
+A program that ignores `HTTPS_PROXY` leaves through the gateway when the host's firewall sends the workspace's TCP 80 and 443 to it (garamsh/mvmd#1146 does this on an mvmd host). Start the gateway with `--transparent-http-port 8080 --transparent-tls-port 8443` (any ports above 1024 the firewall sends to), and it takes them at the table's listen address: port 80 by the request's `Host`, port 443 by the TLS server name, each only to the workspace's hosts. A host a bound secret goes to is intercepted on 443 as through the proxy, so the workspace trusts its CA there as before.

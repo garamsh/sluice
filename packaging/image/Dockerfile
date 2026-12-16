@@ -7,5 +7,6 @@ FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c86
 ARG TARGETARCH
 COPY build/image/${TARGETARCH}/sluice /usr/bin/sluice
 COPY packaging/NOTICE build/image/${TARGETARCH}/LICENSE-go /usr/share/doc/sluice/
+COPY packaging/licenses /usr/share/doc/sluice/licenses/
 USER 65532:65532
 ENTRYPOINT ["/usr/bin/sluice"]

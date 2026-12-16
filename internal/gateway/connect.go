@@ -31,7 +31,9 @@ const (
 type record struct {
 	source netip.Addr
 	// socket is the path of the workspace's socket the connection came in on, in place of source.
-	socket    string
+	socket string
+	// via is the listener the connection came in on: proxy, http or tls. No log line holds it.
+	via       string
 	workspace string
 	method    string
 	host      string
@@ -59,6 +61,7 @@ type refusal struct {
 
 func (g *Gateway) refuse(c io.Writer, rec record, r refusal) {
 	g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "refused", "status", r.status, "reason", r.reason)...)
+	g.tele.connection(rec, "refused")
 	body := r.reason + "\n"
 	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
 		r.status, http.StatusText(r.status), len(body), body)
@@ -72,7 +75,7 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 	stop := context.AfterFunc(g.ctx, func() { _ = c.Close() })
 	defer stop()
 
-	rec := record{}
+	rec := record{via: "proxy"}
 	if tag != nil {
 		rec.socket = tag.path
 	} else {
@@ -126,7 +129,7 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 	_ = c.SetReadDeadline(time.Time{})
 	limited.N = math.MaxInt64
 	if a := st.authorities[ws.ID]; a != nil && a.Covers(host, port) {
-		g.intercept(&bufferedConn{Conn: c, r: br}, up, ws, a, rec)
+		g.intercept(&bufferedConn{Conn: c, r: br}, up, ws, a, rec, false)
 		return
 	}
 	if _, err := io.WriteString(c, established); err != nil {
@@ -134,6 +137,7 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 	}
 	sent, received := tunnel(c, br, up)
 	g.conf.Log.Info("egress tunnel", append(rec.attrs(), "outcome", "carried", "bytesSent", sent, "bytesReceived", received)...)
+	g.tele.connection(rec, "carried")
 }
 
 // forward carries one request in absolute form, http://, which req is, to its host (mvmd ADR 0081 item

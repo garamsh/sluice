@@ -34,28 +34,41 @@ func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 // workspace and take its TLS with a leaf for the host from a, read one request, which goes to the
 // CONNECT's host or is refused, and relay it with the secrets put in (item 7). The upstream
 // connection carries that one request; the workspace sends its next one in a CONNECT of its own.
-func (g *Gateway) intercept(c, up net.Conn, ws egressapi.Allowed, a *ca.CA, rec record) {
+// A transparent connection (sluice ADR 0003) sent no CONNECT, so it is answered nothing before its
+// TLS and closed unanswered where a CONNECT would be refused.
+func (g *Gateway) intercept(c, up net.Conn, ws egressapi.Allowed, a *ca.CA, rec record, transparent bool) {
+	refuse := func(r refusal) {
+		if transparent {
+			g.drop(rec, r.reason)
+			return
+		}
+		g.refuse(c, rec, r)
+	}
 	upTLS, r := g.upstreamTLS(up, rec.host)
 	if upTLS == nil {
-		g.refuse(c, rec, r)
+		refuse(r)
 		return
 	}
 	leaf, err := a.Leaf(rec.host, rec.port, time.Now())
 	if err != nil {
-		g.refuse(c, rec, refusal{http.StatusInternalServerError, "the workspace's CA could not issue a certificate for the host"})
+		refuse(refusal{http.StatusInternalServerError, "the workspace's CA could not issue a certificate for the host"})
 		return
 	}
-	if _, err := io.WriteString(c, established); err != nil {
-		return
+	if !transparent {
+		if _, err := io.WriteString(c, established); err != nil {
+			return
+		}
 	}
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
 	in := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{*leaf}, NextProtos: alpn, MinVersion: tls.VersionTLS12})
 	if err := in.HandshakeContext(ctx); err != nil {
 		g.conf.Log.Warn("egress tunnel", append(rec.attrs(), "outcome", "failed", "reason", "the workspace's TLS handshake failed")...)
+		g.tele.connection(rec, "failed")
 		return
 	}
 	g.conf.Log.Info("egress tunnel", append(rec.attrs(), "outcome", "intercepted")...)
+	g.tele.connection(rec, "intercepted")
 
 	_ = in.SetReadDeadline(time.Now().Add(requestTimeout))
 	limited := &io.LimitedReader{R: in, N: maxRequestHeader}

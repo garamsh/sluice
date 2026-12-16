@@ -15,7 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/garamsh/mvmd/lib/sealed"
+	"github.com/garamsh/sluice/sealed"
 )
 
 // The pair openssl 4.1.1 wrote with genpkey -algorithm X25519 and pkey -pubout.

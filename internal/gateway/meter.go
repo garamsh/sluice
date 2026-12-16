@@ -5,12 +5,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
 )
 
 // meter holds, in memory, each workspace's use of each LLM secret: the window its limits are
 // counted in, and the per-minute counts of each model that have not been taken yet. A restart of
-// the gateway starts both again (ADR 0111).
+// the gateway starts both again (mvmd ADR 0111).
 type meter struct {
 	mu      sync.Mutex
 	windows map[use]*window

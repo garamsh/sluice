@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
 )
 
 // refresh obtains an access token for b, a ProviderOAuthRefresh secret, with the refresh token s

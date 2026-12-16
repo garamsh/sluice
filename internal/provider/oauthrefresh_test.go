@@ -17,8 +17,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/garamsh/mvmd/egress/internal/provider"
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/provider"
 )
 
 // oauthEndpoint is a fake token endpoint over TLS. It records each request it gets, and answers

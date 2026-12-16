@@ -23,7 +23,7 @@ const (
 // as the nearest IEEE 754 double, which another encoder may round differently.
 const MaxJSONInteger = 1<<53 - 1
 
-// Fields are the fields of a secret that a seal binds: every one but the value (ADR 0104 item 5).
+// Fields are the fields of a secret that a seal binds: every one but the value (mvmd ADR 0104 item 5).
 // Provider is the provider as the secret states it, "" for fixed; GitHubApp, OAuthRefresh and LLM
 // are bound only for the provider that takes them.
 type Fields struct {

@@ -1,4 +1,4 @@
-// Package keys reads the egress gateway's private keys from its key directory (ADR 0104 item 3):
+// Package keys reads the egress gateway's private keys from its key directory (mvmd ADR 0104 item 3):
 // one PKCS#8 PEM file of an X25519 key each, which only the gateway's user may read.
 package keys
 
@@ -17,8 +17,8 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/garamsh/mvmd/lib/atomicfile"
-	"github.com/garamsh/mvmd/lib/sealed"
+	"github.com/garamsh/sluice/internal/atomicfile"
+	"github.com/garamsh/sluice/sealed"
 )
 
 // maxFile bounds a key file read: a PEM X25519 key is about 120 bytes.
@@ -95,8 +95,8 @@ func load(path string) (*ecdh.PrivateKey, error) {
 const CreatedKey = "gateway.pem"
 
 // Create makes an X25519 private key in dir, as the file CreatedKey in PKCS#8 PEM, mode 0600, the
-// form Load takes and mvmctl's setup single-host writes, when Load finds no key in dir, so that a
-// gateway run on its own on a PC has a key to seal secrets to (ADR 0124 item 6). It returns the ID
+// form Load takes and a caller that makes its own key writes, when Load finds no key in dir, so that a
+// gateway run on its own on a PC has a key to seal secrets to (mvmd ADR 0124 item 6). It returns the ID
 // of the key it made, or "" when dir holds a key already. It makes no directory, since dir is its
 // caller's, mode 0700, and refuses to replace a file at CreatedKey that Load refused.
 func Create(dir string) (string, error) {

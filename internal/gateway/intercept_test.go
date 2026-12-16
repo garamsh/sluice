@@ -22,7 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
 )
 
 var github = egressapi.SecretRef{Caller: "alice", Name: "github"}
@@ -104,7 +104,7 @@ func TestGateway_InterceptsAConnectToAHostABoundSecretGoesTo(t *testing.T) {
 	assert.Equal(t, "HTTP/1.1", resp.Proto, "the gateway offers HTTP/1.1 alone, to a client that asks for HTTP/2")
 	assert.Equal(t, "api.github.com/repos HTTP/1.1", body(t, resp), "the request reached the destination unchanged, over HTTP/1.1")
 	require.NotEmpty(t, resp.TLS.PeerCertificates)
-	assert.Equal(t, "mvm-egress workspace "+workspaceID, resp.TLS.PeerCertificates[0].Issuer.CommonName,
+	assert.Equal(t, "sluice workspace "+workspaceID, resp.TLS.PeerCertificates[0].Issuer.CommonName,
 		"the workspace's TLS ended at the gateway, with a leaf of the workspace's CA")
 
 	cl.CloseIdleConnections() // the tunnel is recorded when it ends

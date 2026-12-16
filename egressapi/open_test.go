@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/garamsh/mvmd/lib/egressapi"
-	"github.com/garamsh/mvmd/lib/sealed"
+	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/sealed"
 )
 
 // keyID and sealedForm are a key ID and a sealed value of the right form, for a table that is
@@ -85,7 +85,7 @@ func bound(t *testing.T, r egressapi.Rules, src string) egressapi.Bound {
 // A sealed value opens only with the key it was sealed to and the fields it was sealed with, so a
 // table whose secret was moved to another caller, another name or other hosts, or changed in any
 // other bound field, gives the gateway a secret it lacks, and the requests that need it are
-// refused naming it (ADR 0104 items 5 and 6).
+// refused naming it (mvmd ADR 0104 items 5 and 6).
 func TestRulesOpen_OpensOnlyWithTheKeyAndTheFieldsTheValueWasSealedWith(t *testing.T) {
 	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	require.NoError(t, err)

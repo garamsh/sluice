@@ -1,7 +1,7 @@
-// Package egressapi is the control API of the egress gateway, mvm-egress: the table mvm-hostd
-// sets on it over the unix socket wire.EgressControlSocket, the rules a table that checks becomes,
-// and a client (ADR 0081, ADR 0083). It is the one API of this repository the gateway imports, so
-// it imports none of them.
+// Package egressapi is the control API of the egress gateway, sluice: the table its caller sets
+// on it over the unix socket of its control API, the rules a table that checks becomes, and a
+// client (mvmd ADR 0081, 0083). It is the one API of this repository the gateway imports beside
+// sealed, so it imports no other.
 package egressapi
 
 import (
@@ -23,7 +23,7 @@ const (
 	// 404 when the gateway holds none for it. AuthorityPath gives a workspace's path.
 	AuthorityPattern = "/v1/workspaces/{id}/ca"
 	// KeysPath answers, by GET, the Keys the gateway holds the private keys of, which a secret's
-	// value is sealed to (ADR 0104 item 2): single-host mode answers them as its gateway keys.
+	// value is sealed to (mvmd ADR 0104 item 2): single-host mode answers them as its gateway keys.
 	KeysPath = "/v1/keys"
 )
 
@@ -34,7 +34,7 @@ func AuthorityPath(id string) string { return "/v1/workspaces/" + id + "/ca" }
 // machine gateway (hostd's --machine-gateway), the prefixes no destination may resolve into (the
 // host's Machine prefixes, the management prefix and the mesh pool), every workspace, and the
 // secrets the workspaces bind. A table whose workspaces are all known by their sockets, as a
-// gateway run on its own on a PC holds (ADR 0124 item 5), needs no listen address, and the gateway
+// gateway run on its own on a PC holds (mvmd ADR 0124 item 5), needs no listen address, and the gateway
 // then listens on no TCP address.
 type Table struct {
 	Listen     netip.Addr     `json:"listen,omitzero"`
@@ -48,7 +48,7 @@ type Table struct {
 // ParseDestination takes it, and the placeholders it binds to secrets. A workspace's connections
 // come either from its source address, as a Machine's do on a host, or into its own two unix
 // sockets, Socket for the proxy and LLMSocket for the LLM listener, as a desktop bot's do on a PC,
-// where every bot's address is loopback (ADR 0124 item 5): a workspace names the one or the
+// where every bot's address is loopback (mvmd ADR 0124 item 5): a workspace names the one or the
 // other, never both.
 type Workspace struct {
 	ID        string     `json:"id"`
@@ -109,9 +109,9 @@ type Rules struct {
 }
 
 // Allowed is what one workspace may reach: its id, its destinations, the destinations among them
-// that a secret it binds may be put in for, which a CA made for it permits (ADR 0081 item 13), the
+// that a secret it binds may be put in for, which a CA made for it permits (mvmd ADR 0081 item 13), the
 // placeholders it binds, and apart from those the placeholders it binds to an LLM secret, which
-// only the LLM listener puts in and whose hosts are not intercepted (ADR 0111).
+// only the LLM listener puts in and whose hosts are not intercepted (mvmd ADR 0111).
 //
 // Socket and LLMSocket are the paths of the workspace's sockets, empty for a workspace known by its
 // source address.
@@ -276,7 +276,7 @@ type Opener func(s Secret) (value, clientSecret []byte, err error)
 // Open returns r with the value of each secret its workspaces bind opened by open, once each,
 // and checked by CheckValue, and an oauthRefresh secret's client secret by CheckClientSecret. A
 // secret open cannot open, or whose value or client secret does not check, is one the gateway
-// lacks, and its Bound's Lacks says why, naming neither (ADR 0104 item 6). r is not changed.
+// lacks, and its Bound's Lacks says why, naming neither (mvmd ADR 0104 item 6). r is not changed.
 func (r Rules) Open(open Opener) Rules {
 	out := r
 	out.bySource = make(map[netip.Addr]Allowed, len(r.bySource))

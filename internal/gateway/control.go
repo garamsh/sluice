@@ -6,13 +6,13 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
 )
 
 // maxTable bounds the body of a table the control API reads.
 const maxTable = 16 << 20
 
-// ControlHandler serves the control API (lib/egressapi): PUT of the whole table, GET of the
+// ControlHandler serves the control API (egressapi): PUT of the whole table, GET of the
 // gateway's health, GET of its keys and GET of a workspace's CA certificate. It is the one place that maps the gateway's errors to statuses.
 func (g *Gateway) ControlHandler() http.Handler {
 	mux := http.NewServeMux()

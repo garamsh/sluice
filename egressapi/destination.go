@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// DefaultPort is the port of a destination host that names none (ADR 0081 item 3).
+// DefaultPort is the port of a destination host that names none (mvmd ADR 0081 item 3).
 const DefaultPort uint16 = 443
 
 // MaxHosts is the most destination hosts a workspace names, as many as a Machine's gatewayHosts

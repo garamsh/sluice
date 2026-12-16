@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
 )
 
 const (
@@ -18,7 +18,7 @@ const (
 	maxRecordsAnswer = 1000
 )
 
-// records holds, in memory, the numbered counts the host reads and then forgets (ADR 0104 item 10).
+// records holds, in memory, the numbered counts the host reads and then forgets (mvmd ADR 0104 item 10).
 // A restart of the gateway starts them again under a new epoch.
 type records struct {
 	mu    sync.Mutex

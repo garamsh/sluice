@@ -23,10 +23,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/garamsh/mvmd/egress/internal/ca"
-	"github.com/garamsh/mvmd/egress/internal/gateway"
-	"github.com/garamsh/mvmd/lib/egressapi"
-	"github.com/garamsh/mvmd/lib/sealed"
+	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/ca"
+	"github.com/garamsh/sluice/internal/gateway"
+	"github.com/garamsh/sluice/sealed"
 )
 
 // The addresses the tests' resolver answers. None is loopback, so the gateway's own check runs on
@@ -135,7 +135,9 @@ func (b *syncBuffer) String() string {
 func newFixture(t *testing.T) *fixture { return newFixtureIn(t, t.TempDir()) }
 
 // newFixtureIn returns a fixture whose gateway keeps its CAs in state.
-func newFixtureIn(t *testing.T, state string) *fixture {
+// newFixtureIn returns a fixture whose CAs are kept in state; each of with changes the gateway's
+// Config before the gateway is made.
+func newFixtureIn(t *testing.T, state string, with ...func(*gateway.Config)) *fixture {
 	f := &fixture{t: t, log: &syncBuffer{}, names: map[string][]netip.Addr{}, failDial: map[netip.Addr]bool{}, targets: map[netip.Addr]string{},
 		state: state, roots: x509.NewCertPool(), keys: map[string]*ecdh.PrivateKey{keyID(gatewayKey): gatewayKey}, tick: make(chan time.Time)}
 	up, err := net.Listen("tcp", "127.0.0.1:0")
@@ -145,7 +147,7 @@ func newFixtureIn(t *testing.T, state string) *fixture {
 	go echo(up)
 	t.Cleanup(func() { _ = up.Close() })
 
-	f.gw = gateway.New(gateway.Config{
+	conf := gateway.Config{
 		Authorities: ca.NewStore(state),
 		Roots:       f.roots,
 		Log:         slog.New(slog.NewJSONHandler(f.log, nil)),
@@ -208,7 +210,11 @@ func newFixtureIn(t *testing.T, state string) *fixture {
 			return f.now
 		},
 		UsageTick: f.tick,
-	})
+	}
+	for _, w := range with {
+		w(&conf)
+	}
+	f.gw = gateway.New(conf)
 	t.Cleanup(func() { _ = f.gw.Close() })
 	return f
 }

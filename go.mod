@@ -1,19 +1,18 @@
-module github.com/garamsh/mvmd/egress
+module github.com/garamsh/sluice
 
 go 1.26.0
 
+// egressapi and sealed are modules of their own, which other repositories require by their tags
+// (docs/adr/0001). Here they are the directories beside this file; the versions below are the
+// ones released with this module's tag.
 replace (
-	github.com/garamsh/mvmd/lib/atomicfile => ../lib/atomicfile
-	github.com/garamsh/mvmd/lib/egressapi => ../lib/egressapi
-	github.com/garamsh/mvmd/lib/sealed => ../lib/sealed
-	github.com/garamsh/mvmd/lib/wire => ../lib/wire
+	github.com/garamsh/sluice/egressapi => ./egressapi
+	github.com/garamsh/sluice/sealed => ./sealed
 )
 
 require (
-	github.com/garamsh/mvmd/lib/atomicfile v0.0.0-00010101000000-000000000000
-	github.com/garamsh/mvmd/lib/egressapi v0.0.0-00010101000000-000000000000
-	github.com/garamsh/mvmd/lib/sealed v0.0.0-00010101000000-000000000000
-	github.com/garamsh/mvmd/lib/wire v0.0.0-00010101000000-000000000000
+	github.com/garamsh/sluice/egressapi v0.1.0-dev.1
+	github.com/garamsh/sluice/sealed v0.1.0-dev.1
 	github.com/stretchr/testify v1.12.1
 )
 

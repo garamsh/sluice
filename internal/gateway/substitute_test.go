@@ -25,8 +25,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/garamsh/mvmd/lib/egressapi"
-	"github.com/garamsh/mvmd/lib/sealed"
+	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/sealed"
 )
 
 // marker begins every secret value the tests put in the table, so each test can search the whole
@@ -40,7 +40,7 @@ const value = marker + "a b&c"
 var other = egressapi.SecretRef{Caller: "alice", Name: "other"}
 
 // secret is a secret as the tests write it: its value, and an OAuthRefresh's client secret, in
-// plaintext, which secretTable seals to a key as a caller would (ADR 0104).
+// plaintext, which secretTable seals to a key as a caller would (mvmd ADR 0104).
 type secret struct {
 	Value     string
 	Body      bool

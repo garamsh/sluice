@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/garamsh/mvmd/egress/internal/gateway"
+	"github.com/garamsh/sluice/internal/gateway"
 )
 
 func TestCheckAddress(t *testing.T) {

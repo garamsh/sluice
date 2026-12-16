@@ -1,4 +1,4 @@
-// Package sealed seals a secret's value to a gateway key, and opens it, as ADR 0104 has it: HPKE
+// Package sealed seals a secret's value to a gateway key, and opens it, as mvmd ADR 0104 has it: HPKE
 // in base mode (RFC 9180) with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and ChaCha20-Poly1305, its
 // info binding every field of the secret but the value.
 package sealed

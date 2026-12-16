@@ -30,8 +30,8 @@ type Client struct {
 	http *http.Client
 }
 
-// NewClient returns a Client for the control API served on the unix socket at socket, such as
-// wire.EgressControlSocket.
+// NewClient returns a Client for the control API served on the unix socket at socket, the one
+// the gateway was started with (sluice's --control).
 func NewClient(socket string) *Client {
 	var d net.Dialer
 	return &Client{http: &http.Client{Transport: &http.Transport{

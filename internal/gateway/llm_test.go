@@ -21,7 +21,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/gateway"
 )
 
 const (
@@ -192,6 +193,46 @@ func TestLLM_PutsTheKeyInForAnAllowedModelAndCountsItsAnswersUsage(t *testing.T)
 	log := f.log.String()
 	for _, never := range []string{llmKey, llmPlaceholder, prompt, "/v1/messages", "beta=true"} {
 		assert.NotContains(t, log, never, "no log line holds the key, the placeholder, the prompt or the path")
+	}
+}
+
+// llmPortLogged returns the port the line of the LLM request forwarded names.
+func llmPortLogged(t *testing.T, f *fixture) any {
+	t.Helper()
+	var port any
+	require.Eventually(t, func() bool {
+		for _, l := range f.log.lines(t) {
+			if l["msg"] == "egress llm" {
+				port = l["port"]
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond, "no line of the request:\n%s", f.log)
+	return port
+}
+
+// The port an LLM request's record names is the LLM listener's: DefaultLLMPort unless the caller
+// gives another.
+func TestLLM_ARecordNamesTheLLMListenersPort(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		with []func(*gateway.Config)
+		want uint16
+	}{
+		{"the default", nil, gateway.DefaultLLMPort},
+		{"a port the caller gives", []func(*gateway.Config){func(c *gateway.Config) { c.LLMPort = 18090 }}, 18090},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixtureIn(t, t.TempDir(), c.with...)
+			u := &upstream{answer: jsonAnswer(`{"usage":{"input_tokens":1,"output_tokens":1}}`)}
+			f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
+			require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})))
+
+			resp := f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
+			require.Equal(t, http.StatusOK, resp.StatusCode, body(t, resp))
+			assert.EqualValues(t, c.want, llmPortLogged(t, f))
+		})
 	}
 }
 

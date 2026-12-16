@@ -1,6 +1,6 @@
 // Package ca is a workspace's certificate authority: an ECDSA P-256 CA whose critical X.509 name
 // constraints permit only the destinations it was made for, and the short-lived leaf certificates
-// it issues for them (ADR 0081 item 13). Its key never leaves the gateway's process and the
+// it issues for them (mvmd ADR 0081 item 13). Its key never leaves the gateway's process and the
 // gateway's state directory.
 package ca
 
@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
 )
 
 const (
@@ -67,7 +67,7 @@ func New(id string, hosts []egressapi.Destination, now time.Time) (*CA, error) {
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:                serial,
-		Subject:                     pkix.Name{CommonName: "mvm-egress workspace " + id},
+		Subject:                     pkix.Name{CommonName: "sluice workspace " + id},
 		NotBefore:                   now.Add(-skew),
 		NotAfter:                    now.Add(authorityLife),
 		KeyUsage:                    x509.KeyUsageCertSign,

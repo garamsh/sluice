@@ -16,8 +16,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/garamsh/mvmd/egress/internal/gateway"
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/gateway"
 )
 
 // control serves a gateway's control API on a unix socket and returns a client for it.

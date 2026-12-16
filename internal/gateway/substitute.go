@@ -15,13 +15,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/garamsh/mvmd/egress/internal/provider"
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/provider"
 )
 
 const (
 	// maxBody bounds a body the gateway reads to put a secret in: a larger one is refused rather
-	// than carried with its placeholders in it (docs/architecture/naru/egress.md).
+	// than carried with its placeholders in it (docs/egress.md).
 	maxBody = 1 << 20
 	// maxResponseHeader bounds the status lines and headers of the answers to one request the
 	// gateway reads, to find the final status it records.
@@ -41,7 +41,7 @@ type destination struct {
 }
 
 // relay carries req to up and the answer back to w, unchanged, putting in each secret the
-// workspace binds where it may be put (ADR 0081 item 7, ADR 0083 item 5). It refuses req instead,
+// workspace binds where it may be put (mvmd ADR 0081 item 7, mvmd ADR 0083 item 5). It refuses req instead,
 // and forwards none of it, when req carries a bound placeholder that cannot be put in, and records
 // the request either way.
 func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws egressapi.Allowed, to destination, rec record) {
@@ -275,8 +275,8 @@ func relayAnswer(w io.Writer, up *bufio.Reader) (status int, answered bool, err 
 }
 
 // value returns what is put in for b: its value for a fixed secret, and a token obtained with it
-// for a secret whose provider issues one (ADR 0083 item 4). It refuses with 503 a secret whose
-// value the gateway lacks (ADR 0081 item 9), naming it and why, as a seal that does not open (ADR
+// for a secret whose provider issues one (mvmd ADR 0083 item 4). It refuses with 503 a secret whose
+// value the gateway lacks (mvmd ADR 0081 item 9), naming it and why, as a seal that does not open (ADR
 // 0104 item 6), and with 502 one whose token cannot be obtained, naming the secret and the
 // provider's reason, never the key, the JWT or a token.
 func (g *Gateway) value(b egressapi.Bound) (string, refusal) {

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/garamsh/mvmd/lib/sealed"
+	"github.com/garamsh/sluice/sealed"
 )
 
 // The bounds of a secret and of a workspace's bindings, as the Machine API's: a secret names
@@ -24,7 +24,7 @@ const (
 )
 
 // Value is a secret's value. It prints as <set>, never as itself, so a value that reaches a log
-// line or an error by mistake shows only that it is there (ADR 0081 item 8).
+// line or an error by mistake shows only that it is there (mvmd ADR 0081 item 8).
 type Value string
 
 // String returns "<set>", or "" for the empty value, which is a value the gateway lacks.
@@ -39,7 +39,7 @@ func (v Value) String() string {
 func (v Value) GoString() string { return v.String() }
 
 // SecretRef names a secret: the caller that owns it and its name among that caller's secrets
-// (ADR 0081 item 6), each a DNS label.
+// (mvmd ADR 0081 item 6), each a DNS label.
 type SecretRef struct {
 	Caller string `json:"caller"`
 	Name   string `json:"name"`
@@ -47,18 +47,18 @@ type SecretRef struct {
 
 // Secret is a secret the table's workspaces bind: its name, with its caller, the destination hosts
 // it may be put in for, each as ParseDestination takes it, its value sealed to the gateway key
-// KeyID names (ADR 0104), and whether it may also be put in a request's body and in its URL query,
+// KeyID names (mvmd ADR 0104), and whether it may also be put in a request's body and in its URL query,
 // both off by default since an allowed host that echoes what it is sent would hand the workspace
-// the value (ADR 0083 item 5). A secret with no sealed value is one the gateway lacks: it refuses
-// the requests that need it (ADR 0081 item 9), and so it does for a sealed value that does not
+// the value (mvmd ADR 0083 item 5). A secret with no sealed value is one the gateway lacks: it refuses
+// the requests that need it (mvmd ADR 0081 item 9), and so it does for a sealed value that does not
 // open, or opens to what CheckValue refuses.
 //
-// Its provider says what is put in (ADR 0083 item 4): ProviderFixed, the default, puts the value in
+// Its provider says what is put in (mvmd ADR 0083 item 4): ProviderFixed, the default, puts the value in
 // as it is; ProviderGitHubApp puts in an installation token of the GitHub App GitHubApp names, which
 // the gateway obtains with the value, the App's private key in PEM, which it puts in nowhere;
 // ProviderOAuthRefresh puts in an access token the gateway obtains with the value, a refresh token,
 // from the token endpoint OAuth names; ProviderLLM's value is a model API's key, which the gateway
-// puts in only at its LLM listener, for a request LLM allows (ADR 0111).
+// puts in only at its LLM listener, for a request LLM allows (mvmd ADR 0111).
 type Secret struct {
 	SecretRef
 	Hosts     []string   `json:"hosts"`
@@ -141,7 +141,7 @@ const (
 // MaxScope is the longest an OAuthRefresh's scope may be.
 const MaxScope = 1024
 
-// OAuthRefresh is what a ProviderOAuthRefresh secret obtains an access token with (ADR 0083 item
+// OAuthRefresh is what a ProviderOAuthRefresh secret obtains an access token with (mvmd ADR 0083 item
 // 4, RFC 6749 §6): the token endpoint, an https URL; the client's ID; how the client authenticates,
 // one of ClientAuthBasic, ClientAuthPost and ClientAuthNone, which is stated and never assumed; the
 // client's secret, sealed as a secret's value is, to the same key, for the first two and absent for
@@ -408,7 +408,7 @@ func checkBindings(bs []Binding, secrets map[SecretRef]Bound) ([]Bound, error) {
 	return bound, nil
 }
 
-// Fields returns the fields of s that its seal binds (ADR 0104 item 5), as the Machine API's
+// Fields returns the fields of s that its seal binds (mvmd ADR 0104 item 5), as the Machine API's
 // SecretRequest.Fields gives them for the same secret.
 func (s Secret) Fields() sealed.Fields {
 	f := sealed.Fields{Caller: s.Caller, Name: s.Name, Hosts: slices.Clone(s.Hosts), Body: s.Body, Query: s.Query, Provider: s.Provider}
@@ -429,7 +429,7 @@ func (s Secret) Fields() sealed.Fields {
 // empty one, one above MaxValue bytes, one that is not UTF-8, and one holding a control character
 // other than a tab, which a header value cannot carry, but for a GitHub App's key, which is PEM,
 // the line breaks PEM has (CR and LF). These are the rules the Machine API stated for a plaintext
-// value before spec release 7 (ADR 0104 item 6). No refusal quotes the value.
+// value before spec release 7 (mvmd ADR 0104 item 6). No refusal quotes the value.
 func CheckValue(provider string, v []byte) error {
 	breaks := provider == ProviderGitHubApp
 	switch {

@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/garamsh/mvmd/lib/atomicfile"
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/atomicfile"
 )
 
 // fileSuffix ends the name of a CA's file: the workspace's id, then fileSuffix.

@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
 )
 
 // sealedFixture is secretFixture whose table the test sets: the gateway trusts the echo
@@ -35,7 +35,7 @@ func withGitHub(gh egressapi.Secret) egressapi.Table {
 }
 
 // A sealed value opens only with the key its keyId names and the fields it was sealed with
-// (ADR 0104 items 2 and 6): a seal moved to another caller's secret, another name, other hosts or
+// (mvmd ADR 0104 items 2 and 6): a seal moved to another caller's secret, another name, other hosts or
 // another opt-in, or given another key's ID, is a secret the gateway lacks. The request that needs
 // it is refused with 503 naming the secret, is not forwarded, and nothing logs the value.
 func TestGateway_LacksASealedValueThatDoesNotOpenWithItsKeyAndFields(t *testing.T) {
@@ -92,7 +92,7 @@ func TestGateway_LacksASealedValueThatDoesNotOpenWithItsKeyAndFields(t *testing.
 	}
 }
 
-// Rotation (ADR 0104 item 4): the gateway reads its keys at each table, so a key placed beside the
+// Rotation (mvmd ADR 0104 item 4): the gateway reads its keys at each table, so a key placed beside the
 // old one opens what is sealed to it with no restart, both open while both are held, and a value
 // sealed to a key taken away is one the gateway lacks.
 func TestGateway_OpensValuesSealedToEitherOfTwoKeysAndLacksOneWhoseKeyIsTakenAway(t *testing.T) {
@@ -134,7 +134,7 @@ func linesOf(f *fixture, msg, secret string) []map[string]any {
 }
 
 // A table that no longer binds a secret, as after its Machine stops, leaves the gateway nothing of
-// its value: the placeholder goes on as text, and no request carries the value (ADR 0104 item 8).
+// its value: the placeholder goes on as text, and no request carries the value (mvmd ADR 0104 item 8).
 func TestGateway_HoldsNoValueOfASecretTheTableNoLongerBinds(t *testing.T) {
 	f, _ := sealedFixture(t)
 	cl := f.client()
@@ -166,7 +166,7 @@ func TestControl_AnswersTheGatewaysKeysAndLogsARefusedKeyFile(t *testing.T) {
 
 	f.setKeys(gatewayKey, next)
 	f.mu.Lock()
-	f.keyErrs = []error{errors.New("/etc/mvm-egress/keys/old.pem: mode 0644 lets others read it")}
+	f.keyErrs = []error{errors.New("/etc/sluice/keys/old.pem: mode 0644 lets others read it")}
 	f.mu.Unlock()
 	got, err = c.Keys(ctx)
 	require.NoError(t, err)
@@ -176,7 +176,7 @@ func TestControl_AnswersTheGatewaysKeysAndLogsARefusedKeyFile(t *testing.T) {
 	}
 	assert.Equal(t, want, got)
 	refused := f.waitLine("egress refused a key")
-	assert.True(t, strings.HasPrefix(refused["err"].(string), "/etc/mvm-egress/keys/old.pem"))
+	assert.True(t, strings.HasPrefix(refused["err"].(string), "/etc/sluice/keys/old.pem"))
 	for _, k := range []*ecdh.PrivateKey{gatewayKey, next} {
 		assert.NotContains(t, f.log.String(), string(k.Bytes()))
 	}

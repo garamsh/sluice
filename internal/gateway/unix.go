@@ -12,7 +12,7 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
 )
 
 // umaskMu is held while ListenUnix narrows the process's umask, which every goroutine shares.
@@ -20,7 +20,7 @@ var umaskMu sync.Mutex
 
 // ListenUnix listens on the unix socket at path, mode 0600, after removing a socket a previous
 // run left there. It refuses to remove anything at path that is not a socket, and makes no
-// directory: the one path is in is its caller's, mode 0700 (ADR 0124 item 6).
+// directory: the one path is in is its caller's, mode 0700 (mvmd ADR 0124 item 6).
 func ListenUnix(path string) (net.Listener, error) {
 	switch fi, err := os.Lstat(path); {
 	case err == nil && fi.Mode().Type() != fs.ModeSocket:

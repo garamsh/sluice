@@ -1,4 +1,4 @@
-module github.com/garamsh/mvmd/lib/sealed
+module github.com/garamsh/sluice/sealed
 
 go 1.26.0
 

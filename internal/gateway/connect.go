@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
 )
 
 const (
@@ -27,7 +27,7 @@ const (
 )
 
 // record is what one log line of the gateway holds: never a header value, a path or a query, since
-// a workspace's request may carry credentials of its own there (ADR 0081 item 8).
+// a workspace's request may carry credentials of its own there (mvmd ADR 0081 item 8).
 type record struct {
 	source netip.Addr
 	// socket is the path of the workspace's socket the connection came in on, in place of source.
@@ -136,12 +136,12 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 	g.conf.Log.Info("egress tunnel", append(rec.attrs(), "outcome", "carried", "bytesSent", sent, "bytesReceived", received)...)
 }
 
-// forward carries one request in absolute form, http://, which req is, to its host (ADR 0081 item
+// forward carries one request in absolute form, http://, which req is, to its host (mvmd ADR 0081 item
 // 5). To a host a secret the workspace binds is allowed for, it goes over TLS that verifies the
 // host's certificate, with the secrets put in, so the workspace needs no CA (item 13); to another
 // of the workspace's hosts, as plain HTTP with nothing put in. A URL that names no port is the
 // entry of port 443 when a bound secret is allowed for it, and of port 80 otherwise
-// (docs/architecture/naru/egress.md). limited bounds what is read of c until the request is taken.
+// (docs/egress.md). limited bounds what is read of c until the request is taken.
 func (g *Gateway) forward(c net.Conn, req *http.Request, limited *io.LimitedReader, st *state, ws egressapi.Allowed, rec record) {
 	rec.host = hostOf(req)
 	if req.URL == nil || req.URL.Scheme != "http" || req.URL.Host == "" {

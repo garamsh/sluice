@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/garamsh/mvmd/egress/internal/keys"
-	"github.com/garamsh/mvmd/lib/sealed"
+	"github.com/garamsh/sluice/internal/keys"
+	"github.com/garamsh/sluice/sealed"
 )
 
 // newKey returns an X25519 key and its PKCS #8 PEM, as openssl genpkey -algorithm X25519 writes it.

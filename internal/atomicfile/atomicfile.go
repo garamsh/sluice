@@ -11,27 +11,11 @@ import (
 // TempPrefix starts the name of the temporary file Write makes, which a crash can leave behind.
 const TempPrefix = ".atomic-"
 
-// Option adjusts the file Write makes.
-type Option func(*options)
-
-type options struct {
-	owner *[2]int
-}
-
-// Owner makes the file owned by uid and gid before it is put in place.
-func Owner(uid, gid int) Option {
-	return func(o *options) { o.owner = &[2]int{uid, gid} }
-}
-
 // Write replaces the file at path with data, of mode perm. It writes a temporary file in the
 // directory of path, syncs it, renames it over path and syncs the directory, so that once Write
 // returns the file survives a crash and until then path holds the old file or none. The
 // directory of path must exist. A failure leaves path as it was and no temporary file behind.
-func Write(path string, data []byte, perm os.FileMode, opts ...Option) (err error) {
-	var o options
-	for _, opt := range opts {
-		opt(&o)
-	}
+func Write(path string, data []byte, perm os.FileMode) (err error) {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, TempPrefix+"*")
 	if err != nil {
@@ -45,9 +29,6 @@ func Write(path string, data []byte, perm os.FileMode, opts ...Option) (err erro
 	_, err = f.Write(data)
 	if err == nil {
 		err = f.Chmod(perm)
-	}
-	if err == nil && o.owner != nil {
-		err = f.Chown(o.owner[0], o.owner[1])
 	}
 	if err == nil {
 		err = f.Sync()

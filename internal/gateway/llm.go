@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -15,31 +14,19 @@ import (
 	"strings"
 	"time"
 
-	"github.com/garamsh/mvmd/egress/internal/provider"
-	"github.com/garamsh/mvmd/lib/egressapi"
-	"github.com/garamsh/mvmd/lib/wire"
+	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/provider"
 )
 
 // maxLLMBody bounds a request the LLM listener reads to find its model; a larger one is refused
 // 413.
 const maxLLMBody = 32 << 20
 
-// llmPort is wire.LLMPort as a number.
-var llmPort = func() uint16 {
-	ap := netip.MustParseAddrPort("0.0.0.0:" + wire.LLMPort)
-	return ap.Port()
-}()
-
-// DefaultListenLLM opens the LLM listener at addr's wire.LLMPort, as DefaultListen opens the proxy's.
-func DefaultListenLLM(addr netip.Addr) (net.Listener, error) {
-	return ListenFreebind(netip.AddrPortFrom(addr, llmPort))
-}
-
 // llmHeaders are the request headers that carry a model API's key, which the LLM listener reads
 // the placeholder from and never carries on.
 var llmHeaders = []string{"X-Api-Key", "Authorization"}
 
-// serveLLM answers a request at the LLM listener (ADR 0111): /llm/<secret>/<path> from a workspace
+// serveLLM answers a request at the LLM listener (mvmd ADR 0111): /llm/<secret>/<path> from a workspace
 // that binds its caller's LLM secret of that name, with the binding's placeholder in place of the
 // key, goes to the secret's one host at <path>, over TLS that verifies the host, with the key put
 // in, for a model the secret allows and within its limits; its answer comes back as it is, and its
@@ -47,7 +34,7 @@ var llmHeaders = []string{"X-Api-Key", "Authorization"}
 // prompt or answer.
 func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	now := g.conf.Now()
-	rec := llmRecord{record: record{method: r.Method, port: llmPort}}
+	rec := llmRecord{record: record{method: r.Method, port: g.conf.LLMPort}}
 	tag, onSocket := socketOfRequest(r)
 	if onSocket {
 		rec.socket, rec.port = tag.path, 0

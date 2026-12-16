@@ -6,15 +6,13 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
-
-	"github.com/garamsh/mvmd/lib/wire"
 )
 
 // broadcast is IPv4's limited broadcast address.
 var broadcast = netip.AddrFrom4([4]byte{255, 255, 255, 255})
 
 // CheckAddress refuses an address a destination may not resolve to, so that no name leads through
-// the gateway to its host or to another workspace (ADR 0081 item 3): an address that is
+// the gateway to its host or to another workspace (mvmd ADR 0081 item 3): an address that is
 // unspecified, loopback, link-local, multicast or the broadcast address, IPv4 and IPv6 alike, one
 // of own, the host's own addresses, or one inside a prefix of forbidden. An IPv4 address mapped
 // into IPv6 is checked as the IPv4 address it carries.
@@ -77,21 +75,18 @@ func DefaultHostAddrs() ([]netip.Addr, error) {
 	return own, nil
 }
 
-// DefaultListen listens at addr on wire.EgressPort with ListenFreebind.
-func DefaultListen(addr netip.Addr) (net.Listener, error) {
-	return ListenFreebind(netip.AddrPortFrom(addr, egressPort))
+// listenOn returns a Config's Listen that listens at the table's address on port with
+// ListenFreebind.
+func listenOn(port uint16) func(netip.Addr) (net.Listener, error) {
+	return func(addr netip.Addr) (net.Listener, error) {
+		return ListenFreebind(netip.AddrPortFrom(addr, port))
+	}
 }
-
-// egressPort is wire.EgressPort as a number.
-var egressPort = func() uint16 {
-	ap := netip.MustParseAddrPort("0.0.0.0:" + wire.EgressPort)
-	return ap.Port()
-}()
 
 // ListenFreebind listens for TCP at the IPv4 address ap with IP_FREEBIND, so that it binds the
 // host's machine gateway before any tap holds that address and the gateway starts before the
 // first Machine. On an OS that has no IP_FREEBIND, as on macOS where the gateway runs on its own
-// with sockets alone (ADR 0124 item 5), it listens with no option.
+// with sockets alone (mvmd ADR 0124 item 5), it listens with no option.
 func ListenFreebind(ap netip.AddrPort) (net.Listener, error) {
 	lc := net.ListenConfig{Control: freebind}
 	return lc.Listen(context.Background(), "tcp4", ap.String())

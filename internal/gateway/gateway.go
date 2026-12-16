@@ -1,8 +1,8 @@
 // Package gateway is the egress gateway: an HTTP forward proxy that knows a workspace by the
-// source address of its connection, or by the workspace's own unix socket it came in on (ADR 0124
+// source address of its connection, or by the workspace's own unix socket it came in on (mvmd ADR 0124
 // item 5), carries a CONNECT tunnel only to a destination host the
 // workspace may reach and only to an address it checked, and records each tunnel and refusal
-// (ADR 0081 items 3, 4, 8, 9 and 14; ADR 0083 items 1 and 2).
+// (mvmd ADR 0081 items 3, 4, 8, 9 and 14; mvmd ADR 0083 items 1 and 2).
 package gateway
 
 import (
@@ -23,17 +23,22 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/garamsh/mvmd/egress/internal/ca"
-	"github.com/garamsh/mvmd/egress/internal/provider"
-	"github.com/garamsh/mvmd/lib/egressapi"
-	"github.com/garamsh/mvmd/lib/sealed"
+	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/ca"
+	"github.com/garamsh/sluice/internal/provider"
+	"github.com/garamsh/sluice/sealed"
 )
 
 // Config is what a Gateway is made from. A nil function is the default named beside it.
 type Config struct {
 	// Log takes one line for each tunnel and each refusal.
 	Log *slog.Logger
-	// Listen opens the listener at the table's address: DefaultListen.
+	// ProxyPort is the port of the proxy listener at the table's address: DefaultProxyPort when 0.
+	ProxyPort uint16
+	// LLMPort is the port of the LLM listener at the table's address, which its records name:
+	// DefaultLLMPort when 0.
+	LLMPort uint16
+	// Listen opens the proxy listener at the table's address: ListenFreebind on ProxyPort.
 	Listen func(addr netip.Addr) (net.Listener, error)
 	// Resolve returns the addresses of a destination name: DefaultResolve, the host's resolvers.
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
@@ -48,10 +53,10 @@ type Config struct {
 	// store when nil.
 	Roots *x509.CertPool
 	// Keys returns the private keys a secret's value is sealed to, by ID, and an error for each
-	// key file it refused (ADR 0104 item 3). It is called at each table and each GET of the keys,
+	// key file it refused (mvmd ADR 0104 item 3). It is called at each table and each GET of the keys,
 	// so a key placed for a rotation needs no restart. Nil holds no key: every secret is lacked.
 	Keys func() (map[string]*ecdh.PrivateKey, []error)
-	// ListenLLM opens the LLM listener at the table's address: DefaultListenLLM.
+	// ListenLLM opens the LLM listener at the table's address: ListenFreebind on LLMPort.
 	ListenLLM func(addr netip.Addr) (net.Listener, error)
 	// Now is the time an LLM secret's limits and usage are counted at: time.Now.
 	Now func() time.Time
@@ -64,11 +69,23 @@ type Config struct {
 	ControlSocket string
 }
 
-// DefaultStateDir is the gateway's state directory, which systemd makes for mvm-egress.service,
+// DefaultStateDir is the gateway's state directory, which systemd makes for sluice.service,
 // mode 0700: it holds the workspaces' CAs.
-const DefaultStateDir = "/var/lib/mvm-egress"
+const DefaultStateDir = "/var/lib/sluice"
 
-// DefaultKeyDir is the directory of the gateway's private keys (ADR 0104 item 3): in its state
+// DefaultControlSocket is the unix socket the control API is served on, in the runtime directory
+// systemd makes for sluice.service, mode 0700. A caller names another with --control.
+const DefaultControlSocket = "/run/sluice/control.sock"
+
+// DefaultProxyPort is the port the proxy listener takes connections on at the table's address,
+// and DefaultLLMPort the port of the LLM listener at the same address: Config's ProxyPort and
+// LLMPort when they are 0. A caller names others with --proxy-port and --llm-port.
+const (
+	DefaultProxyPort uint16 = 3128
+	DefaultLLMPort   uint16 = 8090
+)
+
+// DefaultKeyDir is the directory of the gateway's private keys (mvmd ADR 0104 item 3): in its state
 // directory, which only the gateway's user reads.
 const DefaultKeyDir = DefaultStateDir + "/keys"
 
@@ -114,13 +131,19 @@ type state struct {
 }
 
 // New returns a Gateway that holds no table: it listens nowhere and so carries nothing until
-// SetTable gives it one (ADR 0081 item 9).
+// SetTable gives it one (mvmd ADR 0081 item 9).
 func New(conf Config) *Gateway {
 	if conf.Log == nil {
 		conf.Log = slog.Default()
 	}
+	if conf.ProxyPort == 0 {
+		conf.ProxyPort = DefaultProxyPort
+	}
+	if conf.LLMPort == 0 {
+		conf.LLMPort = DefaultLLMPort
+	}
 	if conf.Listen == nil {
-		conf.Listen = DefaultListen
+		conf.Listen = listenOn(conf.ProxyPort)
 	}
 	if conf.Resolve == nil {
 		conf.Resolve = DefaultResolve
@@ -135,7 +158,7 @@ func New(conf Config) *Gateway {
 		conf.Authorities = ca.NewStore(DefaultStateDir)
 	}
 	if conf.ListenLLM == nil {
-		conf.ListenLLM = DefaultListenLLM
+		conf.ListenLLM = listenOn(conf.LLMPort)
 	}
 	if conf.Now == nil {
 		conf.Now = time.Now
@@ -197,7 +220,7 @@ func (g *Gateway) dialChecked(_ context.Context, _, addr string) (net.Conn, erro
 // with no listen address closes it. A tunnel already carried goes on under the table it was
 // checked against.
 //
-// Each workspace known by its sockets has its two sockets opened, mode 0600 (ADR 0124 item 5): a
+// Each workspace known by its sockets has its two sockets opened, mode 0600 (mvmd ADR 0124 item 5): a
 // table opens the sockets it adds before it is taken, keeps open the ones the table before held
 // for the same workspace, and closes the ones it drops once it is taken. A socket the table before
 // gave to another workspace, or to the same workspace's other listener, is refused with

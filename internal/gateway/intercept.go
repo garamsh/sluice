@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/garamsh/mvmd/egress/internal/ca"
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/ca"
 )
 
 // alpn is the one application protocol the gateway offers on either side of a connection it opens
-// TLS in: HTTP/1.1, so that it reads each request as one message (docs/architecture/naru/egress.md).
+// TLS in: HTTP/1.1, so that it reads each request as one message (docs/egress.md).
 var alpn = []string{"http/1.1"}
 
 // bufferedConn is a connection whose reads come first from what the gateway already buffered of it.
@@ -28,7 +28,7 @@ type bufferedConn struct {
 
 func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 
-// intercept opens TLS inside a CONNECT to a destination the workspace's CA was made for (ADR 0081
+// intercept opens TLS inside a CONNECT to a destination the workspace's CA was made for (mvmd ADR 0081
 // item 13). It opens TLS upstream first, verifying the destination's certificate for its host
 // against the gateway's roots, and refuses the CONNECT when that fails. Only then does it answer the
 // workspace and take its TLS with a leaf for the host from a, read one request, which goes to the

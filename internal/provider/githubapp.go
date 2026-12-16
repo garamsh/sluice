@@ -1,5 +1,5 @@
 // Package provider obtains the short-lived tokens the gateway puts in place of a placeholder for a
-// secret whose provider issues one (ADR 0083 item 4): a GitHub App's installation token, or an
+// secret whose provider issues one (mvmd ADR 0083 item 4): a GitHub App's installation token, or an
 // access token an OAuth 2.0 refresh token obtains. The
 // secret's value, the long-lived key, is used here to obtain a token and goes nowhere else.
 package provider
@@ -24,7 +24,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/garamsh/mvmd/lib/egressapi"
+	"github.com/garamsh/sluice/egressapi"
 )
 
 const (

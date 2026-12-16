@@ -5,13 +5,12 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/garamsh/mvmd/lib/atomicfile"
+	"github.com/garamsh/sluice/internal/atomicfile"
 )
 
 func TestWrite_AReaderSeesTheOldFileOrTheNewAndNeverAPartOfEither(t *testing.T) {
@@ -74,20 +73,4 @@ func TestWrite_AFailureLeavesTheOldFileAndNoTemporaryFile(t *testing.T) {
 	entries, rerr := os.ReadDir(dir)
 	require.NoError(t, rerr)
 	assert.Len(t, entries, 2, "f and d only")
-}
-
-func TestWrite_OwnerIsAppliedToTheFile(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "f")
-
-	require.NoError(t, atomicfile.Write(path, []byte("x"), 0o600, atomicfile.Owner(os.Getuid(), os.Getgid())))
-
-	fi, err := os.Stat(path)
-	require.NoError(t, err)
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	require.True(t, ok)
-	assert.Equal(t, uint32(os.Getuid()), st.Uid)
-	err = atomicfile.Write(path, []byte("y"), 0o600, atomicfile.Owner(os.Getuid()+1, os.Getgid()))
-	if os.Geteuid() != 0 {
-		assert.Error(t, err, "the control: a uid the caller may not give the file is refused, so Owner is applied")
-	}
 }

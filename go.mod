@@ -11,8 +11,8 @@ replace (
 )
 
 require (
-	github.com/garamsh/sluice/egressapi v0.1.0-dev.1
-	github.com/garamsh/sluice/sealed v0.1.0-dev.1
+	github.com/garamsh/sluice/egressapi v0.1.0-dev.2
+	github.com/garamsh/sluice/sealed v0.1.0-dev.2
 	github.com/stretchr/testify v1.12.1
 )
 

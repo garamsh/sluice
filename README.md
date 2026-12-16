@@ -1,6 +1,6 @@
-# egress-gateway
+# sluice
 
-The only way out to the network for a sandboxed agent. It lets through
+An egress gateway: the only way out to the network for a sandboxed agent. It lets through
 the hosts a workspace is allowed, puts an API key into a request without
 the agent ever holding it, and records what left.
 

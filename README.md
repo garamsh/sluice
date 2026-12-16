@@ -13,8 +13,31 @@ the agent ever holding it, and records what left.
 - A Claude subscription's traffic passes through as an unopened tunnel.
   The gateway never reads or replaces a subscription token.
 
-The code still lives in [garamsh/mvmd](https://github.com/garamsh/mvmd)
-(`egress/`, `lib/egressapi`, `lib/sealed`) and moves here with its
-history. The issues say what is next.
+The code came from [garamsh/mvmd](https://github.com/garamsh/mvmd)
+(`egress/`, `lib/egressapi`, `lib/sealed`) with its history.
+
+## Layout
+
+- `cmd/sluice`, `internal/`: the gateway program.
+- `egressapi/`: the control API and its client, a Go module of its own
+  (`github.com/garamsh/sluice/egressapi`).
+- `sealed/`: the sealed-secret format, a Go module of its own
+  (`github.com/garamsh/sluice/sealed`).
+- `packaging/`: the Linux packages' unit, system user and maintainer
+  scripts, and the container image.
+- `docs/`: [egress.md](docs/egress.md), what the gateway does and why;
+  [egress-gateway.md](docs/egress-gateway.md), how to run it and put
+  secrets through it; [adr/](docs/adr/), the decisions made here,
+  starting with
+  [ADR 0001](docs/adr/0001-sluice-owns-the-gateway-its-control-api-and-the-sealed-format-a-caller-owns-who-may-use-what-and-the-three-modules-are-released-under-one-tag.md),
+  the boundary and the version rules.
+
+## Build and release
+
+`make ci` runs every check (lint, format, test, and the macOS cross-builds);
+the toolchain is the `toolchain` line of `go.work`. A tag `vX` with
+`egressapi/vX` and `sealed/vX` on the same commit releases the binaries for
+Linux and macOS, the Linux packages and the container image
+(`.github/workflows/release.yml`).
 
 No license is granted yet. All rights reserved.

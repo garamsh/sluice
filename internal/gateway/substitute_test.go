@@ -392,7 +392,7 @@ func TestGateway_PutsASecretInOnlyUnderItsPathPrefix(t *testing.T) {
 
 	for _, path := range []string{
 		"/repos/b", "/repos/ab", "/repos/a/../b", "/repos/a/%2e%2e/b", "/repos/a/%2E%2E/b",
-		"/repos/a%2f..%2fb", "/repos/a//../b", "/repos/a/..;/b", "/repos/a/%252e%252e/b",
+		"/repos/a%2f..%2fb", "/repos/b%2f..%2fa/x", "/repos/a//../b", "/repos/b//../a/x", "/repos/a/..;/b", "/repos/a/%252e%252e/b",
 	} {
 		status, _, answer := do(t, cl, newRequest(t, http.MethodGet, "https://api.github.com"+path, "", "Authorization", "Bearer GH_TOKEN"))
 		assert.Equal(t, http.StatusForbidden, status, "%s: %s", path, answer)
@@ -406,7 +406,7 @@ func TestGateway_PutsASecretInOnlyUnderItsPathPrefix(t *testing.T) {
 			refused++
 		}
 	}
-	assert.Equal(t, 9, refused, "each refusal is recorded")
+	assert.Equal(t, 11, refused, "each refusal is recorded")
 	assert.NotContains(t, f.log.String(), "/repos", "no path in the log")
 }
 

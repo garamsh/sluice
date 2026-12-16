@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,14 +31,11 @@ func counts(t *testing.T, r sdkmetric.Reader) map[string]map[string]int64 {
 			}
 			out[m.Name] = map[string]int64{}
 			for _, p := range sum.DataPoints {
-				key := ""
-				for i, kv := range p.Attributes.ToSlice() {
-					if i > 0 {
-						key += ","
-					}
-					key += string(kv.Key) + "=" + kv.Value.Emit()
+				var kvs []string
+				for _, kv := range p.Attributes.ToSlice() {
+					kvs = append(kvs, string(kv.Key)+"="+kv.Value.Emit())
 				}
-				out[m.Name][key] += p.Value
+				out[m.Name][strings.Join(kvs, ",")] += p.Value
 			}
 		}
 	}

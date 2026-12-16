@@ -23,6 +23,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"go.opentelemetry.io/otel/metric"
+
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/ca"
 	"github.com/garamsh/sluice/internal/provider"
@@ -76,6 +78,9 @@ type Config struct {
 	// ListenTransparent opens a transparent listener at the table's address on port:
 	// ListenFreebind.
 	ListenTransparent func(addr netip.Addr, port uint16) (net.Listener, error)
+	// Meter makes the gateway's OpenTelemetry instruments (sluice ADR 0003): a meter that records
+	// nothing when nil.
+	Meter metric.Meter
 }
 
 // DefaultStateDir is the gateway's state directory, which systemd makes for sluice.service,
@@ -119,6 +124,8 @@ type Gateway struct {
 	meter     *meter
 	// records are what the host reads: counts of use, seals that did not open, LLM counts.
 	records *records
+	// tele counts what the records and log lines hold, as OpenTelemetry metrics.
+	tele *telemetry
 
 	mu sync.Mutex // held while a table is set; guards tcp and sockets
 	// tcp are the listeners at the table's address.
@@ -181,7 +188,7 @@ func New(conf Config) *Gateway {
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: newMeter(), records: newRecords(), sockets: map[string]openSocket{}}
+	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: newMeter(), records: newRecords(), tele: newTelemetry(conf.Meter), sockets: map[string]openSocket{}}
 	// An answer that redirects is the provider's answer, not a place to send a key or a token to.
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	transport := func() *http.Transport {

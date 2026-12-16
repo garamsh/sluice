@@ -28,7 +28,7 @@ func (g *Gateway) serveHTTP(c net.Conn) {
 	stop := context.AfterFunc(g.ctx, func() { _ = c.Close() })
 	defer stop()
 
-	rec := record{source: addrOf(c.RemoteAddr())}
+	rec := record{source: addrOf(c.RemoteAddr()), via: "http"}
 	_ = c.SetReadDeadline(time.Now().Add(requestTimeout))
 	limited := &io.LimitedReader{R: c, N: maxRequestHeader}
 	req, err := http.ReadRequest(bufio.NewReader(limited))
@@ -106,7 +106,7 @@ func (g *Gateway) serveTLS(c net.Conn) {
 	stop := context.AfterFunc(g.ctx, func() { _ = c.Close() })
 	defer stop()
 
-	rec := record{source: addrOf(c.RemoteAddr()), method: "TLS", port: 443}
+	rec := record{source: addrOf(c.RemoteAddr()), via: "tls", method: "TLS", port: 443}
 	_ = c.SetReadDeadline(time.Now().Add(requestTimeout))
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	host, hello := readHello(ctx, c)
@@ -148,9 +148,11 @@ func (g *Gateway) serveTLS(c net.Conn) {
 	}
 	sent, received := tunnel(c, from, up)
 	g.conf.Log.Info("egress tunnel", append(rec.attrs(), "outcome", "carried", "bytesSent", sent, "bytesReceived", received)...)
+	g.tele.connection(rec, "carried")
 }
 
 // drop records a transparent TLS connection the gateway closes unanswered, and why.
 func (g *Gateway) drop(rec record, reason string) {
 	g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "refused", "reason", reason)...)
+	g.tele.connection(rec, "refused")
 }

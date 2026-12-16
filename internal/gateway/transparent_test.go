@@ -34,7 +34,8 @@ type transparent struct {
 	ls     map[uint16]net.Listener
 }
 
-func newTransparent(t *testing.T) *transparent {
+// newTransparent returns a transparent fixture; each of with changes the gateway's Config first.
+func newTransparent(t *testing.T, with ...func(*gateway.Config)) *transparent {
 	tr := &transparent{opened: map[uint16][]netip.AddrPort{}, ls: map[uint16]net.Listener{}}
 	tr.fixture = newFixtureIn(t, t.TempDir(), func(c *gateway.Config) {
 		c.HTTPPort, c.TLSPort = httpPort, tlsPort
@@ -47,6 +48,9 @@ func newTransparent(t *testing.T) *transparent {
 				tr.mu.Unlock()
 			}
 			return l, err
+		}
+		for _, w := range with {
+			w(c)
 		}
 	})
 	return tr

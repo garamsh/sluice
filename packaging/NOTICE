@@ -4,5 +4,20 @@ sluice is declared LicenseRef-Proprietary: All rights reserved. No licence
 to use, copy, modify or distribute this software is granted.
 
 The binary is built with Go and holds its runtime and standard library, which
-are licensed BSD-3-Clause. Their licence is LICENSE-go, beside this file. The
-binary holds no other third-party module.
+are licensed BSD-3-Clause. Their licence is LICENSE-go, beside this file.
+
+The binary also holds the third-party Go modules below, for its OpenTelemetry
+metrics. Each module's licence, and its NOTICE where it has one, is in
+licenses/<module path>/, beside this file.
+
+  Apache-2.0: github.com/go-logr/logr, github.com/go-logr/stdr,
+    github.com/prometheus/client_golang, github.com/prometheus/client_model,
+    github.com/prometheus/common, github.com/prometheus/otlptranslator,
+    github.com/prometheus/procfs, go.opentelemetry.io/auto/sdk,
+    go.opentelemetry.io/otel, go.opentelemetry.io/otel/exporters/prometheus,
+    go.opentelemetry.io/otel/log, go.opentelemetry.io/otel/metric,
+    go.opentelemetry.io/otel/sdk, go.opentelemetry.io/otel/sdk/metric,
+    go.opentelemetry.io/otel/trace
+  MIT: github.com/beorn7/perks, github.com/cespare/xxhash/v2
+  BSD-3-Clause: github.com/google/uuid, github.com/munnerz/goautoneg,
+    golang.org/x/sys, google.golang.org/protobuf

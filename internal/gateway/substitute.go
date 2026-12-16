@@ -58,8 +58,11 @@ func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws egressap
 		return
 	}
 	for _, name := range put {
-		g.records.use(use{ws.ID, secretOf(ws.Bindings, name)}, to.host, g.conf.Now())
+		u := use{ws.ID, secretOf(ws.Bindings, name)}
+		g.records.use(u, to.host, g.conf.Now())
+		g.tele.secretUse(u, to.host)
 	}
+	g.tele.connection(rec, "forwarded")
 	attrs := append(rec.attrs(), "outcome", "forwarded", "status", status, "secrets", put)
 	if err != nil {
 		g.conf.Log.Warn("egress request", append(attrs, "reason", "the answer ended early")...)

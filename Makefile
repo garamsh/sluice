@@ -98,9 +98,12 @@ release:
 	for os in linux darwin; do for arch in amd64 arm64; do \
 	  name=sluice-$(VERSION)-$$os-$$arch; mkdir -p build/stage/$$name; \
 	  CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -buildvcs=false -o build/stage/$$name/sluice ./cmd/sluice; \
-	  others=$$(go version -m build/stage/$$name/sluice | awk '$$1 == "dep" && $$2 !~ /^github.com\/garamsh\/sluice(\/|$$)/'); \
-	  if [ -n "$$others" ]; then echo "$@: sluice holds a third-party module packaging/NOTICE does not name: $$others" >&2; exit 1; fi; \
+	  for dep in $$(go version -m build/stage/$$name/sluice | awk '$$1 == "dep" && $$2 !~ /^github.com\/garamsh\/sluice(\/|$$)/ {print $$2}'); do \
+	    if [ ! -d packaging/licenses/$$dep ] || ! grep -qE "(^|[ :])$$dep(,|$$)" packaging/NOTICE; then \
+	      echo "$@: sluice holds $$dep, which packaging/NOTICE does not name or packaging/licenses/$$dep does not hold the licence of" >&2; exit 1; fi; \
+	  done; \
 	  cp packaging/NOTICE build/stage/$$name/NOTICE; cp "$$(go env GOROOT)/LICENSE" build/stage/$$name/LICENSE-go; \
+	  cp -R packaging/licenses build/stage/$$name/licenses; \
 	  tar --sort=name --owner=0 --group=0 --numeric-owner --mode=u+w,go-w --mtime=@$$epoch -C build/stage -cf - $$name | gzip -n >build/release/$$name.tar.gz; \
 	  if [ "$$os" = linux ]; then \
 	    mkdir -p build/image/$$arch; cp build/stage/$$name/sluice build/stage/$$name/LICENSE-go build/image/$$arch/; \

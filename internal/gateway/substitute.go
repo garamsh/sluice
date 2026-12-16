@@ -41,7 +41,7 @@ type destination struct {
 }
 
 // relay carries req to up and the answer back to w, unchanged, putting in each secret the
-// workspace binds where it may be put (mvmd ADR 0081 item 7, mvmd ADR 0083 item 5). It refuses req instead,
+// workspace binds where it may be put (mvmd ADR 0081 item 7, mvmd ADR 0083 item 5, sluice ADR 0002). It refuses req instead,
 // and forwards none of it, when req carries a bound placeholder that cannot be put in, and records
 // the request either way.
 func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws egressapi.Allowed, to destination, rec record) {
@@ -71,8 +71,8 @@ func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws egressap
 // prepare puts in req each secret of bs it may, and returns the secrets it put in, by name, or the
 // refusal of req. It searches req's header names and values, its path and its query, and its body
 // when it reads it, which it does only when a secret that may be put in the body applies to to.
-// A placeholder found anywhere whose secret is not allowed for to, or with no verified TLS to it,
-// refuses req. One whose secret applies is put in the header values, and in the query and the body
+// A placeholder found anywhere whose secret is not allowed for to, or for req's path (sluice ADR
+// 0002), or with no verified TLS to it, refuses req, so none of its secrets is put in. One whose secret applies is put in the header values, and in the query and the body
 // only for a secret that turned them on; the path is never changed. value gives what is put in
 // for a secret, or the refusal when it cannot be had. w takes the interim answer to a request that
 // waits for one before it sends its body, when prepare reads the body.
@@ -97,7 +97,7 @@ func prepare(w io.Writer, req *http.Request, bs []egressapi.Bound, to destinatio
 		return nil, refusal{http.StatusNotImplemented, "the gateway does not carry a request with trailers from a workspace that binds a secret"}
 	}
 
-	applies := func(b egressapi.Bound) bool { return to.verified && b.Allows(to.host, to.port) }
+	applies := func(b egressapi.Bound) bool { return to.verified && b.Allows(to.host, to.port) && b.AllowsPath(path) }
 	var body []byte
 	readBody := false
 	for _, b := range bs {
@@ -134,6 +134,8 @@ func prepare(w io.Writer, req *http.Request, bs []egressapi.Bound, to destinatio
 			continue
 		case !b.Allows(to.host, to.port):
 			return nil, refusal{http.StatusForbidden, "the request carries a placeholder whose secret is not allowed for its host"}
+		case !b.AllowsPath(path):
+			return nil, refusal{http.StatusForbidden, "the request carries a placeholder whose secret is not allowed for its path"}
 		case !to.verified:
 			return nil, refusal{http.StatusForbidden, "the request carries a placeholder with no verified TLS to its host"}
 		}

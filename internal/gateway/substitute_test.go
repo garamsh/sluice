@@ -42,13 +42,14 @@ var other = egressapi.SecretRef{Caller: "alice", Name: "other"}
 // secret is a secret as the tests write it: its value, and an OAuthRefresh's client secret, in
 // plaintext, which secretTable seals to a key as a caller would (mvmd ADR 0104).
 type secret struct {
-	Value     string
-	Body      bool
-	Query     bool
-	Provider  string
-	GitHubApp *egressapi.GitHubApp
-	OAuth     *egressapi.OAuthRefresh
-	LLM       *egressapi.LLM
+	Value      string
+	Body       bool
+	Query      bool
+	PathPrefix string
+	Provider   string
+	GitHubApp  *egressapi.GitHubApp
+	OAuth      *egressapi.OAuthRefresh
+	LLM        *egressapi.LLM
 	// Key is the key the value is sealed to: gatewayKey when nil.
 	Key *ecdh.PrivateKey
 }
@@ -56,7 +57,7 @@ type secret struct {
 // seal returns the table's form of s for ref and hosts: its value, and its client secret, sealed
 // to its key with the secret's own fields. A secret without a value has none in the table.
 func (s secret) seal(ref egressapi.SecretRef, hosts ...string) egressapi.Secret {
-	out := egressapi.Secret{SecretRef: ref, Hosts: hosts, Body: s.Body, Query: s.Query, Provider: s.Provider, GitHubApp: s.GitHubApp, LLM: s.LLM}
+	out := egressapi.Secret{SecretRef: ref, Hosts: hosts, PathPrefix: s.PathPrefix, Body: s.Body, Query: s.Query, Provider: s.Provider, GitHubApp: s.GitHubApp, LLM: s.LLM}
 	if s.OAuth != nil {
 		o := *s.OAuth
 		o.ClientSecret = ""
@@ -376,6 +377,48 @@ func TestGateway_RefusesARequestItCannotPutABoundSecretIn(t *testing.T) {
 			assert.Equal(t, "api.github.com", refused["host"])
 		})
 	}
+}
+
+func TestGateway_PutsASecretInOnlyUnderItsPathPrefix(t *testing.T) {
+	f, hits := secretFixture(t, []string{"api.github.com"}, secret{Value: value, PathPrefix: "/repos/a"})
+	cl := f.client()
+	for _, path := range []string{"/repos/a", "/repos/a/issues", "/repos/a/x/./y", "/repos/a/%69ssues"} {
+		status, got, answer := do(t, cl, newRequest(t, http.MethodGet, "https://api.github.com"+path, "", "Authorization", "Bearer GH_TOKEN"))
+		require.Equal(t, http.StatusOK, status, "%s: %s", path, answer)
+		assert.Equal(t, "Bearer "+value, got.Header.Get("Authorization"), path)
+		assert.Equal(t, path, got.URI, "the path goes on as it was sent")
+	}
+	forwarded := hits.Load()
+
+	for _, path := range []string{
+		"/repos/b", "/repos/ab", "/repos/a/../b", "/repos/a/%2e%2e/b", "/repos/a/%2E%2E/b",
+		"/repos/a%2f..%2fb", "/repos/a//../b", "/repos/a/..;/b", "/repos/a/%252e%252e/b",
+	} {
+		status, _, answer := do(t, cl, newRequest(t, http.MethodGet, "https://api.github.com"+path, "", "Authorization", "Bearer GH_TOKEN"))
+		assert.Equal(t, http.StatusForbidden, status, "%s: %s", path, answer)
+		assert.Contains(t, answer, "the request carries a placeholder whose secret is not allowed for its path", path)
+	}
+	assert.Equal(t, forwarded, hits.Load(), "no request outside the prefix is forwarded")
+	var refused int
+	for _, l := range f.log.lines(t) {
+		if l["msg"] == "egress refused" {
+			assert.Equal(t, "the request carries a placeholder whose secret is not allowed for its path", l["reason"])
+			refused++
+		}
+	}
+	assert.Equal(t, 9, refused, "each refusal is recorded")
+	assert.NotContains(t, f.log.String(), "/repos", "no path in the log")
+}
+
+func TestGateway_ReadsNoBodyForASecretOutsideItsPathPrefix(t *testing.T) {
+	f, _ := secretFixture(t, []string{"api.github.com"}, secret{Value: value, Body: true, PathPrefix: "/repos/a"})
+	status, got, answer := do(t, f.client(), newRequest(t, http.MethodPost, "https://api.github.com/repos/a/x", "k=GH_TOKEN"))
+	require.Equal(t, http.StatusOK, status, answer)
+	assert.Equal(t, "k="+value, got.Body, "control: put in the body under the prefix")
+
+	status, got, answer = do(t, f.client(), newRequest(t, http.MethodPost, "https://api.github.com/gists", "k=GH_TOKEN"))
+	require.Equal(t, http.StatusOK, status, answer)
+	assert.Equal(t, "k=GH_TOKEN", got.Body, "outside the prefix the body goes on as it was sent, with nothing put in")
 }
 
 // proxyClient returns an HTTP client whose proxy is the gateway and that trusts no CA of the

@@ -21,6 +21,8 @@ const (
 	// MaxValue is the longest a secret's value may be, in bytes: it goes in a header value, which
 	// upstream servers commonly bound at 8 to 16 KiB for the whole header block.
 	MaxValue = 8 << 10
+	// MaxPathPrefix is the longest a secret's path prefix may be.
+	MaxPathPrefix = 1024
 )
 
 // Value is a secret's value. It prints as <set>, never as itself, so a value that reaches a log
@@ -49,7 +51,10 @@ type SecretRef struct {
 // it may be put in for, each as ParseDestination takes it, its value sealed to the gateway key
 // KeyID names (mvmd ADR 0104), and whether it may also be put in a request's body and in its URL query,
 // both off by default since an allowed host that echoes what it is sent would hand the workspace
-// the value (mvmd ADR 0083 item 5). A secret with no sealed value is one the gateway lacks: it refuses
+// the value (mvmd ADR 0083 item 5). PathPrefix narrows where it is put in from its hosts to the
+// requests on those hosts whose path IsPathPrefix's prefix holds, as Bound.AllowsPath decides,
+// so that another path of an allowed host that echoes what it is sent cannot hand the workspace
+// the value (sluice ADR 0002, mvmd ADR 0118 item 7); empty, every path of its hosts. A secret with no sealed value is one the gateway lacks: it refuses
 // the requests that need it (mvmd ADR 0081 item 9), and so it does for a sealed value that does not
 // open, or opens to what CheckValue refuses.
 //
@@ -61,13 +66,14 @@ type SecretRef struct {
 // puts in only at its LLM listener, for a request LLM allows (mvmd ADR 0111).
 type Secret struct {
 	SecretRef
-	Hosts     []string   `json:"hosts"`
-	Sealed    string     `json:"sealed,omitempty"`
-	KeyID     string     `json:"keyId,omitempty"`
-	Body      bool       `json:"body,omitempty"`
-	Query     bool       `json:"query,omitempty"`
-	Provider  string     `json:"provider,omitempty"`
-	GitHubApp *GitHubApp `json:"githubApp,omitempty"`
+	Hosts      []string   `json:"hosts"`
+	PathPrefix string     `json:"pathPrefix,omitempty"`
+	Sealed     string     `json:"sealed,omitempty"`
+	KeyID      string     `json:"keyId,omitempty"`
+	Body       bool       `json:"body,omitempty"`
+	Query      bool       `json:"query,omitempty"`
+	Provider   string     `json:"provider,omitempty"`
+	GitHubApp  *GitHubApp `json:"githubApp,omitempty"`
 	// OAuth is the OAuth 2.0 client and token endpoint of a ProviderOAuthRefresh secret, whose
 	// value is the refresh token.
 	OAuth *OAuthRefresh `json:"oauthRefresh,omitempty"`
@@ -169,17 +175,19 @@ type GitHubApp struct {
 }
 
 // Bound is one placeholder a workspace binds, with what the gateway puts in for it: the secret's
-// name, its destinations, its value and its two opt-ins. Value is empty until Rules.Open opens it,
+// name, its destinations and path prefix, its value and its two opt-ins. Value is empty until Rules.Open opens it,
 // and stays empty, with Lacks saying why, for a value the gateway cannot open or that CheckValue
 // refuses.
 type Bound struct {
 	Placeholder string
 	Secret      SecretRef
 	Hosts       []Destination
-	Value       Value
-	Lacks       string
-	Body        bool
-	Query       bool
+	// PathPrefix is the secret's path prefix, and empty for every path.
+	PathPrefix string
+	Value      Value
+	Lacks      string
+	Body       bool
+	Query      bool
 	// GitHubApp is the App a ProviderGitHubApp secret obtains its tokens for, its API given, and
 	// nil for a fixed secret.
 	GitHubApp *GitHubApp
@@ -199,6 +207,83 @@ func (b Bound) Allows(host string, port uint16) bool {
 	return false
 }
 
+// AllowsPath reports whether b's secret may be put in a request whose path, as the request
+// target sends it up to its query, is path: always for a secret with no path prefix, and
+// otherwise when path, made clean, is its prefix or below it. path is made clean by decoding its
+// percent-encoding once and resolving its "." and ".." segments, and a path that a destination
+// could read as another one is held by no prefix: one with an encoded "/" or "\", a "\", a "%"
+// or a control character after decoding, an empty segment ("//"), a dot segment with a parameter
+// ("..;"), or a ".." above the root. A prefix that ends in "/" holds the paths that begin with it;
+// one that does not, itself and the paths below it, so "/repos/a" holds "/repos/a/b" and not
+// "/repos/ab" (sluice ADR 0002).
+func (b Bound) AllowsPath(path string) bool {
+	if b.PathPrefix == "" {
+		return true
+	}
+	p, ok := cleanPath(path)
+	if !ok {
+		return false
+	}
+	pre := b.PathPrefix
+	return p == pre || strings.HasPrefix(p, pre) && (strings.HasSuffix(pre, "/") || p[len(pre)] == '/')
+}
+
+// IsPathPrefix reports whether p is a path prefix a secret may name: 1 to MaxPathPrefix visible
+// ASCII characters beginning with "/", with no "%", "?", "#" or "\", already as clean as
+// AllowsPath makes a request's path.
+func IsPathPrefix(p string) bool {
+	if p == "" || len(p) > MaxPathPrefix || strings.ContainsFunc(p, func(c rune) bool { return c <= ' ' || c > '~' || strings.ContainsRune("%?#\\", c) }) {
+		return false
+	}
+	c, ok := cleanPath(p)
+	return ok && c == p
+}
+
+// cleanPath returns path, a request's path as it is sent, made clean as AllowsPath has it, or
+// false for a path a destination could read as another one.
+func cleanPath(path string) (string, bool) {
+	if !strings.HasPrefix(path, "/") {
+		return "", false
+	}
+	if l := strings.ToLower(path); strings.Contains(l, "%2f") || strings.Contains(l, "%5c") {
+		return "", false
+	}
+	dec, err := url.PathUnescape(path)
+	if err != nil || strings.ContainsFunc(dec, func(c rune) bool { return c < ' ' || c == 0x7f || c == '%' || c == '\\' }) {
+		return "", false
+	}
+	segs := strings.Split(dec[1:], "/")
+	out := make([]string, 0, len(segs))
+	dir := false
+	for i, seg := range segs {
+		last := i == len(segs)-1
+		if base, _, param := strings.Cut(seg, ";"); param && (base == "." || base == "..") {
+			return "", false
+		}
+		switch seg {
+		case "":
+			if !last {
+				return "", false
+			}
+			dir = true
+		case ".":
+			dir = last
+		case "..":
+			if len(out) == 0 {
+				return "", false
+			}
+			out, dir = out[:len(out)-1], last
+		default:
+			out, dir = append(out, seg), false
+		}
+	}
+	p := "/" + strings.Join(out, "/")
+	if dir && len(out) > 0 {
+		p += "/"
+	}
+	return p, true
+}
+
 // String returns the secret's name as caller/name, which is what a record holds of it.
 func (r SecretRef) String() string { return r.Caller + "/" + r.Name }
 
@@ -210,7 +295,7 @@ type Binding struct {
 
 // checkSecrets returns each secret by its name, as a Bound without its placeholder and its value,
 // or refuses a secret whose caller or name is not a DNS label, one named twice, one whose hosts are
-// not 1 to MaxHosts destinations, one whose sealed value or key ID is not of their form, and one
+// not 1 to MaxHosts destinations, one whose path prefix IsPathPrefix refuses, one whose sealed value or key ID is not of their form, and one
 // whose provider checkProvider refuses.
 func checkSecrets(secrets []Secret) (map[SecretRef]Bound, error) {
 	byRef := make(map[SecretRef]Bound, len(secrets))
@@ -223,6 +308,8 @@ func checkSecrets(secrets []Secret) (map[SecretRef]Bound, error) {
 			return nil, fmt.Errorf("secrets[%d]: %s/%s is named twice", i, s.Caller, s.Name)
 		case len(s.Hosts) == 0 || len(s.Hosts) > MaxHosts:
 			return nil, fmt.Errorf("secrets[%d]: names no host or more than %d", i, MaxHosts)
+		case s.PathPrefix != "" && !IsPathPrefix(s.PathPrefix):
+			return nil, fmt.Errorf("secrets[%d]: the pathPrefix is not 1 to %d visible ASCII characters beginning with \"/\", in clean form, with no %%, ?, # or \\", i, MaxPathPrefix)
 		case s.Sealed != "" && sealed.CheckForm(s.Sealed, MaxValue) != nil:
 			return nil, fmt.Errorf("secrets[%d]: the sealed value is not the base64 of a seal of 1 to %d bytes", i, MaxValue)
 		case s.Sealed != "" && !sealed.IsKeyID(s.KeyID):
@@ -248,7 +335,7 @@ func checkSecrets(secrets []Secret) (map[SecretRef]Bound, error) {
 		if s.Sealed == "" {
 			lacks = "the table holds no value of it"
 		}
-		byRef[s.SecretRef] = Bound{Secret: s.SecretRef, Hosts: ds, Lacks: lacks, Body: s.Body, Query: s.Query, GitHubApp: app, OAuth: oauth, LLM: llm}
+		byRef[s.SecretRef] = Bound{Secret: s.SecretRef, Hosts: ds, PathPrefix: s.PathPrefix, Lacks: lacks, Body: s.Body, Query: s.Query, GitHubApp: app, OAuth: oauth, LLM: llm}
 	}
 	return byRef, nil
 }
@@ -306,7 +393,8 @@ func checkProvider(s Secret) (*GitHubApp, *OAuthRefresh, error) {
 }
 
 // checkLLM returns the LLM of a ProviderLLM secret, and nil for another, or refuses one that names
-// no llm, other than one host or a host led by "*.", the body or query opt-in, a model API that is
+// no llm, other than one host or a host led by "*.", the body or query opt-in, a path prefix, which
+// the LLM listener does not apply (garamsh/sluice#11), a model API that is
 // neither of the two, models that are not 1 to MaxAllowedModels distinct names IsModel takes, or a
 // limit below 0: the Machine API's checks, stated again as checkBindings states its own.
 func checkLLM(s Secret) (*LLM, error) {
@@ -321,6 +409,8 @@ func checkLLM(s Secret) (*LLM, error) {
 		return nil, fmt.Errorf("a %s secret names other than one host with no \"*.\"", ProviderLLM)
 	case s.Body || s.Query:
 		return nil, fmt.Errorf("a %s secret is put in a body or a query", ProviderLLM)
+	case s.PathPrefix != "":
+		return nil, fmt.Errorf("a %s secret names a pathPrefix", ProviderLLM)
 	case l.Provider != LLMAnthropic && l.Provider != LLMOpenAI:
 		return nil, fmt.Errorf("the llm's provider %q is neither %s nor %s", l.Provider, LLMAnthropic, LLMOpenAI)
 	case len(l.AllowedModels) == 0 || len(l.AllowedModels) > MaxAllowedModels:
@@ -411,7 +501,7 @@ func checkBindings(bs []Binding, secrets map[SecretRef]Bound) ([]Bound, error) {
 // Fields returns the fields of s that its seal binds (mvmd ADR 0104 item 5), as the Machine API's
 // SecretRequest.Fields gives them for the same secret.
 func (s Secret) Fields() sealed.Fields {
-	f := sealed.Fields{Caller: s.Caller, Name: s.Name, Hosts: slices.Clone(s.Hosts), Body: s.Body, Query: s.Query, Provider: s.Provider}
+	f := sealed.Fields{Caller: s.Caller, Name: s.Name, Hosts: slices.Clone(s.Hosts), PathPrefix: s.PathPrefix, Body: s.Body, Query: s.Query, Provider: s.Provider}
 	if a := s.GitHubApp; a != nil {
 		f.GitHubApp = &sealed.GitHubApp{AppID: a.AppID, InstallationID: a.InstallationID, API: a.API}
 	}

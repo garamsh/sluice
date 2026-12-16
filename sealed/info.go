@@ -25,11 +25,13 @@ const MaxJSONInteger = 1<<53 - 1
 
 // Fields are the fields of a secret that a seal binds: every one but the value (mvmd ADR 0104 item 5).
 // Provider is the provider as the secret states it, "" for fixed; GitHubApp, OAuthRefresh and LLM
-// are bound only for the provider that takes them.
+// are bound only for the provider that takes them. PathPrefix is the path prefix the secret is
+// narrowed to, "" for none (sluice ADR 0002).
 type Fields struct {
 	Caller       string
 	Name         string
 	Hosts        []string
+	PathPrefix   string
 	Body         bool
 	Query        bool
 	Provider     string
@@ -65,9 +67,10 @@ type LLM struct {
 // Info is the HPKE info of a value sealed under label for the secret f: the label, a zero byte,
 // and the RFC 8785 encoding of the object
 //
-//	{"body", "caller", "githubApp", "hosts", "llm", "name", "oauthRefresh", "provider", "query"}
+//	{"body", "caller", "githubApp", "hosts", "llm", "name", "oauthRefresh", "pathPrefix", "provider", "query"}
 //
-// whose hosts are sorted, whose provider is "fixed" when f states none, whose githubApp
+// whose hosts are sorted, whose pathPrefix is present only when f states one, so that every secret
+// with none has the info it had before the member was added (sluice ADR 0002), whose provider is "fixed" when f states none, whose githubApp
 // ({"api", "appId", "installationId"}) is present only for a githubApp secret, whose
 // oauthRefresh ({"clientAuth", "clientId", "scope", "tokenUrl"}) only for an oauthRefresh one,
 // and whose llm ({"allowedModels", "limits": {"requestsPerMinute", "tokensPerDay"}, "provider"},
@@ -87,6 +90,9 @@ func (f Fields) Info(label string) ([]byte, error) {
 		"name":     f.Name,
 		"provider": provider,
 		"query":    f.Query,
+	}
+	if f.PathPrefix != "" {
+		o["pathPrefix"] = f.PathPrefix
 	}
 	if provider == "githubApp" && f.GitHubApp != nil {
 		a := object{"appId": f.GitHubApp.AppID, "installationId": f.GitHubApp.InstallationID}

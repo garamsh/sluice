@@ -1,0 +1,31 @@
+# sluice, the egress gateway, as the system user sluice, with no capability: its ports, 3128 and
+# 8090 by default, need none, and it binds the table's address with IP_FREEBIND, which needs none
+# either. Its control socket is /run/sluice/control.sock, mode 0600 in a directory of mode 0700, so
+# root reaches it and no other user does. Its state directory /var/lib/sluice, mode 0700, keeps each
+# workspace's CA in a file of mode 0600, so a restart keeps the CA a workspace trusts and no other
+# user reads its key; the private keys a secret's value is sealed to are in /var/lib/sluice/keys,
+# one file of mode 0600 each, which the operator places. Its flags are the operator's, in
+# SLUICE_ARGS of /etc/sluice/sluice.env. What a caller adds, such as a slice or a unit to start
+# after, goes in a drop-in of its own (docs/adr/0001).
+[Unit]
+Description=sluice egress gateway
+Documentation=https://github.com/garamsh/sluice/blob/dev/docs/egress-gateway.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=sluice
+Group=sluice
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+RuntimeDirectory=sluice
+RuntimeDirectoryMode=0700
+StateDirectory=sluice
+StateDirectoryMode=0700
+EnvironmentFile=-/etc/sluice/sluice.env
+ExecStart=/usr/bin/sluice $SLUICE_ARGS
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

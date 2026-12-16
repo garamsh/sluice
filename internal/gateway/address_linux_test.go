@@ -1,0 +1,40 @@
+package gateway_test
+
+import (
+	"net"
+	"net/netip"
+	"syscall"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/garamsh/sluice/internal/ca"
+	"github.com/garamsh/sluice/internal/gateway"
+)
+
+// freePort returns a TCP port no listener holds now.
+func freePort(t *testing.T) uint16 {
+	t.Helper()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	p := netip.MustParseAddrPort(l.Addr().String()).Port()
+	require.NoError(t, l.Close())
+	return p
+}
+
+// With no Listen and ListenLLM of its own, the gateway opens its two listeners at the table's
+// address on the ports the caller gives, with IP_FREEBIND, so the address need not be the host's.
+func TestNew_ListensOnTheCallersPortsAtTheTablesAddress(t *testing.T) {
+	proxy, llm := freePort(t), freePort(t)
+	g := gateway.New(gateway.Config{Authorities: ca.NewStore(t.TempDir()), ProxyPort: proxy, LLMPort: llm})
+	t.Cleanup(func() { _ = g.Close() })
+
+	tab := table("example.com")
+	require.NoError(t, g.SetTable(tab))
+
+	for _, p := range []uint16{proxy, llm} {
+		_, err := gateway.ListenFreebind(netip.AddrPortFrom(tab.Listen, p))
+		assert.ErrorIs(t, err, syscall.EADDRINUSE, "the gateway holds %s port %d", tab.Listen, p)
+	}
+}

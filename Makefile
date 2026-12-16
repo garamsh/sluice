@@ -1,0 +1,114 @@
+.PHONY: lint format format-apply test build ci release
+
+# The one statement of the Go toolchain is the toolchain line of go.work.
+export GOTOOLCHAIN := $(shell sed -n 's/^toolchain //p' go.work)
+
+# The modules every check covers: the ones go.work lists, so a new module joins by adding its use
+# line there. tooling/nfpm, which pins the nfpm packages are built with, stays out of go.work on
+# purpose: its dependencies are no part of sluice.
+MODULES := $(shell GOTOOLCHAIN=$(GOTOOLCHAIN) go list -m -f '{{.Dir}}')
+
+define each_module
+@set -e; \
+n=0; \
+for dir in $(MODULES); do n=$$((n+1)); $(1); done; \
+if [ "$$n" -eq 0 ]; then echo "$@: go.work lists no module" >&2; exit 1; fi; \
+echo "$@: covered $$n module(s) selected by go list -m over go.work"
+endef
+
+# count_packages prints the packages ./... selects in $$dir and fails on zero.
+define count_packages
+p=$$(cd "$$dir" && go list ./... | wc -l); \
+echo "$@: $$dir: ./... selects $$p package(s)"; \
+if [ "$$p" -eq 0 ]; then echo "$@: $$dir: no packages" >&2; exit 1; fi
+endef
+
+# govulncheck is run from source at this version: the module checksum database verifies it. It
+# reads the vulnerability database, so lint needs the network.
+GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.9.0
+
+# lint is go mod tidy -diff over every module and tooling/nfpm (it fails, and changes nothing, when
+# go.mod or go.sum is not tidy); go vet and go fix -diff over every module, and go vet again with
+# GOOS=darwin, where the files that build on Linux alone are left out; shellcheck over the scripts of
+# packaging/ (it must be installed; the GitHub-hosted runner has it); and govulncheck over every
+# module.
+lint:
+	$(call each_module, (cd "$$dir" && go mod tidy -diff))
+	cd tooling/nfpm && GOWORK=off go mod tidy -diff
+	$(call each_module, $(count_packages); (cd "$$dir" && go vet ./... && GOOS=darwin go vet ./... && \
+	  { fix=$$(go fix -diff ./... 2>&1) || { echo "$$fix" >&2; echo "$@: $$dir: go fix would change the files above; run go fix" >&2; exit 1; }; } && \
+	  echo "$@: $$dir: go fix -diff over the $$p package(s) of ./... found nothing to change"))
+	@set -e; \
+	command -v shellcheck >/dev/null || { echo "$@: shellcheck is not installed" >&2; exit 1; }; \
+	n=$$(git ls-files --cached --others --exclude-standard -z -- 'packaging/*.sh' | tr -cd '\0' | wc -c); \
+	echo "$@: $$(shellcheck --version | sed -n 2p): $$n script(s) selected by git ls-files --cached --others --exclude-standard 'packaging/*.sh'"; \
+	if [ "$$n" -eq 0 ]; then echo "$@: no script under packaging/" >&2; exit 1; fi; \
+	git ls-files --cached --others --exclude-standard -z -- 'packaging/*.sh' | xargs -0 shellcheck -x -P SCRIPTDIR
+	$(call each_module, (cd "$$dir" && go run $(GOVULNCHECK) ./...))
+
+format:
+	$(call each_module, \
+	files=$$(cd "$$dir" && git ls-files --cached --others --exclude-standard -z -- '*.go' | tr -cd '\0' | wc -c); \
+	echo "$@: $$dir: $$files .go file(s) selected by git ls-files --cached --others --exclude-standard"; \
+	if [ "$$files" -eq 0 ]; then echo "$@: $$dir: no .go files" >&2; exit 1; fi; \
+	bad=$$(cd "$$dir" && git ls-files --cached --others --exclude-standard -z -- '*.go' | xargs -0 gofmt -l); \
+	if [ -n "$$bad" ]; then echo "$$bad" >&2; echo "$@: $$dir: unformatted files above" >&2; exit 1; fi)
+
+format-apply:
+	$(call each_module, (cd "$$dir" && git ls-files --cached --others --exclude-standard -z -- '*.go' | xargs -0 gofmt -w))
+
+# TEST_TIMEOUT bounds each package's test binary: go test prints every goroutine of a package that
+# runs past it and fails it. ci.yml sets it below the job's timeout, so a hung test is named in the
+# log.
+TEST_TIMEOUT ?= 10m
+
+# The tests need neither root, a network nor a VM. One go test run takes every module's packages.
+test:
+	$(call each_module, $(count_packages))
+	go test -race -count=1 -timeout $(TEST_TIMEOUT) $(addsuffix /...,$(MODULES))
+
+# build builds every module on its own, outside the workspace, so a module that builds only with
+# go.work's help fails here; its output goes to /dev/null. sluice runs on Linux and on macOS, so it
+# is built for darwin/arm64 and darwin/amd64 without cgo as well.
+build:
+	$(call each_module, $(count_packages); (cd "$$dir" && GOWORK=off go build -o /dev/null ./...))
+	@set -e; for arch in arm64 amd64; do \
+	  CGO_ENABLED=0 GOOS=darwin GOARCH=$$arch go build -trimpath -o /dev/null ./cmd/sluice; \
+	  echo "build: sluice builds for darwin/$$arch"; \
+	done
+
+ci: lint format test build
+
+# release builds the assets of a release into build/release: a tarball of sluice for each of linux
+# and darwin on amd64 and arm64, holding the binary, packaging/NOTICE and Go's licence in a directory
+# of the tarball's name, staged in build/stage (it fails if the binary holds a module other than
+# this repository's, which the notice would not name), and the .deb, .rpm and .pkg.tar.zst of sluice
+# for linux on amd64 and arm64 (packaging/build.sh). It also leaves each linux binary and Go's
+# licence in build/image/<arch>/, which packaging/image/Dockerfile copies into the container image.
+# SHA256SUMS lists every asset. Go builds with -trimpath and -buildvcs=false and without cgo, so the
+# binaries do not depend on the checkout's path, its history or the host's libc, and every file is
+# dated at the commit. VERSION is the tag the release is cut for and has no default. It refuses to
+# run over an earlier build: build/ must not exist, as in a fresh checkout.
+release:
+	@set -e; \
+	if [ -z "$(VERSION)" ]; then echo "$@: VERSION is not set; it is the tag the release is cut for" >&2; exit 1; fi; \
+	if [ -e build ]; then echo "$@: build/ exists; release builds into a fresh build/, so move the old one away" >&2; exit 1; fi; \
+	mkdir -p build/release build/stage build/image; \
+	epoch=$$(git log -1 --format=%ct); \
+	for os in linux darwin; do for arch in amd64 arm64; do \
+	  name=sluice-$(VERSION)-$$os-$$arch; mkdir -p build/stage/$$name; \
+	  CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -buildvcs=false -o build/stage/$$name/sluice ./cmd/sluice; \
+	  others=$$(go version -m build/stage/$$name/sluice | awk '$$1 == "dep" && $$2 !~ /^github.com\/garamsh\/sluice(\/|$$)/'); \
+	  if [ -n "$$others" ]; then echo "$@: sluice holds a third-party module packaging/NOTICE does not name: $$others" >&2; exit 1; fi; \
+	  cp packaging/NOTICE build/stage/$$name/NOTICE; cp "$$(go env GOROOT)/LICENSE" build/stage/$$name/LICENSE-go; \
+	  tar --sort=name --owner=0 --group=0 --numeric-owner --mode=u+w,go-w --mtime=@$$epoch -C build/stage -cf - $$name | gzip -n >build/release/$$name.tar.gz; \
+	  if [ "$$os" = linux ]; then \
+	    mkdir -p build/image/$$arch; cp build/stage/$$name/sluice build/stage/$$name/LICENSE-go build/image/$$arch/; \
+	    SOURCE_DATE_EPOCH=$$epoch packaging/build.sh "$(VERSION)" $$arch build/stage/$$name build/release; \
+	  fi; \
+	done; done; \
+	(cd build/release && sha256sum -- * >../SHA256SUMS && mv ../SHA256SUMS SHA256SUMS); \
+	n=$$(wc -l <build/release/SHA256SUMS); \
+	echo "$@: $$n asset(s) for $(VERSION), selected by listing build/release after the build"; \
+	if [ "$$n" -ne 10 ]; then echo "$@: expected 10 assets: 4 tarballs and 6 package files" >&2; exit 1; fi; \
+	cat build/release/SHA256SUMS

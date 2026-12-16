@@ -1,0 +1,11 @@
+# egressapi
+
+`github.com/garamsh/sluice/egressapi`: the control API of the egress gateway, `sluice`: the table its caller sets on the gateway over the unix socket of `--control` (`/run/sluice/control.sock` by default), and a Go client for it (mvmd ADR 0081, 0083).
+
+The control API is bound to one release: a caller takes `egressapi` at the tag of the `sluice` it runs, and before `v1.0.0` there is no compatibility promise from one tag to the next ([ADR 0001](../docs/adr/0001-sluice-owns-the-gateway-its-control-api-and-the-sealed-format-a-caller-owns-who-may-use-what-and-the-three-modules-are-released-under-one-tag.md) items 5 and 6).
+
+- `Table` is the whole table: the address the gateway listens on, the prefixes no destination may resolve into, each `Workspace` with its id, its source address, its destination hosts and its `Binding`s of placeholders to secrets, and each `Secret` the bindings name, by its caller and name, with its destination hosts, its `Value`, whether it may also be put in a request's body or query (both off by default), and its provider: `fixed`, the value put in as it is, `githubApp`, an installation token of the `GitHubApp` it names, obtained with the value, the App's private key, or `oauthRefresh`, an access token the `OAuthRefresh` it names (token endpoint, client, client authentication, client secret, scope) obtains with the value, a refresh token. A `Value` prints as `<set>`, never as itself. `Table.Check` refuses a table whole or returns its `Rules`, the form the gateway answers connections from, which gives each workspace its intercepted destinations, those of its list a secret it binds may also be put in for, and its bindings, each a `Bound` with its secret's destinations, value and opt-ins.
+- `ParseDestination` takes a destination host in the grammar of mvmd's `lib/machineapi` `CheckGatewayHost`, stated here so that the gateway imports no API of a caller.
+- `PUT /v1/table` takes a `Table` and answers 204; `GET /v1/health` answers `Health`; `GET /v1/workspaces/{id}/ca` answers the workspace's CA certificate as an `Authority`, or 404. A refusal is an `ErrorAnswer`, and the client returns it as an `*egressapi.Error`.
+
+It imports `sealed` and the standard library alone. Linked by the gateway, which serves it, and by a caller, which sets the table.

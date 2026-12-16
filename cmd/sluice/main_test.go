@@ -20,3 +20,14 @@ func TestPort_TakesATCPPortAndRefusesZeroAndAboveIt(t *testing.T) {
 		assert.ErrorContains(t, err, "--proxy-port", "%d is no TCP port", bad)
 	}
 }
+
+func TestOptionalPort_TakesZeroAsNoneAndRefusesAboveTheHighestPort(t *testing.T) {
+	p, err := optionalPort("transparent-tls-port", 0)
+	require.NoError(t, err)
+	assert.Zero(t, p, "0 opens no listener")
+	p, err = optionalPort("transparent-tls-port", 8443)
+	require.NoError(t, err)
+	assert.EqualValues(t, 8443, p)
+	_, err = optionalPort("transparent-http-port", 65536)
+	assert.ErrorContains(t, err, "--transparent-http-port")
+}

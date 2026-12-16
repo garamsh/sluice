@@ -126,7 +126,7 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 	_ = c.SetReadDeadline(time.Time{})
 	limited.N = math.MaxInt64
 	if a := st.authorities[ws.ID]; a != nil && a.Covers(host, port) {
-		g.intercept(&bufferedConn{Conn: c, r: br}, up, ws, a, rec)
+		g.intercept(&bufferedConn{Conn: c, r: br}, up, ws, a, rec, false)
 		return
 	}
 	if _, err := io.WriteString(c, established); err != nil {

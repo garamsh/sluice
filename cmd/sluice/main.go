@@ -35,6 +35,8 @@ func run() error {
 	llmPort := flag.Uint("llm-port", uint(gateway.DefaultLLMPort), "the TCP port of the LLM listener at the table's listen address")
 	state := flag.String("state", gateway.DefaultStateDir, "the directory, mode 0700, that keeps each workspace's CA")
 	keyDir := flag.String("keys", gateway.DefaultKeyDir, "the directory of the private keys secrets are sealed to, one PKCS#8 PEM file each, mode 0600")
+	httpPort := flag.Uint("transparent-http-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 80; 0 opens no transparent HTTP listener")
+	tlsPort := flag.Uint("transparent-tls-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 443; 0 opens no transparent TLS listener")
 	createKey := flag.Bool("create-key", false, "make an X25519 key in the --keys directory, PKCS#8 PEM, mode 0600, when it holds none, as a gateway run on its own on a PC needs")
 	flag.Parse()
 	proxyAt, err := port("proxy-port", *proxyPort)
@@ -42,6 +44,14 @@ func run() error {
 		return err
 	}
 	llmAt, err := port("llm-port", *llmPort)
+	if err != nil {
+		return err
+	}
+	httpAt, err := optionalPort("transparent-http-port", *httpPort)
+	if err != nil {
+		return err
+	}
+	tlsAt, err := optionalPort("transparent-tls-port", *tlsPort)
 	if err != nil {
 		return err
 	}
@@ -70,6 +80,8 @@ func run() error {
 	g := gateway.New(gateway.Config{Log: log, Authorities: ca.NewStore(*state), ControlSocket: *control,
 		ProxyPort: proxyAt,
 		LLMPort:   llmAt,
+		HTTPPort:  httpAt,
+		TLSPort:   tlsAt,
 		Keys:      func() (map[string]*ecdh.PrivateKey, []error) { return keys.Load(*keyDir) }})
 	srv := &http.Server{Handler: g.ControlHandler(), ReadHeaderTimeout: 5 * time.Second}
 	errs := make(chan error, 1)
@@ -90,4 +102,13 @@ func port(name string, p uint) (uint16, error) {
 		return 0, fmt.Errorf("--%s %d is not a TCP port", name, p)
 	}
 	return uint16(p), nil
+}
+
+// optionalPort returns the flag name's value as a TCP port, 0 for none, or an error when it is
+// above 65535.
+func optionalPort(name string, p uint) (uint16, error) {
+	if p == 0 {
+		return 0, nil
+	}
+	return port(name, p)
 }

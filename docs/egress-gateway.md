@@ -43,7 +43,7 @@ A host set up by `mvmctl setup single-host` needs none of the steps below: setup
 
 A caller does this through the Machine API, as the caller its certificate names. Orch's API and a single host's API at `https://127.0.0.1:7600` take the same calls ([naru/machines.md](https://github.com/garamsh/mvmd/blob/dev/docs/architecture/naru/machines.md), MA-51 to MA-53). The examples use the caller's files that `mvmctl setup single-host` writes. A Go caller uses `lib/machineapi` (`PutSecret`, `CreateMachine`).
 
-1. **Seal the value and put the secret:** read the keys at `GET /machines/v1alpha1/gateway-keys`, seal the value to the key whose ID the caller was configured with (on a single host set up by setup, the key in the caller's `gateway-key.pem`, where the list holds its ID with the same public key), and `PUT /machines/v1alpha1/secrets/<name>` with the sealed value, its key ID and the hosts it may be put in for. A Go caller seals with `lib/machineapi` (`GatewayKeys`, `SealSecret`, then `PutSecret`); another seals with an HPKE implementation as mvmd ADR 0104 items 4 and 5 have it. The seal binds the caller, the name and every field of the secret but its value, so changing the hosts, `body`, `query` or provider needs a new seal. The body is:
+1. **Seal the value and put the secret:** read the keys at `GET /machines/v1alpha1/gateway-keys`, seal the value to the key whose ID the caller was configured with (on a single host set up by setup, the key in the caller's `gateway-key.pem`, where the list holds its ID with the same public key), and `PUT /machines/v1alpha1/secrets/<name>` with the sealed value, its key ID and the hosts it may be put in for. A Go caller seals with `lib/machineapi` (`GatewayKeys`, `SealSecret`, then `PutSecret`); another seals with an HPKE implementation as mvmd ADR 0104 items 4 and 5 have it. The seal binds the caller, the name and every field of the secret but its value, so changing the hosts, `pathPrefix`, `body`, `query` or provider needs a new seal. The body is:
 
    ```
    {"sealed":"<base64 of the seal>","keyId":"<the key's ID>","hosts":["api.github.com"]}
@@ -139,6 +139,8 @@ On a PC there is no hostd: garam starts `sluice` as the user's process and sets 
     "secrets":[{"caller":"u","name":"github","sealed":"...","keyId":"...","hosts":["api.github.com"]}]}
    EOF
    ```
+
+   A secret may also name `pathPrefix`, such as `"pathPrefix":"/repos/u/"`, to be put in only for the requests on its hosts whose path is under it; the seal binds it ([egress.md](egress.md) §Where a secret is put in, [ADR 0002](adr/0002-a-secret-is-put-in-only-for-its-hosts-and-the-paths-under-its-path-prefix-which-the-seal-binds-only-when-the-secret-names-one.md)). An `llm` secret names none yet (garamsh/sluice#11).
 
    It answers 204 once it has made each new socket, mode 0600, and closed the sockets of bots the table no longer holds; 400 for a table that does not check, such as a workspace with both a source and a socket or one socket alone, or a socket path the table before gave another bot; and 503 when a socket cannot be made, keeping the table it had. `forbidden` lists the prefixes no destination may resolve into, such as the PC's LAN; loopback and the PC's own addresses are refused anyway.
 6. **Give each bot its CA and its sockets.** `GET /v1/workspaces/{id}/ca` answers, in PEM, the CA of a bot that binds a secret, which the bot trusts for the hosts the gateway opens TLS for:

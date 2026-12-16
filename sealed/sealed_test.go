@@ -154,21 +154,31 @@ func TestInfo_EachBoundFieldChangesIt(t *testing.T) {
 	same.Hosts = []string{"b.example", "a.example"}
 	assert.Equal(t, want, string(infoOf(t, same, sealed.ValueLabel)), "control: the hosts' order is not bound")
 	for what, change := range map[string]func(*sealed.Fields){
-		"caller":    func(f *sealed.Fields) { f.Caller = "other" },
-		"name":      func(f *sealed.Fields) { f.Name = "k2" },
-		"hosts":     func(f *sealed.Fields) { f.Hosts = f.Hosts[:1] },
-		"body":      func(f *sealed.Fields) { f.Body = true },
-		"query":     func(f *sealed.Fields) { f.Query = true },
-		"provider":  func(f *sealed.Fields) { f.Provider = "" },
-		"tokenUrl":  func(f *sealed.Fields) { f.OAuthRefresh.TokenURL = "https://evil.example/token" },
-		"clientId":  func(f *sealed.Fields) { f.OAuthRefresh.ClientID = "d" },
-		"clientAut": func(f *sealed.Fields) { f.OAuthRefresh.ClientAuth = "client_secret_basic" },
-		"scope":     func(f *sealed.Fields) { f.OAuthRefresh.Scope = "all" },
+		"caller":     func(f *sealed.Fields) { f.Caller = "other" },
+		"name":       func(f *sealed.Fields) { f.Name = "k2" },
+		"hosts":      func(f *sealed.Fields) { f.Hosts = f.Hosts[:1] },
+		"pathPrefix": func(f *sealed.Fields) { f.PathPrefix = "/v1" },
+		"body":       func(f *sealed.Fields) { f.Body = true },
+		"query":      func(f *sealed.Fields) { f.Query = true },
+		"provider":   func(f *sealed.Fields) { f.Provider = "" },
+		"tokenUrl":   func(f *sealed.Fields) { f.OAuthRefresh.TokenURL = "https://evil.example/token" },
+		"clientId":   func(f *sealed.Fields) { f.OAuthRefresh.ClientID = "d" },
+		"clientAut":  func(f *sealed.Fields) { f.OAuthRefresh.ClientAuth = "client_secret_basic" },
+		"scope":      func(f *sealed.Fields) { f.OAuthRefresh.Scope = "all" },
 	} {
 		f := base()
 		change(&f)
 		assert.NotEqual(t, want, string(infoOf(t, f, sealed.ValueLabel)), what)
 	}
+}
+
+func TestInfo_BindsAPathPrefixOnlyWhenTheSecretNamesOne(t *testing.T) {
+	f := sealed.Fields{Caller: "garam", Name: "k", Hosts: []string{"x.example"}, PathPrefix: "/repos/a/"}
+	assert.Equal(t, sealed.ValueLabel+"\x00"+`{"body":false,"caller":"garam","hosts":["x.example"],"name":"k","pathPrefix":"/repos/a/","provider":"fixed","query":false}`,
+		string(infoOf(t, f, sealed.ValueLabel)))
+	f.PathPrefix = ""
+	assert.NotContains(t, string(infoOf(t, f, sealed.ValueLabel)), "pathPrefix",
+		"a secret with no path prefix has the info it had before the member was added (sluice ADR 0002)")
 }
 
 func TestInfo_BindsAnLLMSecretsAPIModelsAndLimits(t *testing.T) {

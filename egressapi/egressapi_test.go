@@ -435,6 +435,7 @@ func TestTable_CheckRefusesAnLLMSecretTheGatewayCannotServe(t *testing.T) {
 		"two hosts":                 func(t *egressapi.Table) { t.Secrets[0].Hosts = append(t.Secrets[0].Hosts, "b.example.com") },
 		"a wildcard host":           func(t *egressapi.Table) { t.Secrets[0].Hosts = []string{"*.github.com"} },
 		"the query opt-in":          func(t *egressapi.Table) { t.Secrets[0].Query = true },
+		"a path prefix":             func(t *egressapi.Table) { t.Secrets[0].PathPrefix = "/v1" },
 		"another model API":         func(t *egressapi.Table) { t.Secrets[0].LLM.Provider = "gemini" },
 		"no model":                  func(t *egressapi.Table) { t.Secrets[0].LLM.AllowedModels = nil },
 		"a model twice":             func(t *egressapi.Table) { t.Secrets[0].LLM.AllowedModels = []string{"m-a", "m-a"} },

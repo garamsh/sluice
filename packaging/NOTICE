@@ -7,8 +7,10 @@ The binary is built with Go and holds its runtime and standard library, which
 are licensed BSD-3-Clause. Their licence is LICENSE-go, beside this file.
 
 The binary also holds the third-party Go modules below, for its OpenTelemetry
-metrics. Each module's licence, and its NOTICE where it has one, is in
-licenses/<module path>/, beside this file.
+metrics and for the OS keychain its key may be kept in (go-keyring, and dbus in
+the Linux binaries only). Each module's licence, and its NOTICE where it has
+one, is in licenses/<module path>/, beside this file; go-keyring's holds the
+licence of the shellescape code it carries as well.
 
   Apache-2.0: github.com/go-logr/logr, github.com/go-logr/stdr,
     github.com/prometheus/client_golang, github.com/prometheus/client_model,
@@ -18,6 +20,8 @@ licenses/<module path>/, beside this file.
     go.opentelemetry.io/otel/log, go.opentelemetry.io/otel/metric,
     go.opentelemetry.io/otel/sdk, go.opentelemetry.io/otel/sdk/metric,
     go.opentelemetry.io/otel/trace
-  MIT: github.com/beorn7/perks, github.com/cespare/xxhash/v2
+  MIT: github.com/beorn7/perks, github.com/cespare/xxhash/v2,
+    github.com/zalando/go-keyring
+  BSD-2-Clause: github.com/godbus/dbus/v5
   BSD-3-Clause: github.com/google/uuid, github.com/munnerz/goautoneg,
     golang.org/x/sys, google.golang.org/protobuf

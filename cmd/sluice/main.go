@@ -6,7 +6,6 @@ package main
 
 import (
 	"context"
-	"crypto/ecdh"
 	"errors"
 	"flag"
 	"fmt"
@@ -45,7 +44,9 @@ func run() error {
 	httpPort := flag.Uint("transparent-http-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 80; 0 opens no transparent HTTP listener")
 	tlsPort := flag.Uint("transparent-tls-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 443; 0 opens no transparent TLS listener")
 	metricsAt := flag.String("metrics", "", "the TCP address, host:port, where the gateway's OpenTelemetry metrics are served for Prometheus at /metrics; empty serves none")
-	createKey := flag.Bool("create-key", false, "make an X25519 key in the --keys directory, PKCS#8 PEM, mode 0600, when it holds none, as a gateway run on its own on a PC needs")
+	createKey := flag.Bool("create-key", false, "make an X25519 key where --key-store keeps it, PKCS#8 PEM, when none is held there, as a gateway run on its own on a PC needs: in the --keys directory, mode 0600, or in the OS keychain's item")
+	keyStore := flag.String("key-store", keys.StoreFile, "where the private keys are kept: \"file\", the --keys directory, or \"keychain\", one key in the OS keychain's item "+keys.KeychainService+"/--keychain-account (the Secret Service on Linux, the login keychain on macOS), or the --keys directory, with a warning, when there is no keychain")
+	keychainAccount := flag.String("keychain-account", keys.DefaultKeychainAccount, "the account of the OS keychain's item the key is kept in with --key-store keychain")
 	flag.Parse()
 	proxyAt, err := port("proxy-port", *proxyPort)
 	if err != nil {
@@ -67,24 +68,31 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	src, passedOver, err := keys.Choose(*keyStore, keys.Dir(*keyDir), keys.NewKeychain(*keychainAccount))
+	if err != nil {
+		return err
+	}
+	if passedOver != nil {
+		log.Warn("egress keeps its keys in the key directory: the OS keychain cannot be used", "dir", *keyDir, "err", passedOver)
+	}
 	if *createKey {
-		id, err := keys.Create(*keyDir)
+		id, err := src.Create()
 		if err != nil {
 			return fmt.Errorf("make a key: %w", err)
 		}
 		if id != "" {
-			log.Info("made a key", "dir", *keyDir, "id", id)
+			log.Info("made a key", "in", src.String(), "id", id)
 		}
 	}
 	l, err := gateway.ListenUnix(*control)
 	if err != nil {
 		return err
 	}
-	held, refused := keys.Load(*keyDir)
+	held, refused := src.Load()
 	for _, err := range refused {
 		log.Error("egress refused a key", "err", err)
 	}
-	log.Info("keys", "dir", *keyDir, "ids", keys.IDs(held))
+	log.Info("keys", "in", src.String(), "ids", keys.IDs(held))
 	meter, metricsSrv, err := serveMetrics(*metricsAt, log)
 	if err != nil {
 		return err
@@ -94,7 +102,7 @@ func run() error {
 		LLMPort:   llmAt,
 		HTTPPort:  httpAt,
 		TLSPort:   tlsAt,
-		Keys:      func() (map[string]*ecdh.PrivateKey, []error) { return keys.Load(*keyDir) }})
+		Keys:      src.Load})
 	srv := &http.Server{Handler: g.ControlHandler(), ReadHeaderTimeout: 5 * time.Second}
 	errs := make(chan error, 1)
 	go func() { errs <- srv.Serve(l) }()

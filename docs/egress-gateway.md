@@ -125,10 +125,15 @@ On a PC there is no hostd: garam starts `sluice` as the user's process and sets 
 
    ```
    sluice --control ~/.local/state/egress/sock/control \
-     --state ~/.local/state/egress --keys ~/.local/state/egress/keys --create-key
+     --state ~/.local/state/egress --keys ~/.local/state/egress/keys \
+     --key-store keychain --create-key
    ```
 
-   `--create-key` makes `gateway.pem` in the key directory, an X25519 key in PKCS #8 PEM, mode 0600, when the directory holds no key the gateway takes, and logs `made a key` with its ID; it refuses to start when a `gateway.pem` it does not take is already there. The process listens on the control socket alone until a table gives it sockets, and no TCP address at all while every workspace has sockets.
+   `--key-store keychain` keeps the key in the OS keychain, the item of service `sh.garam.sluice` and account `gateway-key` (`--keychain-account` names another), as the key's PKCS #8 PEM ([ADR 0005](adr/0005-on-a-pc-the-gateway-keeps-its-key-in-the-os-keychain-through-go-keyring-and-in-its-key-directory-with-a-warning-where-there-is-no-keychain.md)). `--create-key` then makes the key in that item when it is absent, logs `made a key` with the item's name and the key's ID, and refuses to start when the item holds something that is not such a key. Where the keychain does not answer at the start (Linux with no Secret Service or no session bus, a Mac with no `/usr/bin/security`, or a locked keychain no one unlocks within a minute), sluice logs `egress keeps its keys in the key directory: the OS keychain cannot be used` at warning level with the reason and keeps its key in `--keys`, as without the flag:
+
+   Without `--key-store keychain`, or with it and no keychain, `--create-key` makes `gateway.pem` in the key directory, an X25519 key in PKCS #8 PEM, mode 0600, when the directory holds no key the gateway takes, and logs `made a key` with its ID; it refuses to start when a `gateway.pem` it does not take is already there. The process listens on the control socket alone until a table gives it sockets, and no TCP address at all while every workspace has sockets.
+   **What the keychain keeps from the user's other programs.** A program has to ask the keychain for the item instead of reading a file by its path, but an unlocked keychain answers any program of the same user. On Linux any process on the user's session bus reads it, as `secret-tool lookup service sh.garam.sluice username gateway-key` does. On macOS go-keyring makes the item with `/usr/bin/security add-generic-password` and no access list of its own, so the item trusts `/usr/bin/security`, the program that made it, and any program of the user can read it with no prompt by running `security find-generic-password -s sh.garam.sluice -a gateway-key -w`; that is what go-keyring's own read does. Neither keeps a bot out: garam's sandbox does, by giving a bot no session bus, no `/usr/bin/security` and no key directory (mvmd ADR 0124 item 6). The macOS reading above is from go-keyring's code and Apple's `security` manual; no Mac has run it yet.
+
 4. **Seal secrets to its key.** `GET /v1/keys` answers the public halves the gateway holds, with their IDs; seal each value to one with `sealed`, as [The gateway key](#the-gateway-key) describes for a host.
 
    ```

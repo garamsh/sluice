@@ -62,6 +62,15 @@ A caller does this through the Machine API, as the caller its certificate names.
 
 A host of `gatewayHosts` that no bound secret goes to is a tunnel: the gateway checks the destination, records the connection and reads nothing in it.
 
+## Seal again after the labels changed
+
+From the release that carries [ADR 0004](adr/0004-the-sealed-formats-labels-are-sluices-own-before-its-first-release-and-values-sealed-with-mvmds-labels-are-sealed-again.md), a seal's info begins with `sluice secret value v1`, and an OAuth client secret's with `sluice oauth client secret v1`. A value or client secret sealed before, under `mvmd egress secret value v1` or `mvmd egress oauth client secret v1`, does not open, and nothing opens both. Seal each one again once:
+
+1. **Move the sealing and the gateway together.** Take the caller's sealing (`lib/machineapi` and `mvmctl` in mvmd, garam's own) and `sluice` to that release's tags, `sealed/<tag>`, `egressapi/<tag>` and `<tag>`, in one upgrade. A caller still on the old `sealed` seals values the new gateway cannot open.
+2. **List what is sealed.** Every secret the caller has put: on an mvmd host or cluster, the caller's secrets on the Machine API; on a PC, every secret of garam's table. An `oauthRefresh` secret with a client secret has two sealed values, and both are sealed again.
+3. **Seal each value again** with the same caller, name and fields, to the same key ID, from the value the caller holds or gets again from its source; the Machine API and the gateway hold only sealed bytes, so nothing re-seals for the caller. On an mvmd host, `PUT /machines/v1alpha1/secrets/<name>` with the new seal, as in [Put a secret and bind it](#put-a-secret-and-bind-it): the Machines that bind it get the new value without being created again. On a PC, garam sets the table again with the new seals.
+4. **Check.** `journalctl -u sluice` (on a PC, the gateway's log) holds no `egress lacks a secret's value` line for a secret sealed again. Until a secret is sealed again, the gateway refuses with 503 the requests that need it, naming the secret, and logs that line once per table with the reason that the value does not open.
+
 ## What hostd puts in the Machine
 
 Each is set unless the spec sets it ([naru/host.md](https://github.com/garamsh/mvmd/blob/dev/docs/architecture/naru/host.md) §The egress gateway):
@@ -94,11 +103,11 @@ An `llm` secret holds a model API's key, which the gateway puts in at its LLM li
     "llm":{"provider":"anthropic","allowedModels":["claude-sonnet-4-5"],"limits":{"requestsPerMinute":60,"tokensPerDay":2000000}}}
    ```
 
-   `llm.provider` is `anthropic`, whose key goes in `x-api-key`, or `openai`, whose key goes in `Authorization: Bearer`. A limit absent or 0 is none.
+   `llm.provider` is `anthropic`, whose key goes in `x-api-key`, or `openai`, whose key goes in `Authorization: Bearer`. A limit absent or 0 is none. The secret may also name `pathPrefix`, such as `"pathPrefix":"/v1/"`, so that the key goes only to the model API's paths under it; the seal binds it, and the listener refuses another path with 403 before it reads the body ([ADR 0002](adr/0002-a-secret-is-put-in-only-for-its-hosts-and-the-paths-under-its-path-prefix-which-the-seal-binds-only-when-the-secret-names-one.md)).
 2. **Bind it,** with a placeholder drawn at random for the Machine, and list the secret's host in `gatewayHosts`.
 3. **Point the client at the gateway.** Its base URL is `http://<machine gateway>:8090/llm/<secret>/`, and its API key is the placeholder. hostd sets `NO_PROXY` and `no_proxy` to the gateway's address, so a client that reads the proxy variables reaches the listener directly.
 
-The listener answers 401 for another token, 404 for a secret the Machine does not bind, 400 for a body that holds a top-level key twice or `model` in another case, 403 for a model the secret does not allow or a request with no model (such as `GET /v1/models`, so models cannot be listed through the listener), 429 with `Retry-After` past a limit, and 503 when the gateway cannot open the key. The limits are counted per Machine and per host's gateway, in memory: a restart of `sluice` starts them again.
+The listener answers 401 for another token, 404 for a secret the Machine does not bind, 400 for a body that holds a top-level key twice or `model` in another case, 403 for a path outside the secret's `pathPrefix`, a model the secret does not allow or a request with no model (such as `GET /v1/models`, so models cannot be listed through the listener), 429 with `Retry-After` past a limit, and 503 when the gateway cannot open the key. The limits are counted per Machine and per host's gateway, in memory: a restart of `sluice` starts them again.
 
 
 ## Run the gateway on its own
@@ -140,7 +149,7 @@ On a PC there is no hostd: garam starts `sluice` as the user's process and sets 
    EOF
    ```
 
-   A secret may also name `pathPrefix`, such as `"pathPrefix":"/repos/u/"`, to be put in only for the requests on its hosts whose path is under it; the seal binds it ([egress.md](egress.md) §Where a secret is put in, [ADR 0002](adr/0002-a-secret-is-put-in-only-for-its-hosts-and-the-paths-under-its-path-prefix-which-the-seal-binds-only-when-the-secret-names-one.md)). An `llm` secret names none yet (garamsh/sluice#11).
+   A secret may also name `pathPrefix`, such as `"pathPrefix":"/repos/u/"`, to be put in only for the requests on its hosts whose path is under it; the seal binds it ([egress.md](egress.md) §Where a secret is put in, [ADR 0002](adr/0002-a-secret-is-put-in-only-for-its-hosts-and-the-paths-under-its-path-prefix-which-the-seal-binds-only-when-the-secret-names-one.md)). An `llm` secret may name one too, which the LLM listener applies to the path after `/llm/<secret>`.
 
    It answers 204 once it has made each new socket, mode 0600, and closed the sockets of bots the table no longer holds; 400 for a table that does not check, such as a workspace with both a source and a socket or one socket alone, or a socket path the table before gave another bot; and 503 when a socket cannot be made, keeping the table it had. `forbidden` lists the prefixes no destination may resolve into, such as the PC's LAN; loopback and the PC's own addresses are refused anyway.
 6. **Give each bot its CA and its sockets.** `GET /v1/workspaces/{id}/ca` answers, in PEM, the CA of a bot that binds a secret, which the bot trusts for the hosts the gateway opens TLS for:

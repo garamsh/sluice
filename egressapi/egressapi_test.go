@@ -419,6 +419,30 @@ func TestTable_CheckKeepsAnLLMBindingApartAndInterceptsNoneOfItsHosts(t *testing
 	assert.True(t, a.Intercepts("api.anthropic.com", 443), "control: and its host is intercepted")
 }
 
+func TestTable_CheckCarriesAnLLMSecretsPathPrefixToItsBinding(t *testing.T) {
+	claude := egressapi.SecretRef{Caller: "alice", Name: "claude"}
+	tb := egressapi.Table{
+		Listen: netip.MustParseAddr("10.88.0.1"),
+		Workspaces: []egressapi.Workspace{{ID: "bound", Source: netip.MustParseAddr("10.88.0.2"), Hosts: []string{"api.anthropic.com"},
+			Bindings: []egressapi.Binding{{Placeholder: "LLM_TOKEN", Secret: claude}}}},
+		Secrets: []egressapi.Secret{{SecretRef: claude, Hosts: []string{"api.anthropic.com"}, PathPrefix: "/v1/", Sealed: sealedForm, KeyID: keyID,
+			Provider: egressapi.ProviderLLM, LLM: &egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m-a"}}}},
+	}
+	r, err := tb.Check()
+	require.NoError(t, err, "an llm secret may name a path prefix (sluice ADR 0002)")
+	a, _ := r.Lookup(netip.MustParseAddr("10.88.0.2"))
+	b, ok := a.LLMBinding("claude")
+	require.True(t, ok)
+	assert.Equal(t, "/v1/", b.PathPrefix)
+	assert.True(t, b.AllowsPath("/v1/messages"))
+	assert.False(t, b.AllowsPath("/v2/messages"))
+	assert.Equal(t, "/v1/", tb.Secrets[0].Fields().PathPrefix, "the seal binds the path prefix")
+
+	tb.Secrets[0].PathPrefix = "/v1/../admin"
+	_, err = tb.Check()
+	assert.Error(t, err, "a path prefix not in clean form is refused for an llm secret as for any")
+}
+
 func TestTable_CheckRefusesAnLLMSecretTheGatewayCannotServe(t *testing.T) {
 	base := func() egressapi.Table {
 		t := validTable()
@@ -435,7 +459,6 @@ func TestTable_CheckRefusesAnLLMSecretTheGatewayCannotServe(t *testing.T) {
 		"two hosts":                 func(t *egressapi.Table) { t.Secrets[0].Hosts = append(t.Secrets[0].Hosts, "b.example.com") },
 		"a wildcard host":           func(t *egressapi.Table) { t.Secrets[0].Hosts = []string{"*.github.com"} },
 		"the query opt-in":          func(t *egressapi.Table) { t.Secrets[0].Query = true },
-		"a path prefix":             func(t *egressapi.Table) { t.Secrets[0].PathPrefix = "/v1" },
 		"another model API":         func(t *egressapi.Table) { t.Secrets[0].LLM.Provider = "gemini" },
 		"no model":                  func(t *egressapi.Table) { t.Secrets[0].LLM.AllowedModels = nil },
 		"a model twice":             func(t *egressapi.Table) { t.Secrets[0].LLM.AllowedModels = []string{"m-a", "m-a"} },

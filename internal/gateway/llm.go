@@ -29,9 +29,9 @@ var llmHeaders = []string{"X-Api-Key", "Authorization"}
 // serveLLM answers a request at the LLM listener (mvmd ADR 0111): /llm/<secret>/<path> from a workspace
 // that binds its caller's LLM secret of that name, with the binding's placeholder in place of the
 // key, goes to the secret's one host at <path>, over TLS that verifies the host, with the key put
-// in, for a model the secret allows and within its limits; its answer comes back as it is, and its
-// usage is counted. Its record, like every record of the gateway, holds no path, header value,
-// prompt or answer.
+// in, for a path under the secret's path prefix (sluice ADR 0002) and a model the secret allows,
+// within its limits; its answer comes back as it is, and its usage is counted. Its record, like
+// every record of the gateway, holds no path, header value, prompt or answer.
 func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	now := g.conf.Now()
 	rec := llmRecord{record: record{method: r.Method, port: g.conf.LLMPort}}
@@ -79,6 +79,10 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	rec.host = to.Name()
 	if !ws.Permits(to.Name(), to.Port()) {
 		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the secret's host is not one of the workspace's hosts"})
+		return
+	}
+	if !b.AllowsPath("/" + path) {
+		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the request's path is not under the secret's path prefix"})
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxLLMBody+1))

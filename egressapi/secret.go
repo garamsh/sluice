@@ -393,10 +393,11 @@ func checkProvider(s Secret) (*GitHubApp, *OAuthRefresh, error) {
 }
 
 // checkLLM returns the LLM of a ProviderLLM secret, and nil for another, or refuses one that names
-// no llm, other than one host or a host led by "*.", the body or query opt-in, a path prefix, which
-// the LLM listener does not apply (garamsh/sluice#11), a model API that is
+// no llm, other than one host or a host led by "*.", the body or query opt-in, a model API that is
 // neither of the two, models that are not 1 to MaxAllowedModels distinct names IsModel takes, or a
-// limit below 0: the Machine API's checks, stated again as checkBindings states its own.
+// limit below 0: the Machine API's checks, stated again as checkBindings states its own. A path
+// prefix, which checkBindings has already checked, it takes: the LLM listener puts the key in only
+// for a path under it (sluice ADR 0002).
 func checkLLM(s Secret) (*LLM, error) {
 	if s.Provider != ProviderLLM {
 		return nil, nil
@@ -409,8 +410,6 @@ func checkLLM(s Secret) (*LLM, error) {
 		return nil, fmt.Errorf("a %s secret names other than one host with no \"*.\"", ProviderLLM)
 	case s.Body || s.Query:
 		return nil, fmt.Errorf("a %s secret is put in a body or a query", ProviderLLM)
-	case s.PathPrefix != "":
-		return nil, fmt.Errorf("a %s secret names a pathPrefix", ProviderLLM)
 	case l.Provider != LLMAnthropic && l.Provider != LLMOpenAI:
 		return nil, fmt.Errorf("the llm's provider %q is neither %s nor %s", l.Provider, LLMAnthropic, LLMOpenAI)
 	case len(l.AllowedModels) == 0 || len(l.AllowedModels) > MaxAllowedModels:

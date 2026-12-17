@@ -122,6 +122,31 @@ func TestCheckForm_RefusesWhatCannotBeASealedValue(t *testing.T) {
 	assert.NoError(t, sealed.CheckForm(base64.StdEncoding.EncodeToString(make([]byte, sealed.Overhead+1)), 100), "control: one byte sealed")
 }
 
+// The labels are part of the sealed format: their text is pinned here, so that a change to it is
+// seen as the change of format it is (sluice ADR 0004).
+func TestLabels_AreSluicesOwnAndAValueSealedWithMvmdsDoesNotOpen(t *testing.T) {
+	assert.Equal(t, "sluice secret value v1", sealed.ValueLabel)
+	assert.Equal(t, "sluice oauth client secret v1", sealed.ClientSecretLabel)
+
+	priv, pub := pair(t)
+	f := sealed.Fields{Caller: "garam", Name: "k", Hosts: []string{"x.example"}}
+	fields := strings.TrimPrefix(string(infoOf(t, f, sealed.ValueLabel)), sealed.ValueLabel)
+	for old, now := range map[string]string{
+		"mvmd egress secret value v1":        sealed.ValueLabel,
+		"mvmd egress oauth client secret v1": sealed.ClientSecretLabel,
+	} {
+		s, err := sealed.Seal(pub, []byte(old+fields), []byte("v"))
+		require.NoError(t, err)
+		_, err = sealed.Open(priv, infoOf(t, f, now), s)
+		assert.ErrorIs(t, err, sealed.ErrNotOpened, "a value sealed with %q, as mvmd sealed it, is sealed again", old)
+	}
+	s, err := sealed.Seal(pub, infoOf(t, f, sealed.ValueLabel), []byte("v"))
+	require.NoError(t, err)
+	got, err := sealed.Open(priv, infoOf(t, f, sealed.ValueLabel), s)
+	require.NoError(t, err, "control: one sealed with the label opens")
+	assert.Equal(t, "v", string(got))
+}
+
 func TestInfo_IsTheLabelAZeroByteAndTheCanonicalFields(t *testing.T) {
 	f := sealed.Fields{Caller: "garam", Name: "anthropic", Hosts: []string{"b.example", "a.example:8443"}, Query: true,
 		Provider: "oauthRefresh", OAuthRefresh: &sealed.OAuthRefresh{TokenURL: "https://idp.example/token", ClientID: "c", ClientAuth: "client_secret_post", Scope: "read write"},

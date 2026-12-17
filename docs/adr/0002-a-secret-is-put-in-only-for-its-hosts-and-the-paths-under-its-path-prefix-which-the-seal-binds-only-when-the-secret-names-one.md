@@ -35,3 +35,7 @@ Until now a secret was put in for the hosts it names, on any path ([mvmd ADR 008
 - **Normalise as one server does (RFC 3986 dot-segment removal alone, or merged slashes as nginx does).** Each reads some path differently from the other, and the difference is exactly where a value would cross a prefix; refusing the ambiguous forms is safe whichever the destination is.
 - **A new label for every seal, binding the prefix always.** It would make every value sealed before unopenable, or need two labels opened side by side, for no gain over a member that is absent when unset.
 - **A list of prefixes.** One prefix is what mvmd ADR 0118 item 7 asks; a list can come later as its own member without changing this one.
+
+## Notes
+
+- 2026-12-17: Item 5 and the third consequence are closed by garamsh/sluice#11. The LLM listener now applies an `llm` secret's prefix to `/<path>`, the path it sends upstream, with `Bound.AllowsPath` as item 2 has it: a path outside it, or one that could read as another, is refused with 403 and logged, before the body is read or the request counted, and `egressapi` takes a `pathPrefix` on an `llm` secret. The seal already bound the prefix for every provider (item 4), so no info changes.

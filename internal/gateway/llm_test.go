@@ -113,11 +113,18 @@ func (f *fixture) llmRequest(from netip.Addr, name, header, token, model string)
 // secret name, with token in header.
 func (f *fixture) llmSend(from netip.Addr, name, header, token, method, body string) *http.Response {
 	f.t.Helper()
+	return f.llmSendTo(from, name, "/v1/messages?beta=true", header, token, method, body)
+}
+
+// llmSendTo sends method with body through the fixture's LLM listener from the address from, to
+// the secret name at path, as it is written after the name, with token in header.
+func (f *fixture) llmSendTo(from netip.Addr, name, path, header, token, method, body string) *http.Response {
+	f.t.Helper()
 	f.mu.Lock()
 	require.NotEmpty(f.t, f.llmListeners, "the gateway opened no LLM listener")
 	addr := f.llmListeners[len(f.llmListeners)-1].Addr().String()
 	f.mu.Unlock()
-	req, err := http.NewRequest(method, "http://"+addr+"/llm/"+name+"/v1/messages?beta=true", strings.NewReader(body))
+	req, err := http.NewRequest(method, "http://"+addr+"/llm/"+name+path, strings.NewReader(body))
 	require.NoError(f.t, err)
 	if token != "" {
 		req.Header.Set(header, token)
@@ -193,6 +200,52 @@ func TestLLM_PutsTheKeyInForAnAllowedModelAndCountsItsAnswersUsage(t *testing.T)
 	log := f.log.String()
 	for _, never := range []string{llmKey, llmPlaceholder, prompt, "/v1/messages", "beta=true"} {
 		assert.NotContains(t, log, never, "no log line holds the key, the placeholder, the prompt or the path")
+	}
+}
+
+// An llm secret that names a path prefix has its key put in only for a path under it, made clean
+// as the proxy makes it (sluice ADR 0002); another path is refused before its body is read or the
+// request is counted.
+func TestLLM_PutsTheKeyInOnlyForAPathUnderTheSecretsPathPrefix(t *testing.T) {
+	f := newFixture(t)
+	u := &upstream{answer: jsonAnswer(`{"usage":{"input_tokens":1,"output_tokens":1}}`)}
+	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
+	f.setNow(time.Date(2026, 12, 13, 10, 0, 30, 0, time.UTC))
+	tb := llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})
+	tb.Secrets = []egressapi.Secret{secret{Value: llmKey, Provider: egressapi.ProviderLLM, PathPrefix: "/v1/",
+		LLM: &egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m-a", "m-b"}}}.seal(claude, "api.anthropic.com")}
+	require.NoError(t, f.gw.SetTable(tb))
+	req := `{"model":"m-a","messages":[{"role":"user","content":"` + prompt + `"}]}`
+
+	resp := f.llmSendTo(loopback, "claude", "/v1/messages", "X-Api-Key", llmPlaceholder, http.MethodPost, req)
+	require.Equal(t, http.StatusOK, resp.StatusCode, "a path under the prefix: %s", body(t, resp))
+	sent := u.sent()
+	require.Len(t, sent, 1)
+	assert.Equal(t, "/v1/messages", sent[0].URL.Path)
+	assert.Equal(t, llmKey, sent[0].Header.Get("X-Api-Key"), "the key is put in for a path under the prefix")
+
+	for what, path := range map[string]string{
+		"another path":                  "/v2/messages",
+		"the prefix without its slash":  "/v1",
+		"a path that leaves the prefix": "/v1/../admin",
+		"an encoded dot-dot":            "/v1/%2e%2e/admin",
+		"an encoded slash":              "/v1%2fmessages",
+		"an empty segment":              "/v1//messages",
+	} {
+		resp := f.llmSendTo(loopback, "claude", path, "X-Api-Key", llmPlaceholder, http.MethodPost, req)
+		assert.Equal(t, http.StatusForbidden, resp.StatusCode, "%s: %s", what, body(t, resp))
+	}
+	assert.Len(t, u.sent(), 1, "no request outside the prefix reached the upstream")
+	assert.Equal(t, 6, strings.Count(f.log.String(), "the request's path is not under the secret's path prefix"),
+		"each refusal is recorded:\n%s", f.log)
+
+	f.setNow(time.Date(2026, 12, 13, 10, 1, 30, 0, time.UTC))
+	l := f.usageLine("m-a")
+	assert.EqualValues(t, 1, l["requests"], "a request refused for its path is not counted")
+	assert.EqualValues(t, 0, l["refused"], "nor counted refused, as its body was never read")
+	log := f.log.String()
+	for _, never := range []string{llmKey, prompt, "/v2/messages", "/admin"} {
+		assert.NotContains(t, log, never, "no log line holds the key, the prompt or the path")
 	}
 }
 

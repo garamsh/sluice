@@ -40,3 +40,7 @@ garamsh/sluice#1 moves it here with its history, renames it `sluice`, and change
 - **Put `egressapi` and `sealed` in the root module.** A caller that only seals a value, as mvmd's `lib/machineapi` does, would then require the gateway's dependencies and every change to the gateway. As modules of their own they import nothing but the standard library (`sealed`) and `sealed` (`egressapi`), as they did in mvmd.
 - **Version the libraries apart from the gateway.** Each would then need a compatibility rule of its own against each gateway version, which item 6 avoids by binding the three to one tag.
 - **Keep the user ID 6004 in the package.** It is a number from mvmd's table of IDs, which a PC or another caller has no reason to reserve.
+
+## Notes
+
+- 2026-12-17: Item 7's open question, whether to rename the labels before `v0.1.0`, is decided by [ADR 0004](0004-the-sealed-formats-labels-are-sluices-own-before-its-first-release-and-values-sealed-with-mvmds-labels-are-sealed-again.md): they are `sluice secret value v1` and `sluice oauth client secret v1`, with no alias, and every value sealed under mvmd's labels is sealed again (garamsh/sluice#7). The rest of item 7 stands.

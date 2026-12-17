@@ -514,7 +514,7 @@ func open(keys map[string]*ecdh.PrivateKey) egressapi.Opener {
 		}
 		v, err := sealed.Open(k, info, s.Sealed)
 		if err != nil {
-			return nil, nil, errors.New("the sealed value does not open with the key and the secret's fields: it was sealed for another caller, secret, key or fields")
+			return nil, nil, errors.New("the sealed value does not open with the key and the secret's fields: it was sealed for another caller, secret, key or fields, or under the labels mvmd sealed with before sluice ADR 0004")
 		}
 		if s.OAuth == nil || s.OAuth.SealedClientSecret == "" {
 			return v, nil, nil

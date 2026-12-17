@@ -11,12 +11,13 @@ import (
 )
 
 // The labels that begin an info, one for each kind of value sealed, so that a sealed value of one
-// kind does not open as the other.
+// kind does not open as the other. They name sluice's format and its version; the labels mvmd
+// sealed with before sluice's first release are no longer opened (sluice ADR 0004).
 const (
 	// ValueLabel begins the info of a secret's value.
-	ValueLabel = "mvmd egress secret value v1"
+	ValueLabel = "sluice secret value v1"
 	// ClientSecretLabel begins the info of an oauthRefresh secret's client secret.
-	ClientSecretLabel = "mvmd egress oauth client secret v1"
+	ClientSecretLabel = "sluice oauth client secret v1"
 )
 
 // MaxJSONInteger is the largest integer RFC 8785 writes exactly: an integer above it is written

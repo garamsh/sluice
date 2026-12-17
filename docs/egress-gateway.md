@@ -62,6 +62,15 @@ A caller does this through the Machine API, as the caller its certificate names.
 
 A host of `gatewayHosts` that no bound secret goes to is a tunnel: the gateway checks the destination, records the connection and reads nothing in it.
 
+## Seal again after the labels changed
+
+From the release that carries [ADR 0004](adr/0004-the-sealed-formats-labels-are-sluices-own-before-its-first-release-and-values-sealed-with-mvmds-labels-are-sealed-again.md), a seal's info begins with `sluice secret value v1`, and an OAuth client secret's with `sluice oauth client secret v1`. A value or client secret sealed before, under `mvmd egress secret value v1` or `mvmd egress oauth client secret v1`, does not open, and nothing opens both. Seal each one again once:
+
+1. **Move the sealing and the gateway together.** Take the caller's sealing (`lib/machineapi` and `mvmctl` in mvmd, garam's own) and `sluice` to that release's tags, `sealed/<tag>`, `egressapi/<tag>` and `<tag>`, in one upgrade. A caller still on the old `sealed` seals values the new gateway cannot open.
+2. **List what is sealed.** Every secret the caller has put: on an mvmd host or cluster, the caller's secrets on the Machine API; on a PC, every secret of garam's table. An `oauthRefresh` secret with a client secret has two sealed values, and both are sealed again.
+3. **Seal each value again** with the same caller, name and fields, to the same key ID, from the value the caller holds or gets again from its source; the Machine API and the gateway hold only sealed bytes, so nothing re-seals for the caller. On an mvmd host, `PUT /machines/v1alpha1/secrets/<name>` with the new seal, as in [Put a secret and bind it](#put-a-secret-and-bind-it): the Machines that bind it get the new value without being created again. On a PC, garam sets the table again with the new seals.
+4. **Check.** `journalctl -u sluice` (on a PC, the gateway's log) holds no `egress lacks a secret's value` line for a secret sealed again. Until a secret is sealed again, the gateway refuses with 503 the requests that need it, naming the secret, and logs that line once per table with the reason that the value does not open.
+
 ## What hostd puts in the Machine
 
 Each is set unless the spec sets it ([naru/host.md](https://github.com/garamsh/mvmd/blob/dev/docs/architecture/naru/host.md) §The egress gateway):

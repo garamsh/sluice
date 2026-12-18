@@ -8,11 +8,12 @@ are licensed BSD-3-Clause. Their licence is LICENSE-go, beside this file.
 
 The binary also holds the third-party Go modules below, for its OpenTelemetry
 metrics, for the CloudEvents it sends to a sink (sdk-go's event, which encodes
-with json-iterator and modern-go), and for the OS keychain its key may be kept
-in (go-keyring, and dbus in the Linux binaries only). Each module's licence,
-and its NOTICE where it has one, is in licenses/<module path>/, beside this
-file; go-keyring's holds the licence of the shellescape code it carries as
-well.
+with json-iterator and modern-go), for its DNS listener (miekg/dns, which uses
+golang.org/x/net), and for the OS keychain its key may be kept in (go-keyring,
+and dbus in the Linux binaries only). Each module's licence, and its NOTICE
+where it has one, is in licenses/<module path>/, beside this file; go-keyring's
+holds the licence of the shellescape code it carries as well, and miekg/dns's
+its COPYRIGHT.
 
   Apache-2.0: github.com/cloudevents/sdk-go/v2, github.com/go-logr/logr,
     github.com/go-logr/stdr, github.com/modern-go/concurrent,
@@ -27,5 +28,6 @@ well.
   MIT: github.com/beorn7/perks, github.com/cespare/xxhash/v2,
     github.com/json-iterator/go, github.com/zalando/go-keyring
   BSD-2-Clause: github.com/godbus/dbus/v5
-  BSD-3-Clause: github.com/google/uuid, github.com/munnerz/goautoneg,
-    golang.org/x/sys, google.golang.org/protobuf
+  BSD-3-Clause: github.com/google/uuid, github.com/miekg/dns,
+    github.com/munnerz/goautoneg, golang.org/x/net, golang.org/x/sys,
+    google.golang.org/protobuf

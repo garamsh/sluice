@@ -1,0 +1,195 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"strings"
+
+	"github.com/miekg/dns"
+
+	"github.com/garamsh/sluice/egressapi"
+)
+
+// The DNS listener takes a workspace's UDP and TCP port 53 that the host's firewall sends to the
+// gateway (sluice ADR 0007), so a program that asks a resolver of its own still reaches only names
+// its workspace may. A query's workspace is its source address, as at the proxy listener. A name
+// one of the workspace's hosts permits, on whatever port, is resolved by the host's resolver and
+// answered with the addresses CheckAddress admits; any other name is answered REFUSED, and so is a
+// permitted name that resolves only to addresses CheckAddress refuses. Only A and AAAA queries get
+// addresses: another type of a permitted name is answered with no data.
+
+const (
+	// dnsTTL is the lifetime, in seconds, an answer gives its addresses: short, so a table's change
+	// is felt soon.
+	dnsTTL = 30
+	// maxDNSAnswers bounds the addresses of one answer.
+	maxDNSAnswers = 16
+)
+
+// dnsServers are the servers of the DNS listener at one address, and the sockets they serve.
+type dnsServers struct {
+	udp, tcp *dns.Server
+	pc       net.PacketConn
+	l        net.Listener
+}
+
+// close stops both servers and closes their sockets. Shutdown alone leaves a socket open when its
+// server has not started yet, and that server would then serve it once started, so the sockets
+// are closed whatever Shutdown says, and a server started later stops at once.
+func (s *dnsServers) close() error {
+	for _, srv := range []*dns.Server{s.udp, s.tcp} {
+		_ = srv.Shutdown()
+	}
+	var err error
+	if e := s.pc.Close(); e != nil && !errors.Is(e, net.ErrClosed) {
+		err = errors.Join(err, e)
+	}
+	if e := s.l.Close(); e != nil && !errors.Is(e, net.ErrClosed) {
+		err = errors.Join(err, e)
+	}
+	return err
+}
+
+// listenDNS opens the DNS listener's UDP and TCP sockets at addr, or neither.
+func (g *Gateway) listenDNS(addr netip.Addr) (*dnsServers, error) {
+	pc, err := g.conf.ListenDNSUDP(addr, g.conf.DNSPort)
+	if err != nil {
+		return nil, err
+	}
+	l, err := g.conf.ListenTransparent(addr, g.conf.DNSPort)
+	if err != nil {
+		_ = pc.Close()
+		return nil, err
+	}
+	h := dns.HandlerFunc(g.serveDNS)
+	return &dnsServers{
+		udp: &dns.Server{PacketConn: pc, Handler: h},
+		tcp: &dns.Server{Listener: l, Handler: h},
+		pc:  pc,
+		l:   l,
+	}, nil
+}
+
+// serveDNSServers serves s until it is shut down.
+func (g *Gateway) serveDNSServers(s *dnsServers) {
+	for _, srv := range []*dns.Server{s.udp, s.tcp} {
+		g.conns.Go(func() {
+			if err := srv.ActivateAndServe(); err != nil && g.ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
+				g.conf.Log.Error("egress dns listener stopped", "err", err)
+			}
+		})
+	}
+}
+
+// serveDNS answers one query.
+func (g *Gateway) serveDNS(w dns.ResponseWriter, req *dns.Msg) {
+	rec := record{source: addrOf(w.RemoteAddr()), via: "dns", method: "DNS"}
+	reply := new(dns.Msg)
+	reply.SetReply(req)
+	reply.RecursionAvailable = true
+	code, outcome := g.answerDNS(req, reply, &rec)
+	reply.Rcode = code
+	if code == dns.RcodeRefused {
+		g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "refused", "rcode", dns.RcodeToString[code])...)
+	} else {
+		g.conf.Log.Info("egress dns", append(rec.attrs(), "outcome", outcome, "rcode", dns.RcodeToString[code])...)
+	}
+	g.tele.connection(rec, outcome)
+	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
+		size := 512
+		if opt := req.IsEdns0(); opt != nil {
+			size = max(size, int(opt.UDPSize()))
+		}
+		reply.Truncate(size)
+	}
+	_ = w.WriteMsg(reply)
+}
+
+// answerDNS fills reply for req, and returns its response code and the outcome to count: answered,
+// refused or failed. It sets rec's workspace and host.
+func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string) {
+	if req.Opcode != dns.OpcodeQuery || len(req.Question) != 1 {
+		return dns.RcodeFormatError, "failed"
+	}
+	q := req.Question[0]
+	rec.host = strings.ToLower(strings.TrimSuffix(q.Name, "."))
+	st := g.state.Load()
+	if st == nil {
+		return dns.RcodeRefused, "refused"
+	}
+	ws, _, ok := st.workspaceOf(rec.source, nil)
+	if !ok {
+		return dns.RcodeRefused, "refused"
+	}
+	rec.workspace = ws.ID
+	if q.Qclass != dns.ClassINET || !permitsName(ws, rec.host) {
+		return dns.RcodeRefused, "refused"
+	}
+	if q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA {
+		return dns.RcodeSuccess, "answered"
+	}
+	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
+	defer cancel()
+	addrs, err := g.conf.Resolve(ctx, rec.host)
+	if err != nil || len(addrs) == 0 {
+		var nx *net.DNSError
+		if errors.As(err, &nx) && nx.IsNotFound {
+			return dns.RcodeNameError, "answered"
+		}
+		return dns.RcodeServerFailure, "failed"
+	}
+	own, err := g.conf.HostAddrs()
+	if err != nil {
+		return dns.RcodeServerFailure, "failed"
+	}
+	for _, a := range addrs {
+		if CheckAddress(a, own, st.Forbidden()) != nil {
+			continue
+		}
+		a = a.Unmap()
+		hdr := dns.RR_Header{Name: q.Name, Class: dns.ClassINET, Ttl: dnsTTL}
+		switch {
+		case a.Is4() && q.Qtype == dns.TypeA:
+			hdr.Rrtype = dns.TypeA
+			reply.Answer = append(reply.Answer, &dns.A{Hdr: hdr, A: a.AsSlice()})
+		case a.Is6() && q.Qtype == dns.TypeAAAA:
+			hdr.Rrtype = dns.TypeAAAA
+			reply.Answer = append(reply.Answer, &dns.AAAA{Hdr: hdr, AAAA: a.AsSlice()})
+		default:
+			continue
+		}
+		if len(reply.Answer) == maxDNSAnswers {
+			break
+		}
+	}
+	switch {
+	case len(reply.Answer) > 0:
+		return dns.RcodeSuccess, "answered"
+	case !hasFamily(addrs, q.Qtype):
+		// Addresses of the other family alone: no data, as a resolver answers.
+		return dns.RcodeSuccess, "answered"
+	}
+	return dns.RcodeRefused, "refused"
+}
+
+// hasFamily reports whether addrs holds an address of the family qtype asks for.
+func hasFamily(addrs []netip.Addr, qtype uint16) bool {
+	for _, a := range addrs {
+		if a.Unmap().Is4() == (qtype == dns.TypeA) {
+			return true
+		}
+	}
+	return false
+}
+
+// permitsName reports whether one of ws's hosts permits name, whatever its port.
+func permitsName(ws egressapi.Allowed, name string) bool {
+	for _, d := range ws.Destinations {
+		if d.Matches(name, d.Port()) {
+			return true
+		}
+	}
+	return false
+}

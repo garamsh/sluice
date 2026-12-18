@@ -81,6 +81,9 @@ type Config struct {
 	// Meter makes the gateway's OpenTelemetry instruments (sluice ADR 0003): a meter that records
 	// nothing when nil.
 	Meter metric.Meter
+	// Events names the sink the gateway sends its LLM usage and limits to as CloudEvents (sluice
+	// ADR 0006): none when its URL is empty.
+	Events EventsConfig
 }
 
 // DefaultStateDir is the gateway's state directory, which systemd makes for sluice.service,
@@ -211,6 +214,11 @@ func New(conf Config) *Gateway {
 		context.AfterFunc(ctx, t.Stop)
 	}
 	g.conns.Go(func() { g.logUsage(tick) })
+	if conf.Events.URL != "" {
+		ev := newEvents(conf.Events, g.records.epoch, conf.Log)
+		g.records.sink = ev.hold
+		g.conns.Go(func() { ev.run(ctx) })
+	}
 	return g
 }
 

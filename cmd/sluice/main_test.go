@@ -93,6 +93,29 @@ func TestEventsConfig_TakesAnHTTPSinkAndRefusesTheRestAndFlagsWithoutOne(t *test
 	assert.ErrorContains(t, err, "--events-ca-file")
 }
 
+func TestTokenBroker_TakesABrokerAndRefusesItsFilesWithoutOne(t *testing.T) {
+	none, err := tokenBroker("", "", "")
+	require.NoError(t, err)
+	assert.Nil(t, none, "no --token-broker asks none")
+
+	b, err := tokenBroker("unix:///run/garam/token-broker.sock", "", "")
+	require.NoError(t, err)
+	require.NoError(t, b.Close())
+
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: selfSigned(t)}), 0o600))
+	b, err = tokenBroker("dns:///token-broker.garam.svc:8443", "/var/run/secrets/tokens/token-broker", ca)
+	require.NoError(t, err)
+	require.NoError(t, b.Close())
+
+	_, err = tokenBroker("", "/var/run/secrets/tokens/token-broker", "")
+	assert.ErrorContains(t, err, "need --token-broker")
+	_, err = tokenBroker("", "", ca)
+	assert.ErrorContains(t, err, "need --token-broker")
+	_, err = tokenBroker("http://token-broker:8443", "", "")
+	assert.ErrorContains(t, err, "--token-broker")
+}
+
 // selfSigned is a self-signed certificate, DER.
 func selfSigned(t *testing.T) []byte {
 	t.Helper()

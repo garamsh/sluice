@@ -1,0 +1,66 @@
+// The token broker's API: what the egress gateway, sluice, asks its caller's token broker for an
+// access token of an app connection, and what the broker answers (sluice ADR 0008, mvmd ADR 0174).
+// The broker is the caller's program; this API is sluice's, and it is released with sluice's tag
+// as the module github.com/garamsh/sluice/tokenapi (sluice ADR 0001).
+syntax = "proto3";
+
+package sluice.token.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/garamsh/sluice/tokenapi/tokenv1;tokenv1";
+
+// TokenBroker issues a short-lived access token of an app connection to the gateway, for one
+// workspace. Who may use what is the broker's decision, made from its own record of the workspace
+// and not from what the request says. It refuses with a gRPC status code and no token:
+// PERMISSION_DENIED when the workspace may not use the connection, NOT_FOUND when it holds no
+// connection of the name, FAILED_PRECONDITION when the connection expired or was revoked, and
+// UNAVAILABLE when it cannot issue one now.
+service TokenBroker {
+  rpc IssueToken(IssueTokenRequest) returns (IssueTokenResponse);
+}
+
+message IssueTokenRequest {
+  // The name of the app connection, as the gateway's broker secret names it.
+  string connection = 1;
+  // The workspace the token is for. On a cluster it names the workspace's Sandbox; on a PC it is
+  // empty, and the broker knows the workspace by the socket the request came in on.
+  Workspace workspace = 2;
+  // The principal the workspace's Sandbox carries, an opaque string its caller set, on a cluster
+  // alone; empty on a PC, where the broker fills it in itself.
+  string principal = 3;
+}
+
+// Workspace is the workspace a token is asked for.
+message Workspace {
+  // The Sandbox that owns the workspace on a cluster, absent on a PC.
+  Sandbox sandbox = 1;
+}
+
+// Sandbox is a Kubernetes agent-sandbox Sandbox, by its namespace, name and uid.
+message Sandbox {
+  string namespace = 1;
+  string name = 2;
+  string uid = 3;
+}
+
+message IssueTokenResponse {
+  // The access token, visible ASCII, which the gateway keeps in memory alone.
+  string access_token = 1;
+  // When the token expires. The gateway reuses it until the earlier of this and 5 minutes after
+  // it was issued.
+  google.protobuf.Timestamp expires_at = 2;
+  // The destinations the token may go to, each as the gateway's hosts take one (sluice ADR 0007:
+  // a host, or "*." and a domain, with an optional ":port"). The gateway puts the token in only for
+  // a destination both these and the workspace's own hosts allow.
+  repeated string hosts = 3;
+  // The header the token is put in.
+  Header header = 4;
+}
+
+// Header is where the token goes: the header's name, such as "Authorization", and the scheme put
+// before the token and a space, such as "Bearer", or none, which puts the token in alone.
+message Header {
+  string name = 1;
+  string scheme = 2;
+}

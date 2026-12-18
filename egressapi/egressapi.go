@@ -5,12 +5,14 @@
 package egressapi
 
 import (
+	"errors"
 	"fmt"
 	"iter"
 	"maps"
 	"net/netip"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 // The paths of the control API.
@@ -50,6 +52,11 @@ type Table struct {
 // sockets, Socket for the proxy and LLMSocket for the LLM listener, as a desktop bot's do on a PC,
 // where every bot's address is loopback (mvmd ADR 0124 item 5): a workspace names the one or the
 // other, never both.
+//
+// Sandbox and Principal are what the gateway tells the token broker the workspace is, when it asks
+// for a ProviderBroker secret's token (sluice ADR 0008, mvmd ADR 0174 item 2): on a cluster, the
+// Sandbox that owns the workspace and the principal its caller set on it; on a PC, neither, since
+// the broker knows the workspace by the socket its request comes in on.
 type Workspace struct {
 	ID        string     `json:"id"`
 	Source    netip.Addr `json:"source,omitzero"`
@@ -57,7 +64,27 @@ type Workspace struct {
 	LLMSocket string     `json:"llmSocket,omitempty"`
 	Hosts     []string   `json:"hosts"`
 	Bindings  []Binding  `json:"bindings,omitempty"`
+	Sandbox   *Sandbox   `json:"sandbox,omitempty"`
+	Principal string     `json:"principal,omitempty"`
 }
+
+// Sandbox is a Kubernetes agent-sandbox Sandbox: its namespace, a DNS label; its name, a DNS
+// subdomain; and its uid.
+type Sandbox struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	UID       string `json:"uid"`
+}
+
+// The bounds of a workspace's Sandbox and principal.
+const (
+	// MaxSandboxName is the longest a Sandbox's name may be, a DNS subdomain's.
+	MaxSandboxName = 253
+	// MaxUID is the longest a Sandbox's uid may be.
+	MaxUID = 128
+	// MaxPrincipal is the longest a workspace's principal may be, in bytes.
+	MaxPrincipal = 1024
+)
 
 // MaxSocketPath is the longest path, in bytes, of a workspace's socket: a unix socket's sun_path
 // on macOS holds 104 bytes with the terminating NUL, Linux's 108.
@@ -114,11 +141,14 @@ type Rules struct {
 // only the LLM listener puts in and whose hosts are not intercepted (mvmd ADR 0111).
 //
 // Socket and LLMSocket are the paths of the workspace's sockets, empty for a workspace known by its
-// source address.
+// source address. Sandbox and Principal are the workspace's, the zero Sandbox and "" when it names
+// none.
 type Allowed struct {
 	ID           string
 	Socket       string
 	LLMSocket    string
+	Sandbox      Sandbox
+	Principal    string
 	Destinations []Destination
 	Intercepted  []Destination
 	Bindings     []Bound
@@ -141,7 +171,8 @@ func (a Allowed) LLMBinding(name string) (Bound, bool) {
 // prefix that is not in its masked form; a workspace whose id is not a DNS label, that names
 // neither a source address nor both its sockets, or a source and a socket, whose source address is
 // not IPv4 or IPv6 in its own form or is unspecified or multicast, whose socket checkSocket
-// refuses, or whose hosts are more than MaxHosts or one of them not a destination; two workspaces
+// refuses, whose hosts are more than MaxHosts or one of them not a destination, or whose Sandbox or
+// principal checkIdentity refuses; two workspaces
 // of one id or one source address, and two sockets of one path; and a secret or a binding
 // checkSecrets or checkBindings refuses.
 func (t Table) Check() (Rules, error) {
@@ -181,6 +212,9 @@ func (t Table) Check() (Rules, error) {
 		if err := w.checkKnownBy(paths); err != nil {
 			return Rules{}, fmt.Errorf("workspaces[%d]: %w", i, err)
 		}
+		if err := w.checkIdentity(); err != nil {
+			return Rules{}, fmt.Errorf("workspaces[%d]: %w", i, err)
+		}
 		if w.Source.IsValid() {
 			if !t.Listen.IsValid() {
 				return Rules{}, fmt.Errorf("workspaces[%d] names a source and the table no listen address", i)
@@ -189,7 +223,10 @@ func (t Table) Check() (Rules, error) {
 				return Rules{}, fmt.Errorf("workspaces[%d]: the source %v is another workspace's", i, w.Source)
 			}
 		}
-		a := Allowed{ID: w.ID, Socket: w.Socket, LLMSocket: w.LLMSocket, Destinations: make([]Destination, 0, len(w.Hosts))}
+		a := Allowed{ID: w.ID, Socket: w.Socket, LLMSocket: w.LLMSocket, Principal: w.Principal, Destinations: make([]Destination, 0, len(w.Hosts))}
+		if w.Sandbox != nil {
+			a.Sandbox = *w.Sandbox
+		}
 		for j, h := range w.Hosts {
 			d, err := ParseDestination(h)
 			if err != nil {
@@ -242,6 +279,33 @@ func (w Workspace) checkKnownBy(paths map[string]bool) error {
 			return fmt.Errorf("the socket %s is another socket's", p)
 		}
 		paths[p] = true
+	}
+	return nil
+}
+
+// checkIdentity refuses a Sandbox whose namespace is not a DNS label, whose name is not a DNS
+// subdomain of at most MaxSandboxName characters, or whose uid is not 1 to MaxUID visible ASCII
+// characters, and a principal without a Sandbox, or one that is longer than MaxPrincipal bytes, not
+// UTF-8 or holds a control character.
+func (w Workspace) checkIdentity() error {
+	if sb := w.Sandbox; sb != nil {
+		switch {
+		case !label.MatchString(sb.Namespace):
+			return fmt.Errorf("the sandbox's namespace %q is not a DNS label", sb.Namespace)
+		case len(sb.Name) > MaxSandboxName || !isName(sb.Name):
+			return fmt.Errorf("the sandbox's name %q is not a DNS subdomain", sb.Name)
+		case sb.UID == "" || len(sb.UID) > MaxUID || strings.ContainsFunc(sb.UID, func(c rune) bool { return c <= ' ' || c > '~' }):
+			return fmt.Errorf("the sandbox's uid is not 1 to %d visible ASCII characters", MaxUID)
+		}
+	}
+	switch {
+	case w.Principal == "":
+		return nil
+	case w.Sandbox == nil:
+		return errors.New("names a principal and no sandbox")
+	case len(w.Principal) > MaxPrincipal || !utf8.ValidString(w.Principal) ||
+		strings.ContainsFunc(w.Principal, func(c rune) bool { return c < ' ' || c == 0x7f }):
+		return fmt.Errorf("the principal is longer than %d bytes, not UTF-8 or holds a control character", MaxPrincipal)
 	}
 	return nil
 }
@@ -309,9 +373,10 @@ func (r Rules) Open(open Opener) Rules {
 	return out
 }
 
-// open returns b with its value, and its client secret, opened, or with Lacks set.
+// open returns b with its value, and its client secret, opened, or with Lacks set. A broker
+// secret has nothing to open.
 func (r Rules) open(b Bound, open Opener) Bound {
-	if b.Lacks != "" {
+	if b.Lacks != "" || b.Connection != "" {
 		return b
 	}
 	s := r.secrets[b.Secret]

@@ -23,6 +23,10 @@ The code came from [garamsh/mvmd](https://github.com/garamsh/mvmd)
   (`github.com/garamsh/sluice/egressapi`).
 - `sealed/`: the sealed-secret format, a Go module of its own
   (`github.com/garamsh/sluice/sealed`).
+- `tokenapi/`: the token broker's gRPC API, `sluice.token.v1.TokenBroker`,
+  which the gateway asks its caller's broker for an app's token with, and
+  its generated Go code (`make gen`), a Go module of its own
+  (`github.com/garamsh/sluice/tokenapi`).
 - `packaging/`: the Linux packages' unit, system user and maintainer
   scripts, and the container image.
 - `docs/`: [egress.md](docs/egress.md), what the gateway does and why;
@@ -36,7 +40,7 @@ The code came from [garamsh/mvmd](https://github.com/garamsh/mvmd)
 
 `make ci` runs every check (lint, format, test, and the macOS cross-builds);
 the toolchain is the `toolchain` line of `go.work`. A tag `vX` with
-`egressapi/vX` and `sealed/vX` on the same commit releases the binaries for
+`egressapi/vX`, `sealed/vX` and `tokenapi/vX` on the same commit releases the binaries for
 Linux and macOS, the Linux packages and the container image
 (`.github/workflows/release.yml`).
 

@@ -1,0 +1,196 @@
+package gateway_test
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/gateway"
+	"github.com/garamsh/sluice/internal/provider"
+	"github.com/garamsh/sluice/internal/provider/brokertest"
+	"github.com/garamsh/sluice/tokenapi/tokenv1"
+)
+
+// brokerTable is table(hosts...) whose workspace, the Sandbox team-a/bot-1 with the principal
+// bot:alice, binds GH_TOKEN to a broker secret of the connection github for secretHosts.
+func brokerTable(secretHosts []string, hosts ...string) egressapi.Table {
+	t := table(hosts...)
+	t.Workspaces[0].Sandbox = &egressapi.Sandbox{Namespace: "team-a", Name: "bot-1", UID: "uid-1"}
+	t.Workspaces[0].Principal = "bot:alice"
+	t.Workspaces[0].Bindings = []egressapi.Binding{{Placeholder: "GH_TOKEN", Secret: github}}
+	t.Secrets = []egressapi.Secret{{SecretRef: github, Hosts: secretHosts, Provider: egressapi.ProviderBroker, Connection: "github"}}
+	return t
+}
+
+// brokerFixture is a fixture whose gateway asks s, at a Unix socket or over TLS as tcp says, for
+// a broker secret's token, and whose table is brokerTable, reaching api.github.com through an echo
+// destination over TLS the gateway trusts. When the test ends, no log line may hold a token.
+func brokerFixture(t *testing.T, s *brokertest.Server, tcp bool, secretHosts []string, hosts ...string) (*fixture, *atomic.Int32) {
+	target, ca := brokertest.ServeUnix(t, s), ""
+	if tcp {
+		target, ca = brokertest.ServeTLS(t, s)
+	}
+	b, err := provider.NewBroker(target, "", ca)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.Close() })
+	f := newFixtureIn(t, t.TempDir(), func(c *gateway.Config) { c.Broker = b })
+	is := newIssuer(t)
+	f.roots.AddCert(is.cert)
+	f.names["api.github.com"] = []netip.Addr{publicAddr}
+	f.names["uploads.github.com"] = []netip.Addr{publicAddr}
+	hits := f.serveEchoTLS(is, "api.github.com")
+	require.NoError(t, f.gw.SetTable(brokerTable(secretHosts, hosts...)))
+	t.Cleanup(func() {
+		for i, l := range strings.Split(f.log.String(), "\n") {
+			assert.NotContains(t, l, brokertest.Marker, "log line %d holds a token", i)
+		}
+	})
+	return f, hits
+}
+
+func TestGateway_PutsInTheTokenTheBrokerIssuesInItsHeader(t *testing.T) {
+	for name, tcp := range map[string]bool{"unix": false, "tcp": true} {
+		t.Run(name, func(t *testing.T) {
+			s := &brokertest.Server{}
+			f, hits := brokerFixture(t, s, tcp, []string{"api.github.com"}, "api.github.com")
+			cl := f.client()
+
+			status, got, answer := do(t, cl, newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "token GH_TOKEN"))
+			require.Equal(t, http.StatusOK, status, answer)
+			assert.Equal(t, "Bearer "+brokertest.Marker+"1", got.Header.Get("Authorization"), "the header the broker names, with its scheme")
+			assert.EqualValues(t, 1, hits.Load())
+			assert.Equal(t, []any{"alice/github"}, f.waitLine("egress request")["secrets"])
+
+			reqs := s.Requests()
+			require.Len(t, reqs, 1)
+			assert.Equal(t, "github", reqs[0].GetConnection())
+			assert.Equal(t, "bot:alice", reqs[0].GetPrincipal())
+			assert.Equal(t, "uid-1", reqs[0].GetWorkspace().GetSandbox().GetUid())
+
+			status, _, _ = do(t, cl, newRequest(t, http.MethodGet, "https://api.github.com/x", ""))
+			require.Equal(t, http.StatusOK, status)
+			assert.Len(t, s.Requests(), 1, "a request that carries no placeholder asks the broker nothing")
+		})
+	}
+}
+
+func TestGateway_AsksTheBrokerAgainAfterFiveMinutesOrTheExpiry(t *testing.T) {
+	s := &brokertest.Server{}
+	f, _ := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	cl := f.client()
+	start := time.Now()
+	f.mu.Lock()
+	f.now = start
+	f.mu.Unlock()
+	get := func() string {
+		status, got, answer := do(t, cl, newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+		require.Equal(t, http.StatusOK, status, answer)
+		return got.Header.Get("Authorization")
+	}
+	assert.Equal(t, "Bearer "+brokertest.Marker+"1", get())
+	assert.Equal(t, "Bearer "+brokertest.Marker+"1", get(), "reused")
+	f.mu.Lock()
+	f.now = start.Add(provider.BrokerReuse)
+	f.mu.Unlock()
+	assert.Equal(t, "Bearer "+brokertest.Marker+"2", get(), "asked again after five minutes")
+	assert.Len(t, s.Requests(), 2)
+}
+
+func TestGateway_PutsTheTokenInOnlyWhereBothTheBrokerAndTheWorkspaceAllow(t *testing.T) {
+	t.Run("outside the broker's hosts", func(t *testing.T) {
+		s := &brokertest.Server{Answer: func(n int, _ *tokenv1.IssueTokenRequest) (*tokenv1.IssueTokenResponse, error) {
+			a := brokertest.Default(n)
+			a.Hosts = []string{"uploads.github.com"}
+			return a, nil
+		}}
+		f, hits := brokerFixture(t, s, false, []string{"*.github.com"}, "api.github.com")
+		status, _, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+		assert.Equal(t, http.StatusForbidden, status)
+		assert.Contains(t, answer, "is not for the request's host")
+		assert.Zero(t, hits.Load(), "the request is not sent, with the token or without it")
+	})
+	t.Run("outside the workspace's hosts", func(t *testing.T) {
+		s := &brokertest.Server{Answer: func(n int, _ *tokenv1.IssueTokenRequest) (*tokenv1.IssueTokenResponse, error) {
+			a := brokertest.Default(n)
+			a.Hosts = []string{"*.github.com"}
+			return a, nil
+		}}
+		f, hits := brokerFixture(t, s, false, []string{"*.github.com"}, "api.github.com")
+		resp, err := f.client().Do(newRequest(t, http.MethodGet, "https://uploads.github.com/x", "", "Authorization", "GH_TOKEN"))
+		if err == nil {
+			_ = resp.Body.Close()
+			assert.NotEqual(t, http.StatusOK, resp.StatusCode)
+		}
+		assert.Zero(t, hits.Load())
+		assert.Empty(t, s.Requests(), "a host the workspace may not reach is refused before the broker is asked")
+	})
+	t.Run("a placeholder outside the broker's header", func(t *testing.T) {
+		s := &brokertest.Server{}
+		f, hits := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+		status, _, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "X-Token", "GH_TOKEN"))
+		assert.Equal(t, http.StatusForbidden, status)
+		assert.Contains(t, answer, "outside the header Authorization")
+		assert.Zero(t, hits.Load())
+	})
+}
+
+func TestGateway_RefusesTheRequestWhenTheBrokerRefusesOrIsUnavailable(t *testing.T) {
+	for _, code := range []codes.Code{codes.PermissionDenied, codes.NotFound, codes.FailedPrecondition, codes.Unavailable} {
+		t.Run(code.String(), func(t *testing.T) {
+			s := &brokertest.Server{Answer: func(int, *tokenv1.IssueTokenRequest) (*tokenv1.IssueTokenResponse, error) {
+				return nil, status.Error(code, "refused")
+			}}
+			f, hits := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+			st, _, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+			assert.Equal(t, http.StatusBadGateway, st)
+			assert.Contains(t, answer, "the gateway could not obtain a token for alice/github: ")
+			assert.Contains(t, answer, "("+code.String()+")")
+			assert.Zero(t, hits.Load(), "the request is never sent without the token")
+			var refused map[string]any
+			for _, l := range f.log.lines(t) {
+				if l["msg"] == "egress refused" {
+					refused = l
+				}
+			}
+			require.NotNil(t, refused, "the refusal is logged with its reason")
+			assert.Contains(t, refused["reason"], code.String())
+		})
+	}
+	t.Run("a gateway with no broker", func(t *testing.T) {
+		f, hits := secretFixture(t, []string{"api.github.com"}, secret{})
+		require.NoError(t, f.gw.SetTable(brokerTable([]string{"api.github.com"}, "api.github.com")))
+		st, _, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+		assert.Equal(t, http.StatusServiceUnavailable, st)
+		assert.Contains(t, answer, "has no token broker")
+		assert.Zero(t, hits.Load())
+	})
+}
+
+func TestGateway_ShowsNoBrokersTokenOnItsControlAPI(t *testing.T) {
+	s := &brokertest.Server{}
+	f, _ := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	status, _, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+	require.Equal(t, http.StatusOK, status, answer)
+	f.waitLine("egress request")
+
+	h := f.gw.ControlHandler()
+	for _, path := range []string{egressapi.HealthPath, egressapi.KeysPath, egressapi.RecordsPath + "?after=0", egressapi.AuthorityPath(workspaceID)} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusOK, w.Code, path)
+		b, err := io.ReadAll(w.Body)
+		require.NoError(t, err)
+		assert.NotContains(t, string(b), brokertest.Marker, path)
+	}
+}

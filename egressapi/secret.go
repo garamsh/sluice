@@ -63,7 +63,9 @@ type SecretRef struct {
 // the gateway obtains with the value, the App's private key in PEM, which it puts in nowhere;
 // ProviderOAuthRefresh puts in an access token the gateway obtains with the value, a refresh token,
 // from the token endpoint OAuth names; ProviderLLM's value is a model API's key, which the gateway
-// puts in only at its LLM listener, for a request LLM allows (mvmd ADR 0111).
+// puts in only at its LLM listener, for a request LLM allows (mvmd ADR 0111); ProviderBroker has
+// no value and names an app connection, Connection, whose short-lived access token the gateway asks
+// its caller's token broker for (sluice ADR 0008, mvmd ADR 0174).
 type Secret struct {
 	SecretRef
 	Hosts      []string   `json:"hosts"`
@@ -79,6 +81,9 @@ type Secret struct {
 	OAuth *OAuthRefresh `json:"oauthRefresh,omitempty"`
 	// LLM is the model API, the models and the limits of a ProviderLLM secret.
 	LLM *LLM `json:"llm,omitempty"`
+	// Connection is the name of the app connection a ProviderBroker secret asks the token broker
+	// for, and empty for any other.
+	Connection string `json:"connection,omitempty"`
 }
 
 // The providers of a secret.
@@ -92,7 +97,13 @@ const (
 	ProviderOAuthRefresh = "oauthRefresh"
 	// ProviderLLM puts the value, a model API's key, in at the LLM listener alone.
 	ProviderLLM = "llm"
+	// ProviderBroker puts in an access token of an app connection that the token broker issues for
+	// the workspace; the secret has no value.
+	ProviderBroker = "broker"
 )
+
+// MaxConnection is the longest an app connection's name may be.
+const MaxConnection = 253
 
 // The model APIs of an LLM secret.
 const (
@@ -195,6 +206,9 @@ type Bound struct {
 	OAuth *OAuthRefresh
 	// LLM is what a ProviderLLM secret allows, and nil for any other.
 	LLM *LLM
+	// Connection is the app connection of a ProviderBroker secret, and empty for any other: the
+	// gateway asks the token broker for its token, and Value stays empty.
+	Connection string
 }
 
 // Allows reports whether one of b's secret's destinations matches host and port.
@@ -332,10 +346,10 @@ func checkSecrets(secrets []Secret) (map[SecretRef]Bound, error) {
 			ds = append(ds, d)
 		}
 		lacks := ""
-		if s.Sealed == "" {
+		if s.Sealed == "" && s.Provider != ProviderBroker {
 			lacks = "the table holds no value of it"
 		}
-		byRef[s.SecretRef] = Bound{Secret: s.SecretRef, Hosts: ds, PathPrefix: s.PathPrefix, Lacks: lacks, Body: s.Body, Query: s.Query, GitHubApp: app, OAuth: oauth, LLM: llm}
+		byRef[s.SecretRef] = Bound{Secret: s.SecretRef, Hosts: ds, PathPrefix: s.PathPrefix, Lacks: lacks, Body: s.Body, Query: s.Query, GitHubApp: app, OAuth: oauth, LLM: llm, Connection: s.Connection}
 	}
 	return byRef, nil
 }
@@ -346,10 +360,14 @@ func checkSecrets(secrets []Secret) (map[SecretRef]Bound, error) {
 // names no GitHubApp, an App or installation id that is not positive, or an API that is not an
 // https URL with a host and no user, query or fragment. What a value holds is checked when it is
 // opened (CheckValue), and a GitHubApp's key, in PEM, when it is used, so a value that does not
-// check refuses the requests that need it and not the whole table.
+// check refuses the requests that need it and not the whole table. A ProviderBroker secret it
+// refuses when it holds a sealed value or names no connection (checkBroker).
 func checkProvider(s Secret) (*GitHubApp, *OAuthRefresh, error) {
 	if s.Provider != ProviderLLM && s.LLM != nil {
 		return nil, nil, fmt.Errorf("a secret whose provider is not %s names an llm", ProviderLLM)
+	}
+	if s.Provider != ProviderBroker && s.Connection != "" {
+		return nil, nil, fmt.Errorf("a secret whose provider is not %s names a connection", ProviderBroker)
 	}
 	switch s.Provider {
 	case "", ProviderFixed:
@@ -388,8 +406,30 @@ func checkProvider(s Secret) (*GitHubApp, *OAuthRefresh, error) {
 			return nil, nil, fmt.Errorf("a %s secret names a githubApp or an oauthRefresh", ProviderLLM)
 		}
 		return nil, nil, nil
+	case ProviderBroker:
+		return nil, nil, checkBroker(s)
 	}
-	return nil, nil, fmt.Errorf("the provider %q is none of %s, %s, %s and %s", s.Provider, ProviderFixed, ProviderGitHubApp, ProviderOAuthRefresh, ProviderLLM)
+	return nil, nil, fmt.Errorf("the provider %q is none of %s, %s, %s, %s and %s", s.Provider, ProviderFixed, ProviderGitHubApp, ProviderOAuthRefresh, ProviderLLM, ProviderBroker)
+}
+
+// checkBroker refuses a ProviderBroker secret that names a githubApp or an oauthRefresh, that holds
+// a sealed value or a key ID, since the token broker issues what is put in and the table carries
+// none of it, that names no connection or one that is not 1 to MaxConnection visible ASCII
+// characters, or that turns on the body or the query: the broker names the header the token goes
+// in, and the token goes nowhere else (sluice ADR 0008).
+func checkBroker(s Secret) error {
+	switch {
+	case s.GitHubApp != nil || s.OAuth != nil:
+		return fmt.Errorf("a %s secret names a githubApp or an oauthRefresh", ProviderBroker)
+	case s.Sealed != "" || s.KeyID != "":
+		return fmt.Errorf("a %s secret holds a sealed value or a keyId: the token broker issues what is put in", ProviderBroker)
+	case s.Connection == "" || len(s.Connection) > MaxConnection ||
+		strings.ContainsFunc(s.Connection, func(c rune) bool { return c <= ' ' || c > '~' }):
+		return fmt.Errorf("a %s secret's connection is not 1 to %d visible ASCII characters", ProviderBroker, MaxConnection)
+	case s.Body || s.Query:
+		return fmt.Errorf("a %s secret is put in a body or a query", ProviderBroker)
+	}
+	return nil
 }
 
 // checkLLM returns the LLM of a ProviderLLM secret, and nil for another, or refuses one that names

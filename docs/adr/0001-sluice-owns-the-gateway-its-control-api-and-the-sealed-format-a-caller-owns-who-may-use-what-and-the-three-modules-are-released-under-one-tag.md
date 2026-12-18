@@ -44,3 +44,4 @@ garamsh/sluice#1 moves it here with its history, renames it `sluice`, and change
 ## Notes
 
 - 2026-12-17: Item 7's open question, whether to rename the labels before `v0.1.0`, is decided by [ADR 0004](0004-the-sealed-formats-labels-are-sluices-own-before-its-first-release-and-values-sealed-with-mvmds-labels-are-sealed-again.md): they are `sluice secret value v1` and `sluice oauth client secret v1`, with no alias, and every value sealed under mvmd's labels is sealed again (garamsh/sluice#7). The rest of item 7 stands.
+- 2026-12-18: Item 5's three modules are four since [ADR 0008](0008-a-broker-secret-puts-in-a-short-lived-token-the-callers-token-broker-issues-for-the-workspace-kept-in-memory-for-five-minutes-at-most-and-the-broker-api-is-a-fourth-module-under-the-one-tag.md): `github.com/garamsh/sluice/tokenapi` is released under the same tag, as `tokenapi/vX` on the same commit (garamsh/sluice#20). The rest of item 5 stands.

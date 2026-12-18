@@ -1,0 +1,14 @@
+# The token broker's API (proto/sluice/token/v1). `make gen` generates its Go package, tokenv1,
+# with buf and the plugin versions the Makefile pins.
+version: v2
+modules:
+  - path: proto
+lint:
+  use:
+    - STANDARD
+  # The service is TokenBroker, the name mvmd ADR 0174 gives it, not TokenBrokerService.
+  except:
+    - SERVICE_SUFFIX
+breaking:
+  use:
+    - FILE

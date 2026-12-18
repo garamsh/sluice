@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
@@ -47,7 +48,14 @@ func run() error {
 	createKey := flag.Bool("create-key", false, "make an X25519 key where --key-store keeps it, PKCS#8 PEM, when none is held there, as a gateway run on its own on a PC needs: in the --keys directory, mode 0600, or in the OS keychain's item")
 	keyStore := flag.String("key-store", keys.StoreFile, "where the private keys are kept: \"file\", the --keys directory, or \"keychain\", one key in the OS keychain's item "+keys.KeychainService+"/--keychain-account (the Secret Service on Linux, the login keychain on macOS), or the --keys directory, with a warning, when there is no keychain")
 	keychainAccount := flag.String("keychain-account", keys.DefaultKeychainAccount, "the account of the OS keychain's item the key is kept in with --key-store keychain")
+	eventsSink := flag.String("events-sink", "", "the URL, http or https, the gateway posts its LLM usage and limits to as CloudEvents in batches (sluice ADR 0006); empty sends none")
+	eventsToken := flag.String("events-token-file", "", "a file holding the bearer token sent with each post to --events-sink, read again before each post; empty sends none")
+	eventsSource := flag.String("events-source", "", "the source of each CloudEvent the gateway sends; empty is /sluice/<the host's name>")
 	flag.Parse()
+	events, err := eventsConfig(*eventsSink, *eventsToken, *eventsSource)
+	if err != nil {
+		return err
+	}
 	proxyAt, err := port("proxy-port", *proxyPort)
 	if err != nil {
 		return err
@@ -102,7 +110,8 @@ func run() error {
 		LLMPort:   llmAt,
 		HTTPPort:  httpAt,
 		TLSPort:   tlsAt,
-		Keys:      src.Load})
+		Keys:      src.Load,
+		Events:    events})
 	srv := &http.Server{Handler: g.ControlHandler(), ReadHeaderTimeout: 5 * time.Second}
 	errs := make(chan error, 1)
 	go func() { errs <- srv.Serve(l) }()
@@ -118,6 +127,29 @@ func run() error {
 		err = errors.Join(err, metricsSrv.Shutdown(sctx))
 	}
 	return err
+}
+
+// eventsConfig checks the events flags: a sink that is an http or https URL with a host, a token
+// file only with a sink, and a source that defaults to /sluice/<the host's name>.
+func eventsConfig(sink, tokenFile, source string) (gateway.EventsConfig, error) {
+	if sink == "" {
+		if tokenFile != "" || source != "" {
+			return gateway.EventsConfig{}, errors.New("--events-token-file and --events-source need --events-sink")
+		}
+		return gateway.EventsConfig{}, nil
+	}
+	u, err := url.Parse(sink)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return gateway.EventsConfig{}, fmt.Errorf("--events-sink %q is not an http or https URL with a host", sink)
+	}
+	if source == "" {
+		host, err := os.Hostname()
+		if err != nil {
+			return gateway.EventsConfig{}, fmt.Errorf("name the events' source: %w", err)
+		}
+		source = "/sluice/" + host
+	}
+	return gateway.EventsConfig{URL: sink, TokenFile: tokenFile, Source: source}, nil
 }
 
 // port returns the flag name's value as a TCP port, or an error when it is 0 or above 65535.

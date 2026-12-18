@@ -50,3 +50,25 @@ func TestMetricsHandler_ServesWhatTheMeterCountsInPrometheusFormat(t *testing.T)
 	require.NoError(t, err)
 	assert.Regexp(t, `(?m)^sluice_connections_total\{.*\} 2$`, string(b))
 }
+
+func TestEventsConfig_TakesAnHTTPSinkAndRefusesTheRestAndFlagsWithoutOne(t *testing.T) {
+	none, err := eventsConfig("", "", "")
+	require.NoError(t, err)
+	assert.Empty(t, none.URL, "no sink sends no event")
+
+	c, err := eventsConfig("http://garam-connector-usage.garam.svc:8080/events", "/var/run/secrets/usage/token", "")
+	require.NoError(t, err)
+	assert.Equal(t, "/var/run/secrets/usage/token", c.TokenFile)
+	assert.Regexp(t, `^/sluice/.+`, c.Source, "the source defaults to the host's name")
+
+	c, err = eventsConfig("https://sink.example/events", "", "/sluice/node-a")
+	require.NoError(t, err)
+	assert.Equal(t, "/sluice/node-a", c.Source)
+
+	for _, bad := range []string{"ftp://sink.example", "/events", "https://user@sink.example/"} {
+		_, err := eventsConfig(bad, "", "")
+		assert.ErrorContains(t, err, "--events-sink", bad)
+	}
+	_, err = eventsConfig("", "/token", "")
+	assert.ErrorContains(t, err, "need --events-sink")
+}

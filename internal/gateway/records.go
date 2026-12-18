@@ -29,6 +29,8 @@ type records struct {
 	// whose seal failed to open that were recorded, until they open or no workspace binds them.
 	uses   map[useKey]*egressapi.SecretUse
 	lacked map[sealKey]string
+	// sink, when set, is handed each record as it is numbered, for the events (sluice ADR 0006).
+	sink func(egressapi.Record)
 }
 
 type useKey struct {
@@ -58,6 +60,9 @@ func (r *records) addLocked(rec egressapi.Record) {
 	r.seq++
 	rec.Seq = r.seq
 	r.held = append(r.held, rec)
+	if r.sink != nil {
+		r.sink(rec)
+	}
 	if over := len(r.held) - maxRecords; over > 0 {
 		r.held = slices.Clone(r.held[over:])
 	}

@@ -78,6 +78,12 @@ type Config struct {
 	// ListenTransparent opens a transparent listener at the table's address on port:
 	// ListenFreebind.
 	ListenTransparent func(addr netip.Addr, port uint16) (net.Listener, error)
+	// DNSPort is the port of the DNS listener, UDP and TCP, at the table's address, where the host's
+	// firewall sends a workspace's port 53 (sluice ADR 0007): none when 0.
+	DNSPort uint16
+	// ListenDNSUDP opens the DNS listener's UDP socket at the table's address on port:
+	// ListenFreebindUDP. Its TCP listener is ListenTransparent's.
+	ListenDNSUDP func(addr netip.Addr, port uint16) (net.PacketConn, error)
 	// Meter makes the gateway's OpenTelemetry instruments (sluice ADR 0003): a meter that records
 	// nothing when nil.
 	Meter metric.Meter
@@ -188,6 +194,11 @@ func New(conf Config) *Gateway {
 	if conf.ListenTransparent == nil {
 		conf.ListenTransparent = func(addr netip.Addr, port uint16) (net.Listener, error) {
 			return ListenFreebind(netip.AddrPortFrom(addr, port))
+		}
+	}
+	if conf.ListenDNSUDP == nil {
+		conf.ListenDNSUDP = func(addr netip.Addr, port uint16) (net.PacketConn, error) {
+			return ListenFreebindUDP(netip.AddrPortFrom(addr, port))
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -353,6 +364,9 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 			if tcp.tls != nil {
 				g.conns.Go(func() { g.accept(tcp.tls, g.serveTLS) })
 			}
+			if tcp.dns != nil {
+				g.serveDNSServers(tcp.dns)
+			}
 		}
 	}
 	g.records.seals(g.conf.Now(), lacking)
@@ -382,6 +396,7 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 // and the transparent ones the gateway was configured with, nil when it was not.
 type tcpListeners struct {
 	proxy, llm, http, tls net.Listener
+	dns                   *dnsServers
 }
 
 // close closes every listener of t.
@@ -391,6 +406,9 @@ func (t *tcpListeners) close() error {
 		if l != nil {
 			err = errors.Join(err, l.Close())
 		}
+	}
+	if t.dns != nil {
+		err = errors.Join(err, t.dns.close())
 	}
 	return err
 }
@@ -417,6 +435,12 @@ func (g *Gateway) listenTCP(addr netip.Addr) (*tcpListeners, error) {
 		if t.tls, err = g.conf.ListenTransparent(addr, g.conf.TLSPort); err != nil {
 			_ = t.close()
 			return nil, fmt.Errorf("listen for transparent TLS at %v: %w", addr, err)
+		}
+	}
+	if g.conf.DNSPort != 0 {
+		if t.dns, err = g.listenDNS(addr); err != nil {
+			_ = t.close()
+			return nil, fmt.Errorf("listen for DNS at %v: %w", addr, err)
 		}
 	}
 	return t, nil

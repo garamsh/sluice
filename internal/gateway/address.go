@@ -91,3 +91,9 @@ func ListenFreebind(ap netip.AddrPort) (net.Listener, error) {
 	lc := net.ListenConfig{Control: freebind}
 	return lc.Listen(context.Background(), "tcp4", ap.String())
 }
+
+// ListenFreebindUDP listens for UDP at the IPv4 address ap as ListenFreebind does for TCP.
+func ListenFreebindUDP(ap netip.AddrPort) (net.PacketConn, error) {
+	lc := net.ListenConfig{Control: freebind}
+	return lc.ListenPacket(context.Background(), "udp4", ap.String())
+}

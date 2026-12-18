@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -50,9 +51,10 @@ func run() error {
 	keychainAccount := flag.String("keychain-account", keys.DefaultKeychainAccount, "the account of the OS keychain's item the key is kept in with --key-store keychain")
 	eventsSink := flag.String("events-sink", "", "the URL, http or https, the gateway posts its LLM usage and limits to as CloudEvents in batches (sluice ADR 0006); empty sends none")
 	eventsToken := flag.String("events-token-file", "", "a file holding the bearer token sent with each post to --events-sink, read again before each post; empty sends none")
+	eventsCA := flag.String("events-ca-file", "", "a PEM file of the roots an https --events-sink's certificate must chain to; empty trusts the host's roots")
 	eventsSource := flag.String("events-source", "", "the source of each CloudEvent the gateway sends; empty is /sluice/<the host's name>")
 	flag.Parse()
-	events, err := eventsConfig(*eventsSink, *eventsToken, *eventsSource)
+	events, err := eventsConfig(*eventsSink, *eventsToken, *eventsCA, *eventsSource)
 	if err != nil {
 		return err
 	}
@@ -130,17 +132,32 @@ func run() error {
 }
 
 // eventsConfig checks the events flags: a sink that is an http or https URL with a host, a token
-// file only with a sink, and a source that defaults to /sluice/<the host's name>.
-func eventsConfig(sink, tokenFile, source string) (gateway.EventsConfig, error) {
+// file, roots and a source only with a sink, roots only for https, and a source that defaults to
+// /sluice/<the host's name>.
+func eventsConfig(sink, tokenFile, caFile, source string) (gateway.EventsConfig, error) {
 	if sink == "" {
-		if tokenFile != "" || source != "" {
-			return gateway.EventsConfig{}, errors.New("--events-token-file and --events-source need --events-sink")
+		if tokenFile != "" || caFile != "" || source != "" {
+			return gateway.EventsConfig{}, errors.New("--events-token-file, --events-ca-file and --events-source need --events-sink")
 		}
 		return gateway.EventsConfig{}, nil
 	}
 	u, err := url.Parse(sink)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return gateway.EventsConfig{}, fmt.Errorf("--events-sink %q is not an http or https URL with a host", sink)
+	}
+	var roots *x509.CertPool
+	if caFile != "" {
+		if u.Scheme != "https" {
+			return gateway.EventsConfig{}, errors.New("--events-ca-file needs an https --events-sink")
+		}
+		pem, err := os.ReadFile(caFile)
+		if err != nil {
+			return gateway.EventsConfig{}, fmt.Errorf("read --events-ca-file: %w", err)
+		}
+		roots = x509.NewCertPool()
+		if !roots.AppendCertsFromPEM(pem) {
+			return gateway.EventsConfig{}, fmt.Errorf("--events-ca-file %s holds no PEM certificate", caFile)
+		}
 	}
 	if source == "" {
 		host, err := os.Hostname()
@@ -149,7 +166,7 @@ func eventsConfig(sink, tokenFile, source string) (gateway.EventsConfig, error) 
 		}
 		source = "/sluice/" + host
 	}
-	return gateway.EventsConfig{URL: sink, TokenFile: tokenFile, Source: source}, nil
+	return gateway.EventsConfig{URL: sink, TokenFile: tokenFile, Roots: roots, Source: source}, nil
 }
 
 // port returns the flag name's value as a TCP port, or an error when it is 0 or above 65535.

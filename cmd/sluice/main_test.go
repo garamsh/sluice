@@ -2,10 +2,20 @@ package main
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -52,23 +62,45 @@ func TestMetricsHandler_ServesWhatTheMeterCountsInPrometheusFormat(t *testing.T)
 }
 
 func TestEventsConfig_TakesAnHTTPSinkAndRefusesTheRestAndFlagsWithoutOne(t *testing.T) {
-	none, err := eventsConfig("", "", "")
+	none, err := eventsConfig("", "", "", "")
 	require.NoError(t, err)
 	assert.Empty(t, none.URL, "no sink sends no event")
 
-	c, err := eventsConfig("http://garam-connector-usage.garam.svc:8080/events", "/var/run/secrets/usage/token", "")
+	c, err := eventsConfig("http://garam-connector-usage.garam.svc:8080/events", "/var/run/secrets/usage/token", "", "")
 	require.NoError(t, err)
 	assert.Equal(t, "/var/run/secrets/usage/token", c.TokenFile)
 	assert.Regexp(t, `^/sluice/.+`, c.Source, "the source defaults to the host's name")
 
-	c, err = eventsConfig("https://sink.example/events", "", "/sluice/node-a")
+	c, err = eventsConfig("https://sink.example/events", "", "", "/sluice/node-a")
 	require.NoError(t, err)
 	assert.Equal(t, "/sluice/node-a", c.Source)
 
 	for _, bad := range []string{"ftp://sink.example", "/events", "https://user@sink.example/"} {
-		_, err := eventsConfig(bad, "", "")
+		_, err := eventsConfig(bad, "", "", "")
 		assert.ErrorContains(t, err, "--events-sink", bad)
 	}
-	_, err = eventsConfig("", "/token", "")
+	_, err = eventsConfig("", "/token", "", "")
 	assert.ErrorContains(t, err, "need --events-sink")
+
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: selfSigned(t)}), 0o600))
+	c, err = eventsConfig("https://garam-connector.garam.svc:8443/usage-events", "", ca, "")
+	require.NoError(t, err)
+	assert.NotNil(t, c.Roots, "an https sink is verified with the roots named")
+	_, err = eventsConfig("http://sink.example/", "", ca, "")
+	assert.ErrorContains(t, err, "needs an https --events-sink")
+	_, err = eventsConfig("https://sink.example/", "", filepath.Join(t.TempDir(), "absent"), "")
+	assert.ErrorContains(t, err, "--events-ca-file")
+}
+
+// selfSigned is a self-signed certificate, DER.
+func selfSigned(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "root"},
+		NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	require.NoError(t, err)
+	return der
 }

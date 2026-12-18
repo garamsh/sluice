@@ -3,6 +3,8 @@ package gateway
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,7 +45,10 @@ type EventsConfig struct {
 	TokenFile string
 	// Source is each event's source.
 	Source string
-	// Client posts to the sink: one that follows no redirect, with eventsTimeout, when nil.
+	// Roots verifies an https sink's certificate: the host's trust store when nil.
+	Roots *x509.CertPool
+	// Client posts to the sink: one that verifies it with Roots and follows no redirect, with
+	// eventsTimeout, when nil.
 	Client *http.Client
 	// Wait waits d or until ctx ends between posts: a timer when nil.
 	Wait func(ctx context.Context, d time.Duration) error
@@ -64,6 +69,7 @@ type events struct {
 func newEvents(conf EventsConfig, epoch string, log *slog.Logger) *events {
 	if conf.Client == nil {
 		conf.Client = &http.Client{Timeout: eventsTimeout,
+			Transport:     &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: conf.Roots, MinVersion: tls.VersionTLS12}},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	if conf.Wait == nil {

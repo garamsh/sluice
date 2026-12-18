@@ -90,6 +90,9 @@ type Config struct {
 	// Events names the sink the gateway sends its LLM usage and limits to as CloudEvents (sluice
 	// ADR 0006): none when its URL is empty.
 	Events EventsConfig
+	// Broker asks the caller's token broker for a broker secret's token (sluice ADR 0008): none
+	// when nil, and a request that needs one is refused. The caller closes it after the gateway.
+	Broker *provider.Broker
 }
 
 // DefaultStateDir is the gateway's state directory, which systemd makes for sluice.service,
@@ -276,7 +279,9 @@ func (g *Gateway) dialChecked(_ context.Context, _, addr string) (net.Conn, erro
 // Each secret a workspace binds is opened with the key its KeyID names and its own fields (ADR
 // 0104), and the opened values are held in memory alone, in the rules: a table that no longer
 // binds a secret drops its value with the rules it replaces. A secret the gateway cannot open is
-// one it lacks, and each is logged once a table by name and reason, never by value.
+// one it lacks, and each is logged once a table by name and reason, never by value. The tokens the
+// token broker issued are dropped for every workspace, Sandbox, principal and connection the table
+// no longer binds (sluice ADR 0008).
 func (g *Gateway) SetTable(t egressapi.Table) error {
 	rules, err := t.Check()
 	if err != nil {
@@ -370,6 +375,18 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 		}
 	}
 	g.records.seals(g.conf.Now(), lacking)
+	if g.conf.Broker != nil {
+		g.conf.Broker.Forget(func(key provider.BrokerKey) bool {
+			for a := range rules.All() {
+				for _, b := range a.Bindings {
+					if b.Connection != "" && brokerKey(a, b) == key {
+						return true
+					}
+				}
+			}
+			return false
+		})
+	}
 	g.tokens.Forget(func(ref egressapi.SecretRef) bool {
 		for a := range rules.All() {
 			for _, b := range a.Bindings {

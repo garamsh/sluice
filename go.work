@@ -7,4 +7,5 @@ use (
 	.
 	./egressapi
 	./sealed
+	./tokenapi
 )

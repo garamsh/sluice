@@ -12,11 +12,11 @@ name: release
 # own, and the .deb, .rpm and .pkg.tar.zst of sluice for linux on amd64 and arm64; SHA256SUMS lists
 # them. garam's desktop app and mvmd's install bundles take a release by its tag (docs/adr/0001).
 #
-# A release carries the tags of the two library modules too: egressapi and sealed are Go modules in
-# subdirectories, and Go resolves their versions from the tags egressapi/<tag> and sealed/<tag>. The
-# build fails unless both exist and name the same commit as <tag>, and unless the go.mod files
-# require the libraries at <tag>, so a release never goes out beside a library version a client
-# cannot fetch. The three tags are pushed together.
+# A release carries the tags of the three library modules too: egressapi, sealed and tokenapi are Go
+# modules in subdirectories, and Go resolves their versions from the tags egressapi/<tag>,
+# sealed/<tag> and tokenapi/<tag> (docs/adr/0008). The build fails unless all three exist and name
+# the same commit as <tag>, and unless the go.mod files require the libraries at <tag>, so a release
+# never goes out beside a library version a client cannot fetch. The four tags are pushed together.
 #
 # A tag with "-" in its name (v0.1.0-dev.1 or v0.1.0-rc.1) is a pre-release. The publish job signs
 # SHA256SUMS with cosign, keyless through this workflow's OIDC identity, and attests the provenance
@@ -109,7 +109,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           COMMIT: ${{ steps.commit.outputs.commit }}
         run: |
-          for lib in egressapi sealed; do
+          for lib in egressapi sealed tokenapi; do
             ref=$(gh api "repos/$GH_REPO/git/ref/tags/$lib/$TAG" --jq '.object.type + " " + .object.sha') \
               || { echo "release: the tag $lib/$TAG does not exist; push it with $TAG" >&2; exit 1; }
             set -- $ref
@@ -134,6 +134,7 @@ jobs:
           }
           check go.mod egressapi
           check go.mod sealed
+          check go.mod tokenapi
           check egressapi/go.mod sealed
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

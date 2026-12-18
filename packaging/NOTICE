@@ -9,11 +9,13 @@ are licensed BSD-3-Clause. Their licence is LICENSE-go, beside this file.
 The binary also holds the third-party Go modules below, for its OpenTelemetry
 metrics, for the CloudEvents it sends to a sink (sdk-go's event, which encodes
 with json-iterator and modern-go), for its DNS listener (miekg/dns, which uses
-golang.org/x/net), and for the OS keychain its key may be kept in (go-keyring,
-and dbus in the Linux binaries only). Each module's licence, and its NOTICE
-where it has one, is in licenses/<module path>/, beside this file; go-keyring's
-holds the licence of the shellescape code it carries as well, and miekg/dns's
-its COPYRIGHT.
+golang.org/x/net), for the OS keychain its key may be kept in (go-keyring,
+and dbus in the Linux binaries only), and for the gRPC client of its token
+broker (grpc-go, which uses genproto's googleapis/rpc, golang.org/x/net and
+golang.org/x/text). Each module's licence, and its NOTICE where it has one, is
+in licenses/<module path>/, beside this file; go-keyring's holds the licence of
+the shellescape code it carries as well, miekg/dns's its COPYRIGHT, and
+grpc-go's its NOTICE.txt.
 
   Apache-2.0: github.com/cloudevents/sdk-go/v2, github.com/go-logr/logr,
     github.com/go-logr/stdr, github.com/modern-go/concurrent,
@@ -24,10 +26,11 @@ its COPYRIGHT.
     go.opentelemetry.io/otel, go.opentelemetry.io/otel/exporters/prometheus,
     go.opentelemetry.io/otel/log, go.opentelemetry.io/otel/metric,
     go.opentelemetry.io/otel/sdk, go.opentelemetry.io/otel/sdk/metric,
-    go.opentelemetry.io/otel/trace
+    go.opentelemetry.io/otel/trace,
+    google.golang.org/genproto/googleapis/rpc, google.golang.org/grpc
   MIT: github.com/beorn7/perks, github.com/cespare/xxhash/v2,
     github.com/json-iterator/go, github.com/zalando/go-keyring
   BSD-2-Clause: github.com/godbus/dbus/v5
   BSD-3-Clause: github.com/google/uuid, github.com/miekg/dns,
     github.com/munnerz/goautoneg, golang.org/x/net, golang.org/x/sys,
-    google.golang.org/protobuf
+    golang.org/x/text, google.golang.org/protobuf

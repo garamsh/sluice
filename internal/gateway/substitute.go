@@ -45,7 +45,7 @@ type destination struct {
 // and forwards none of it, when req carries a bound placeholder that cannot be put in, and records
 // the request either way.
 func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws egressapi.Allowed, to destination, rec record) {
-	put, r := prepare(w, req, ws.Bindings, to, g.value)
+	put, r := prepare(w, req, ws.Bindings, to, func(b egressapi.Bound) (putIn, refusal) { return g.value(ws, b, to) })
 	if r.status != 0 {
 		g.refuse(w, rec, r)
 		return
@@ -77,9 +77,11 @@ func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws egressap
 // A placeholder found anywhere whose secret is not allowed for to, or for req's path (sluice ADR
 // 0002), or with no verified TLS to it, refuses req, so none of its secrets is put in. One whose secret applies is put in the header values, and in the query and the body
 // only for a secret that turned them on; the path is never changed. value gives what is put in
-// for a secret, or the refusal when it cannot be had. w takes the interim answer to a request that
-// waits for one before it sends its body, when prepare reads the body.
-func prepare(w io.Writer, req *http.Request, bs []egressapi.Bound, to destination, value func(egressapi.Bound) (string, refusal)) ([]string, refusal) {
+// for a secret, or the refusal when it cannot be had. A broker secret's token goes in the header
+// its token broker names, whose whole value it replaces, and nowhere else: a request whose
+// placeholder of it is not in that header is refused (sluice ADR 0008). w takes the interim answer
+// to a request that waits for one before it sends its body, when prepare reads the body.
+func prepare(w io.Writer, req *http.Request, bs []egressapi.Bound, to destination, value func(egressapi.Bound) (putIn, refusal)) ([]string, refusal) {
 	if req.Header.Get("Upgrade") != "" {
 		return nil, refusal{http.StatusNotImplemented, "the gateway does not carry a request to change protocol"}
 	}
@@ -126,7 +128,7 @@ func prepare(w io.Writer, req *http.Request, bs []egressapi.Bound, to destinatio
 		}
 	}
 
-	var headers, query, inBody []string
+	var headers, query, inBody, set []string
 	var put []string
 	for _, b := range bs {
 		inHeader := headerHolds(req.Header, b.Placeholder)
@@ -146,19 +148,27 @@ func prepare(w io.Writer, req *http.Request, bs []egressapi.Bound, to destinatio
 		if !needs {
 			continue
 		}
-		v, r := value(b)
+		in, r := value(b)
 		if r.status != 0 {
 			return nil, r
 		}
+		if !slices.Contains(put, b.Secret.String()) {
+			put = append(put, b.Secret.String())
+		}
+		if in.header != "" {
+			if !slices.ContainsFunc(req.Header.Values(in.header), func(v string) bool { return strings.Contains(v, b.Placeholder) }) {
+				return nil, refusal{http.StatusForbidden, "the request carries the placeholder of " + b.Secret.String() + " outside the header " + in.header + ", the one its token broker puts the token in"}
+			}
+			set = append(set, in.header, in.value)
+			continue
+		}
+		v := in.value
 		headers = append(headers, b.Placeholder, v)
 		if b.Query {
 			query = append(query, b.Placeholder, url.QueryEscape(v))
 		}
 		if b.Body {
 			inBody = append(inBody, b.Placeholder, v)
-		}
-		if !slices.Contains(put, b.Secret.String()) {
-			put = append(put, b.Secret.String())
 		}
 	}
 
@@ -170,6 +180,9 @@ func prepare(w io.Writer, req *http.Request, bs []egressapi.Bound, to destinatio
 			}
 			req.Header[name] = vs
 		}
+	}
+	for i := 0; i+1 < len(set); i += 2 {
+		req.Header.Set(set[i], set[i+1])
 	}
 	if len(query) != 0 {
 		req.URL.RawQuery = strings.NewReplacer(query...).Replace(req.URL.RawQuery)
@@ -234,6 +247,13 @@ func rawPath(target string) string {
 	return p
 }
 
+// putIn is what is put in for a secret: value in place of each occurrence of its placeholder, or,
+// when header is set, value as the whole of that header, which must hold the placeholder.
+type putIn struct {
+	value  string
+	header string
+}
+
 // relayAnswer copies the answers to one request from up to w unchanged, and returns the status of
 // the final one, whether any byte of an answer reached w, and an error when the answers could not
 // be read whole. Interim answers (1xx but 101) are copied and passed over.
@@ -279,17 +299,21 @@ func relayAnswer(w io.Writer, up *bufio.Reader) (status int, answered bool, err 
 	return status, true, err
 }
 
-// value returns what is put in for b: its value for a fixed secret, and a token obtained with it
-// for a secret whose provider issues one (mvmd ADR 0083 item 4). It refuses with 503 a secret whose
-// value the gateway lacks (mvmd ADR 0081 item 9), naming it and why, as a seal that does not open (ADR
-// 0104 item 6), and with 502 one whose token cannot be obtained, naming the secret and the
-// provider's reason, never the key, the JWT or a token.
-func (g *Gateway) value(b egressapi.Bound) (string, refusal) {
+// value returns what is put in for b, which ws binds, in a request to to: its value for a fixed
+// secret, a token obtained with it for a secret whose provider issues one (mvmd ADR 0083 item 4),
+// and for a broker secret the token the token broker issues, in the header it names (brokerToken).
+// It refuses with 503 a secret whose value the gateway lacks (mvmd ADR 0081 item 9), naming it and
+// why, as a seal that does not open (ADR 0104 item 6), and with 502 one whose token cannot be
+// obtained, naming the secret and the provider's reason, never the key, the JWT or a token.
+func (g *Gateway) value(ws egressapi.Allowed, b egressapi.Bound, to destination) (putIn, refusal) {
+	if b.Connection != "" {
+		return g.brokerToken(ws, b, to)
+	}
 	if b.Value == "" {
-		return "", refusal{http.StatusServiceUnavailable, "the gateway lacks the value of the secret " + b.Secret.String() + ", which the request needs: " + b.Lacks}
+		return putIn{}, refusal{http.StatusServiceUnavailable, "the gateway lacks the value of the secret " + b.Secret.String() + ", which the request needs: " + b.Lacks}
 	}
 	if b.GitHubApp == nil && b.OAuth == nil {
-		return string(b.Value), refusal{}
+		return putIn{value: string(b.Value)}, refusal{}
 	}
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
@@ -299,9 +323,40 @@ func (g *Gateway) value(b egressapi.Bound) (string, refusal) {
 		if e, ok := errors.AsType[*provider.Error](err); ok {
 			reason = e.Reason
 		}
-		return "", refusal{http.StatusBadGateway, "the gateway could not obtain a token for " + b.Secret.String() + ": " + reason}
+		return putIn{}, refusal{http.StatusBadGateway, "the gateway could not obtain a token for " + b.Secret.String() + ": " + reason}
 	}
-	return token, refusal{}
+	return putIn{value: token}, refusal{}
+}
+
+// brokerToken returns the token the token broker issues for b's connection and ws, as the value of
+// the header the broker names, for a request to to, which ws's hosts and b's already allow
+// (sluice ADR 0008, mvmd ADR 0174 items 3 to 5). It refuses with 503 when the gateway has no token
+// broker, with 502 when the broker refuses or cannot be reached, naming its gRPC code, and with
+// 403 when the broker's answer does not allow to as well: the token goes only where both the
+// broker and the workspace allow, and the request is never sent without it.
+func (g *Gateway) brokerToken(ws egressapi.Allowed, b egressapi.Bound, to destination) (putIn, refusal) {
+	if g.conf.Broker == nil {
+		return putIn{}, refusal{http.StatusServiceUnavailable, "the gateway has no token broker, which the secret " + b.Secret.String() + " needs"}
+	}
+	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
+	defer cancel()
+	issued, err := g.conf.Broker.Token(ctx, brokerKey(ws, b), g.conf.Now())
+	if err != nil {
+		reason := "the token broker failed"
+		if e, ok := errors.AsType[*provider.Error](err); ok {
+			reason = e.Reason
+		}
+		return putIn{}, refusal{http.StatusBadGateway, "the gateway could not obtain a token for " + b.Secret.String() + ": " + reason}
+	}
+	if !issued.Allows(to.host, to.port) || !ws.Permits(to.host, to.port) {
+		return putIn{}, refusal{http.StatusForbidden, "the token broker's token for " + b.Secret.String() + " is not for the request's host"}
+	}
+	return putIn{value: issued.HeaderValue(), header: issued.Header}, refusal{}
+}
+
+// brokerKey is whom b's token is for in ws.
+func brokerKey(ws egressapi.Allowed, b egressapi.Bound) provider.BrokerKey {
+	return provider.BrokerKey{Workspace: ws.ID, Sandbox: ws.Sandbox, Principal: ws.Principal, Connection: b.Connection}
 }
 
 // secretOf returns the secret of bs that name, a SecretRef's String, names.

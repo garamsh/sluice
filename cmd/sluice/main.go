@@ -28,6 +28,7 @@ import (
 	"github.com/garamsh/sluice/internal/ca"
 	"github.com/garamsh/sluice/internal/gateway"
 	"github.com/garamsh/sluice/internal/keys"
+	"github.com/garamsh/sluice/internal/provider"
 )
 
 func main() {
@@ -54,10 +55,20 @@ func run() error {
 	eventsToken := flag.String("events-token-file", "", "a file holding the bearer token sent with each post to --events-sink, read again before each post; empty sends none")
 	eventsCA := flag.String("events-ca-file", "", "a PEM file of the roots an https --events-sink's certificate must chain to; empty trusts the host's roots")
 	eventsSource := flag.String("events-source", "", "the source of each CloudEvent the gateway sends; empty is /sluice/<the host's name>")
+	brokerAt := flag.String("token-broker", "", "the token broker a broker secret's token is asked for (sluice ADR 0008): unix:///<path>, a Unix socket, or dns:///<host>:<port>, over TLS; empty asks none, and a request that needs one is refused")
+	brokerToken := flag.String("token-broker-token-file", "", "a file holding the token sent as a bearer token in the authorization metadata of each call to --token-broker, read again before each call, such as a projected service account token; empty sends none")
+	brokerCA := flag.String("token-broker-ca-file", "", "a PEM file of the roots a dns:/// --token-broker's certificate must chain to; empty trusts the host's roots")
 	flag.Parse()
 	events, err := eventsConfig(*eventsSink, *eventsToken, *eventsCA, *eventsSource)
 	if err != nil {
 		return err
+	}
+	broker, err := tokenBroker(*brokerAt, *brokerToken, *brokerCA)
+	if err != nil {
+		return err
+	}
+	if broker != nil {
+		defer func() { _ = broker.Close() }()
 	}
 	proxyAt, err := port("proxy-port", *proxyPort)
 	if err != nil {
@@ -119,7 +130,8 @@ func run() error {
 		TLSPort:   tlsAt,
 		DNSPort:   dnsAt,
 		Keys:      src.Load,
-		Events:    events})
+		Events:    events,
+		Broker:    broker})
 	srv := &http.Server{Handler: g.ControlHandler(), ReadHeaderTimeout: 5 * time.Second}
 	errs := make(chan error, 1)
 	go func() { errs <- srv.Serve(l) }()
@@ -173,6 +185,22 @@ func eventsConfig(sink, tokenFile, caFile, source string) (gateway.EventsConfig,
 		source = "/sluice/" + host
 	}
 	return gateway.EventsConfig{URL: sink, TokenFile: tokenFile, Roots: roots, Source: source}, nil
+}
+
+// tokenBroker returns the Broker of the token broker flags, or nil when --token-broker is empty, or
+// refuses a token file or a CA file without a broker.
+func tokenBroker(target, tokenFile, caFile string) (*provider.Broker, error) {
+	if target == "" {
+		if tokenFile != "" || caFile != "" {
+			return nil, errors.New("--token-broker-token-file and --token-broker-ca-file need --token-broker")
+		}
+		return nil, nil
+	}
+	b, err := provider.NewBroker(target, tokenFile, caFile)
+	if err != nil {
+		return nil, fmt.Errorf("--token-broker: %w", err)
+	}
+	return b, nil
 }
 
 // port returns the flag name's value as a TCP port, or an error when it is 0 or above 65535.

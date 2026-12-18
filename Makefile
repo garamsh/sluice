@@ -1,4 +1,4 @@
-.PHONY: lint format format-apply test build ci release
+.PHONY: lint format format-apply test build ci release gen
 
 # The one statement of the Go toolchain is the toolchain line of go.work.
 export GOTOOLCHAIN := $(shell sed -n 's/^toolchain //p' go.work)
@@ -56,6 +56,14 @@ format:
 
 format-apply:
 	$(call each_module, (cd "$$dir" && git ls-files --cached --others --exclude-standard -z -- '*.go' | xargs -0 gofmt -w))
+
+# gen generates tokenapi/tokenv1, the Go code of the token broker's API, from
+# tokenapi/proto/sluice/token/v1/token.proto, with buf run from source at the version below and the
+# plugins tokenapi/buf.gen.yaml pins. The generated code is committed: a build needs no generator.
+BUF := github.com/bufbuild/buf/cmd/buf@v1.76.0
+
+gen:
+	cd tokenapi && go run $(BUF) lint && go run $(BUF) generate
 
 # TEST_TIMEOUT bounds each package's test binary: go test prints every goroutine of a package that
 # runs past it and fails it. ci.yml sets it below the job's timeout, so a hung test is named in the

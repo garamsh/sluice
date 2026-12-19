@@ -1,5 +1,6 @@
 # sluice, the egress gateway, its system user and its unit. packaging/build.sh runs nfpm on it, in
-# the directory that holds the maintainer scripts, with the variables it names.
+# the directory that holds the maintainer scripts, with the variables it names. LICENSES is
+# build.sh's copy of packaging/licenses, with fixed modes and times.
 name: sluice
 arch: ${PKG_ARCH}
 platform: linux
@@ -11,6 +12,10 @@ priority: optional
 maintainer: garamsh <https://github.com/garamsh/sluice>
 vendor: garamsh
 homepage: https://github.com/garamsh/sluice
+rpm:
+  # nfpm records the build host's name in an .rpm unless one is given, so each runner would give
+  # another .rpm. "reproducible" is the name the reproducible-builds effort uses for it.
+  buildhost: reproducible
 archlinux:
   packager: garamsh <https://github.com/garamsh/sluice>
   # pacman runs post_upgrade on an upgrade and post_install only on an install; the post-install
@@ -37,7 +42,7 @@ contents:
     dst: /usr/share/doc/sluice/NOTICE
     expand: true
     file_info: {mode: 0644}
-  - src: ${PACKAGING}/licenses
+  - src: ${LICENSES}
     dst: /usr/share/doc/sluice/licenses
     type: tree
     expand: true

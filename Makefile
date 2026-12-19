@@ -71,9 +71,13 @@ gen:
 TEST_TIMEOUT ?= 10m
 
 # The tests need neither root, a network nor a VM. One go test run takes every module's packages.
+# packaging/build-test.sh builds the packages twice, from checkouts that differ in times and modes,
+# and fails unless the two give the same bytes, so a release run again for its tag reproduces its
+# SHA256SUMS.
 test:
 	$(call each_module, $(count_packages))
 	go test -race -count=1 -timeout $(TEST_TIMEOUT) $(addsuffix /...,$(MODULES))
+	packaging/build-test.sh
 
 # build builds every module on its own, outside the workspace, so a module that builds only with
 # go.work's help fails here; its output goes to /dev/null. sluice runs on Linux and on macOS, so it
@@ -95,8 +99,10 @@ ci: lint format test build
 # licence in build/image/<arch>/, which packaging/image/Dockerfile copies into the container image.
 # SHA256SUMS lists every asset. Go builds with -trimpath and -buildvcs=false and without cgo, so the
 # binaries do not depend on the checkout's path, its history or the host's libc, and every file is
-# dated at the commit. VERSION is the tag the release is cut for and has no default. It refuses to
-# run over an earlier build: build/ must not exist, as in a fresh checkout.
+# dated at the commit; SHA256SUMS lists the assets in C order, whatever the host's locale. Two builds
+# of one commit give the same SHA256SUMS (packaging/build-test.sh checks the packages). VERSION is
+# the tag the release is cut for and has no default. It refuses to run over an earlier build: build/
+# must not exist, as in a fresh checkout.
 release:
 	@set -e; \
 	if [ -z "$(VERSION)" ]; then echo "$@: VERSION is not set; it is the tag the release is cut for" >&2; exit 1; fi; \
@@ -118,7 +124,7 @@ release:
 	    SOURCE_DATE_EPOCH=$$epoch packaging/build.sh "$(VERSION)" $$arch build/stage/$$name build/release; \
 	  fi; \
 	done; done; \
-	(cd build/release && sha256sum -- * >../SHA256SUMS && mv ../SHA256SUMS SHA256SUMS); \
+	(cd build/release && export LC_ALL=C && sha256sum -- * >../SHA256SUMS && mv ../SHA256SUMS SHA256SUMS); \
 	n=$$(wc -l <build/release/SHA256SUMS); \
 	echo "$@: $$n asset(s) for $(VERSION), selected by listing build/release after the build"; \
 	if [ "$$n" -ne 10 ]; then echo "$@: expected 10 assets: 4 tarballs and 6 package files" >&2; exit 1; fi; \

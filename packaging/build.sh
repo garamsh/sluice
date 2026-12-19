@@ -2,7 +2,8 @@
 # Builds the .deb, the .rpm and the Arch package (.pkg.tar.zst) of sluice for one architecture with
 # the nfpm that tooling/nfpm pins, from <inputs>, which holds the binary sluice built for linux on
 # <arch> and LICENSE-go, Go's licence, into <out>. Every file is dated SOURCE_DATE_EPOCH, which the
-# caller sets to the commit's time, so the packages do not depend on when they were built.
+# caller sets to the commit's time, and nothing in a package depends on the host, the checkout's
+# times or the umask, so two builds of one commit give the same bytes (packaging/build-test.sh).
 #
 # Usage: build.sh <version> <arch> <inputs> <out>
 # <version> is the release's tag, v and a semantic version, such as v0.1.0 or v0.1.0-dev.1; a
@@ -48,13 +49,22 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 (cd "$root/tooling/nfpm" && GOWORK=off go build -o "$work/nfpm" github.com/goreleaser/nfpm/v2/cmd/nfpm)
 
+# nfpm takes the mode and the time of each file and directory of a tree from the disk, not from
+# SOURCE_DATE_EPOCH, and the disk has them from when and under which umask the checkout was made. So
+# the packages take the licences from a copy with every directory 0755, every file 0644 and all
+# dated SOURCE_DATE_EPOCH.
+cp -R "$here/licenses" "$work/licenses"
+find "$work/licenses" -type d -exec chmod 0755 {} +
+find "$work/licenses" -type f -exec chmod 0644 {} +
+find "$work/licenses" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+
 before=$(find "$out" -maxdepth 1 \( -name '*.deb' -o -name '*.rpm' -o -name '*.pkg.tar.zst' \) | wc -l)
 for format in deb rpm archlinux; do
   pkg_version=$deb_version
   if [ "$format" = archlinux ]; then
     pkg_version=$arch_pkgver
   fi
-  (cd "$here" && INPUTS=$inputs PACKAGING=$here PKG_VERSION=$pkg_version PKG_ARCH=$arch "$work/nfpm" package \
+  (cd "$here" && INPUTS=$inputs PACKAGING=$here LICENSES=$work/licenses PKG_VERSION=$pkg_version PKG_ARCH=$arch "$work/nfpm" package \
     --config "$here/nfpm/sluice.yaml" --packager "$format" --target "$out/" >/dev/null)
 done
 n=$(find "$out" -maxdepth 1 \( -name '*.deb' -o -name '*.rpm' -o -name '*.pkg.tar.zst' \) | wc -l)

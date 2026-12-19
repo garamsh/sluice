@@ -2,6 +2,7 @@ package gateway_test
 
 import (
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -41,7 +42,7 @@ func brokerFixture(t *testing.T, s *brokertest.Server, tcp bool, secretHosts []s
 	if tcp {
 		target, ca = brokertest.ServeTLS(t, s)
 	}
-	b, err := provider.NewBroker(target, "", ca)
+	b, err := provider.NewBroker(target, "", ca, discard)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = b.Close() })
 	f := newFixtureIn(t, t.TempDir(), func(c *gateway.Config) { c.Broker = b })
@@ -194,3 +195,6 @@ func TestGateway_ShowsNoBrokersTokenOnItsControlAPI(t *testing.T) {
 		assert.NotContains(t, string(b), brokertest.Marker, path)
 	}
 }
+
+// discard drops what the code under test logs.
+var discard = slog.New(slog.DiscardHandler)

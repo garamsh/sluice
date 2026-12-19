@@ -29,12 +29,14 @@ The code came from [garamsh/mvmd](https://github.com/garamsh/mvmd)
   (`github.com/garamsh/sluice/tokenapi`).
 - `packaging/`: the Linux packages' unit, system user and maintainer
   scripts, and the container image.
-- `docs/`: [egress.md](docs/egress.md), what the gateway does and why;
-  [egress-gateway.md](docs/egress-gateway.md), how to run it and put
-  secrets through it; [adr/](docs/adr/), the decisions made here,
-  starting with
-  [ADR 0001](docs/adr/0001-sluice-owns-the-gateway-its-control-api-and-the-sealed-format-a-caller-owns-who-may-use-what-and-the-three-modules-are-released-under-one-tag.md),
-  the boundary and the version rules.
+- `docs/`: [architecture/](docs/architecture/README.md), the index of what
+  the gateway does and why ([egress.md](docs/architecture/egress.md)) and of
+  the decisions made here, starting with
+  [ADR 0001](docs/architecture/adr/0001-sluice-owns-the-gateway-its-control-api-and-the-sealed-format-a-caller-owns-who-may-use-what-and-the-three-modules-are-released-under-one-tag.md),
+  the boundary and the version rules;
+  [operations/egress-gateway.md](docs/operations/egress-gateway.md), how to
+  run it and put secrets through it; [convention/](docs/convention/README.md),
+  the rules a change follows ([AGENTS.md](AGENTS.md) says where to start).
 
 ## Build and release
 

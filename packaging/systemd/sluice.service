@@ -6,10 +6,10 @@
 # user reads its key; the private keys a secret's value is sealed to are in /var/lib/sluice/keys,
 # one file of mode 0600 each, which the operator places. Its flags are the operator's, in
 # SLUICE_ARGS of /etc/sluice/sluice.env. What a caller adds, such as a slice or a unit to start
-# after, goes in a drop-in of its own (docs/adr/0001).
+# after, goes in a drop-in of its own (docs/architecture/adr/0001).
 [Unit]
 Description=sluice egress gateway
-Documentation=https://github.com/garamsh/sluice/blob/dev/docs/egress-gateway.md
+Documentation=https://github.com/garamsh/sluice/blob/dev/docs/operations/egress-gateway.md
 After=network-online.target
 Wants=network-online.target
 

@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -19,6 +19,7 @@ import (
 	"github.com/cloudevents/sdk-go/v2/event"
 
 	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/roots"
 )
 
 const (
@@ -45,8 +46,9 @@ type EventsConfig struct {
 	TokenFile string
 	// Source is each event's source.
 	Source string
-	// Roots verifies an https sink's certificate: the host's trust store when nil.
-	Roots *x509.CertPool
+	// Roots verifies an https sink's certificate, read again at each new connection so a sink that
+	// re-issues its certificate needs no restart: the host's trust store when nil.
+	Roots *roots.File
 	// Client posts to the sink: one that verifies it with Roots and follows no redirect, with
 	// eventsTimeout, when nil.
 	Client *http.Client
@@ -68,8 +70,18 @@ type events struct {
 
 func newEvents(conf EventsConfig, epoch string, log *slog.Logger) *events {
 	if conf.Client == nil {
+		tlsConf := &tls.Config{MinVersion: tls.VersionTLS12}
+		if conf.Roots != nil {
+			// The sink's host is the one server these roots verify; a URL that does not parse names
+			// none, and its handshake is refused.
+			var host string
+			if u, err := url.Parse(conf.URL); err == nil {
+				host = u.Hostname()
+			}
+			tlsConf = conf.Roots.ClientConfig(host)
+		}
 		conf.Client = &http.Client{Timeout: eventsTimeout,
-			Transport:     &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: conf.Roots, MinVersion: tls.VersionTLS12}},
+			Transport:     &http.Transport{Proxy: nil, TLSClientConfig: tlsConf},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	if conf.Wait == nil {

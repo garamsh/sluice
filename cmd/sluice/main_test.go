@@ -9,6 +9,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -62,59 +63,62 @@ func TestMetricsHandler_ServesWhatTheMeterCountsInPrometheusFormat(t *testing.T)
 }
 
 func TestEventsConfig_TakesAnHTTPSinkAndRefusesTheRestAndFlagsWithoutOne(t *testing.T) {
-	none, err := eventsConfig("", "", "", "")
+	none, err := eventsConfig("", "", "", "", discard)
 	require.NoError(t, err)
 	assert.Empty(t, none.URL, "no sink sends no event")
 
-	c, err := eventsConfig("http://garam-connector-usage.garam.svc:8080/events", "/var/run/secrets/usage/token", "", "")
+	c, err := eventsConfig("http://garam-connector-usage.garam.svc:8080/events", "/var/run/secrets/usage/token", "", "", discard)
 	require.NoError(t, err)
 	assert.Equal(t, "/var/run/secrets/usage/token", c.TokenFile)
 	assert.Regexp(t, `^/sluice/.+`, c.Source, "the source defaults to the host's name")
 
-	c, err = eventsConfig("https://sink.example/events", "", "", "/sluice/node-a")
+	c, err = eventsConfig("https://sink.example/events", "", "", "/sluice/node-a", discard)
 	require.NoError(t, err)
 	assert.Equal(t, "/sluice/node-a", c.Source)
 
 	for _, bad := range []string{"ftp://sink.example", "/events", "https://user@sink.example/"} {
-		_, err := eventsConfig(bad, "", "", "")
+		_, err := eventsConfig(bad, "", "", "", discard)
 		assert.ErrorContains(t, err, "--events-sink", bad)
 	}
-	_, err = eventsConfig("", "/token", "", "")
+	_, err = eventsConfig("", "/token", "", "", discard)
 	assert.ErrorContains(t, err, "need --events-sink")
 
 	ca := filepath.Join(t.TempDir(), "ca.pem")
 	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: selfSigned(t)}), 0o600))
-	c, err = eventsConfig("https://garam-connector.garam.svc:8443/usage-events", "", ca, "")
+	c, err = eventsConfig("https://garam-connector.garam.svc:8443/usage-events", "", ca, "", discard)
 	require.NoError(t, err)
 	assert.NotNil(t, c.Roots, "an https sink is verified with the roots named")
-	_, err = eventsConfig("http://sink.example/", "", ca, "")
+	_, err = eventsConfig("http://sink.example/", "", ca, "", discard)
 	assert.ErrorContains(t, err, "needs an https --events-sink")
-	_, err = eventsConfig("https://sink.example/", "", filepath.Join(t.TempDir(), "absent"), "")
+	_, err = eventsConfig("https://sink.example/", "", filepath.Join(t.TempDir(), "absent"), "", discard)
 	assert.ErrorContains(t, err, "--events-ca-file")
 }
 
 func TestTokenBroker_TakesABrokerAndRefusesItsFilesWithoutOne(t *testing.T) {
-	none, err := tokenBroker("", "", "")
+	none, err := tokenBroker("", "", "", discard)
 	require.NoError(t, err)
 	assert.Nil(t, none, "no --token-broker asks none")
 
-	b, err := tokenBroker("unix:///run/garam/token-broker.sock", "", "")
+	b, err := tokenBroker("unix:///run/garam/token-broker.sock", "", "", discard)
 	require.NoError(t, err)
 	require.NoError(t, b.Close())
 
 	ca := filepath.Join(t.TempDir(), "ca.pem")
 	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: selfSigned(t)}), 0o600))
-	b, err = tokenBroker("dns:///token-broker.garam.svc:8443", "/var/run/secrets/tokens/token-broker", ca)
+	b, err = tokenBroker("dns:///token-broker.garam.svc:8443", "/var/run/secrets/tokens/token-broker", ca, discard)
 	require.NoError(t, err)
 	require.NoError(t, b.Close())
 
-	_, err = tokenBroker("", "/var/run/secrets/tokens/token-broker", "")
+	_, err = tokenBroker("", "/var/run/secrets/tokens/token-broker", "", discard)
 	assert.ErrorContains(t, err, "need --token-broker")
-	_, err = tokenBroker("", "", ca)
+	_, err = tokenBroker("", "", ca, discard)
 	assert.ErrorContains(t, err, "need --token-broker")
-	_, err = tokenBroker("http://token-broker:8443", "", "")
+	_, err = tokenBroker("http://token-broker:8443", "", "", discard)
 	assert.ErrorContains(t, err, "--token-broker")
 }
+
+// discard drops what the code under test logs.
+var discard = slog.New(slog.DiscardHandler)
 
 // selfSigned is a self-signed certificate, DER.
 func selfSigned(t *testing.T) []byte {

@@ -2,6 +2,7 @@ package provider_test
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,7 +30,7 @@ func brokers(t *testing.T, s *brokertest.Server, tokenFile string) map[string]*p
 	tcp, ca := brokertest.ServeTLS(t, s)
 	out := map[string]*provider.Broker{}
 	for name, args := range map[string][2]string{"unix": {unix, ""}, "tcp": {tcp, ca}} {
-		b, err := provider.NewBroker(args[0], tokenFile, args[1])
+		b, err := provider.NewBroker(args[0], tokenFile, args[1], discard)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = b.Close() })
 		out[name] = b
@@ -143,8 +144,52 @@ func TestBroker_RefusesByTheBrokersCodeAndNeverQuotesItsMessage(t *testing.T) {
 	}
 }
 
+func TestBroker_TrustsTheRootsTheCAFileHoldsAtEachNewConnection(t *testing.T) {
+	s := &brokertest.Server{}
+	srv := brokertest.ServeRotatingTLS(t, s)
+	dir := t.TempDir()
+	caFile, staleFile := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "stale.pem")
+	require.NoError(t, os.WriteFile(caFile, srv.Root, 0o600))
+	require.NoError(t, os.WriteFile(staleFile, srv.Root, 0o600))
+	b, err := provider.NewBroker(srv.Target, "", caFile, discard)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.Close() })
+	stale, err := provider.NewBroker(srv.Target, "", staleFile, discard)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = stale.Close() })
+
+	now := time.Now()
+	_, err = b.Token(t.Context(), clusterKey, now)
+	require.NoError(t, err, "the root the CA file holds at start")
+	_, err = stale.Token(t.Context(), clusterKey, now)
+	require.NoError(t, err)
+
+	// The broker re-issues its certificate under a new root, put in the CA file, and its
+	// connections close, as at a connector's restart. Each call asks again: the token is not reused.
+	srv.Rotate(t)
+	require.NoError(t, os.WriteFile(caFile, srv.Root, 0o600))
+	asks := func(br *provider.Broker) func() bool {
+		return func() bool {
+			now = now.Add(provider.BrokerReuse)
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			_, err := br.Token(ctx, clusterKey, now)
+			return err == nil
+		}
+	}
+	require.Eventually(t, asks(b), 10*time.Second, 50*time.Millisecond, "the new root, read from the CA file at the new connection")
+	for range 3 {
+		assert.False(t, asks(stale)(), "a gateway whose CA file still holds the old root refuses the new certificate")
+	}
+
+	// A CA file caught half written keeps the root last read.
+	require.NoError(t, os.WriteFile(caFile, []byte("-----BEGIN CERT"), 0o600))
+	srv.Drop()
+	require.Eventually(t, asks(b), 10*time.Second, 50*time.Millisecond, "the root last read")
+}
+
 func TestBroker_RefusesWhenTheBrokerIsDown(t *testing.T) {
-	b, err := provider.NewBroker("unix://"+filepath.Join(t.TempDir(), "absent.sock"), "", "")
+	b, err := provider.NewBroker("unix://"+filepath.Join(t.TempDir(), "absent.sock"), "", "", discard)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = b.Close() })
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -202,14 +247,17 @@ func TestBroker_ForgetsTheKeysATableNoLongerHolds(t *testing.T) {
 func TestNewBroker_TakesAUnixSocketOrAHostAndPortAndRefusesTheRest(t *testing.T) {
 	for _, bad := range []string{"", "/run/broker.sock", "unix://host/run/broker.sock", "unix:relative.sock", "dns:///broker", "dns:///broker:0",
 		"dns://8.8.8.8/broker:443", "https://broker:443", "dns:///:443"} {
-		_, err := provider.NewBroker(bad, "", "")
+		_, err := provider.NewBroker(bad, "", "", discard)
 		assert.Error(t, err, bad)
 	}
-	_, err := provider.NewBroker("unix:///run/broker.sock", "", "/ca.pem")
+	_, err := provider.NewBroker("unix:///run/broker.sock", "", "/ca.pem", discard)
 	assert.ErrorContains(t, err, "no CA file")
-	_, err = provider.NewBroker("dns:///broker.garam.svc:8443", "", filepath.Join(t.TempDir(), "absent.pem"))
+	_, err = provider.NewBroker("dns:///broker.garam.svc:8443", "", filepath.Join(t.TempDir(), "absent.pem"), discard)
 	assert.ErrorContains(t, err, "CA file")
-	b, err := provider.NewBroker("dns:///broker.garam.svc:8443", "/var/run/secrets/tokens/broker", "")
+	b, err := provider.NewBroker("dns:///broker.garam.svc:8443", "/var/run/secrets/tokens/broker", "", discard)
 	require.NoError(t, err)
 	require.NoError(t, b.Close())
 }
+
+// discard drops what the code under test logs.
+var discard = slog.New(slog.DiscardHandler)

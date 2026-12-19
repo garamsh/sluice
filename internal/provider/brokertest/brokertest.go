@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,11 +105,52 @@ func ServeUnix(t testing.TB, s *Server) string {
 // root in PEM.
 func ServeTLS(t testing.TB, s *Server) (target, caFile string) {
 	t.Helper()
+	b := ServeRotatingTLS(t, s)
+	caFile = filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caFile, b.Root, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return b.Target, caFile
+}
+
+// RotatingTLS is a broker served over TLS whose certificate Rotate replaces, as a connector that
+// re-issues its own does at each start.
+type RotatingTLS struct {
+	// Target is dns:///127.0.0.1:<port>.
+	Target string
+	// Root is the PEM of the root that signs the certificate served now.
+	Root []byte
+
+	cert  atomic.Pointer[tls.Certificate]
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+// ServeRotatingTLS serves s over TLS at a TCP address of loopback with a certificate for 127.0.0.1
+// that a root of its own signs.
+func ServeRotatingTLS(t testing.TB, s *Server) *RotatingTLS {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &RotatingTLS{Target: "dns:///" + netip.MustParseAddrPort(l.Addr().String()).String()}
+	b.Rotate(t)
+	creds := credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return b.cert.Load(), nil }})
+	serve(t, grpc.NewServer(grpc.Creds(creds)), s, &tracked{Listener: l, b: b})
+	return b
+}
+
+// Rotate serves a certificate a new root signs from the next handshake on, sets Root to that root
+// and closes the connections open, so a client connects again.
+func (b *RotatingTLS) Rotate(t testing.TB) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "broker"},
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "broker"},
 		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
@@ -116,17 +158,35 @@ func ServeTLS(t testing.TB, s *Server) (target, caFile string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	caFile = filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
+	b.cert.Store(&tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key})
+	b.Root = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	b.Drop()
+}
+
+// Drop closes the connections open, so a client connects again with a new handshake.
+func (b *RotatingTLS) Drop() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, c := range b.conns {
+		_ = c.Close()
 	}
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	b.conns = nil
+}
+
+// tracked is a listener that keeps what it accepts for RotatingTLS.Drop.
+type tracked struct {
+	net.Listener
+	b *RotatingTLS
+}
+
+func (l *tracked) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err == nil {
+		l.b.mu.Lock()
+		l.b.conns = append(l.b.conns, c)
+		l.b.mu.Unlock()
 	}
-	creds := credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, MinVersion: tls.VersionTLS12})
-	serve(t, grpc.NewServer(grpc.Creds(creds)), s, l)
-	return "dns:///" + netip.MustParseAddrPort(l.Addr().String()).String(), caFile
+	return c, err
 }
 
 func serve(t testing.TB, srv *grpc.Server, s *Server, l net.Listener) {

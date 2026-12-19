@@ -17,7 +17,7 @@ import (
 )
 
 // alpn is the one application protocol the gateway offers on either side of a connection it opens
-// TLS in: HTTP/1.1, so that it reads each request as one message (docs/egress.md).
+// TLS in: HTTP/1.1, so that it reads each request as one message (docs/architecture/egress.md).
 var alpn = []string{"http/1.1"}
 
 // bufferedConn is a connection whose reads come first from what the gateway already buffered of it.

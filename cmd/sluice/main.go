@@ -1,12 +1,11 @@
 // Command sluice is the egress gateway: it carries the CONNECT tunnels of the workspaces its
 // caller gives it, by their source addresses on a host, or by their own unix sockets on a PC, to
 // the destination hosts each may reach, and serves its control API on a unix socket
-// (docs/egress.md).
+// (docs/architecture/egress.md).
 package main
 
 import (
 	"context"
-	"crypto/x509"
 	"errors"
 	"flag"
 	"fmt"
@@ -29,6 +28,7 @@ import (
 	"github.com/garamsh/sluice/internal/gateway"
 	"github.com/garamsh/sluice/internal/keys"
 	"github.com/garamsh/sluice/internal/provider"
+	"github.com/garamsh/sluice/internal/roots"
 )
 
 func main() {
@@ -53,17 +53,18 @@ func run() error {
 	keychainAccount := flag.String("keychain-account", keys.DefaultKeychainAccount, "the account of the OS keychain's item the key is kept in with --key-store keychain")
 	eventsSink := flag.String("events-sink", "", "the URL, http or https, the gateway posts its LLM usage and limits to as CloudEvents in batches (sluice ADR 0006); empty sends none")
 	eventsToken := flag.String("events-token-file", "", "a file holding the bearer token sent with each post to --events-sink, read again before each post; empty sends none")
-	eventsCA := flag.String("events-ca-file", "", "a PEM file of the roots an https --events-sink's certificate must chain to; empty trusts the host's roots")
+	eventsCA := flag.String("events-ca-file", "", "a PEM file of the roots an https --events-sink's certificate must chain to, read again at each new connection; empty trusts the host's roots")
 	eventsSource := flag.String("events-source", "", "the source of each CloudEvent the gateway sends; empty is /sluice/<the host's name>")
 	brokerAt := flag.String("token-broker", "", "the token broker a broker secret's token is asked for (sluice ADR 0008): unix:///<path>, a Unix socket, or dns:///<host>:<port>, over TLS; empty asks none, and a request that needs one is refused")
 	brokerToken := flag.String("token-broker-token-file", "", "a file holding the token sent as a bearer token in the authorization metadata of each call to --token-broker, read again before each call, such as a projected service account token; empty sends none")
-	brokerCA := flag.String("token-broker-ca-file", "", "a PEM file of the roots a dns:/// --token-broker's certificate must chain to; empty trusts the host's roots")
+	brokerCA := flag.String("token-broker-ca-file", "", "a PEM file of the roots a dns:/// --token-broker's certificate must chain to, read again at each new connection; empty trusts the host's roots")
 	flag.Parse()
-	events, err := eventsConfig(*eventsSink, *eventsToken, *eventsCA, *eventsSource)
+	log := slog.Default()
+	events, err := eventsConfig(*eventsSink, *eventsToken, *eventsCA, *eventsSource, log)
 	if err != nil {
 		return err
 	}
-	broker, err := tokenBroker(*brokerAt, *brokerToken, *brokerCA)
+	broker, err := tokenBroker(*brokerAt, *brokerToken, *brokerCA, log)
 	if err != nil {
 		return err
 	}
@@ -90,7 +91,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	log := slog.Default()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -152,7 +152,7 @@ func run() error {
 // eventsConfig checks the events flags: a sink that is an http or https URL with a host, a token
 // file, roots and a source only with a sink, roots only for https, and a source that defaults to
 // /sluice/<the host's name>.
-func eventsConfig(sink, tokenFile, caFile, source string) (gateway.EventsConfig, error) {
+func eventsConfig(sink, tokenFile, caFile, source string, log *slog.Logger) (gateway.EventsConfig, error) {
 	if sink == "" {
 		if tokenFile != "" || caFile != "" || source != "" {
 			return gateway.EventsConfig{}, errors.New("--events-token-file, --events-ca-file and --events-source need --events-sink")
@@ -163,18 +163,13 @@ func eventsConfig(sink, tokenFile, caFile, source string) (gateway.EventsConfig,
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return gateway.EventsConfig{}, fmt.Errorf("--events-sink %q is not an http or https URL with a host", sink)
 	}
-	var roots *x509.CertPool
+	var sinkRoots *roots.File
 	if caFile != "" {
 		if u.Scheme != "https" {
 			return gateway.EventsConfig{}, errors.New("--events-ca-file needs an https --events-sink")
 		}
-		pem, err := os.ReadFile(caFile)
-		if err != nil {
-			return gateway.EventsConfig{}, fmt.Errorf("read --events-ca-file: %w", err)
-		}
-		roots = x509.NewCertPool()
-		if !roots.AppendCertsFromPEM(pem) {
-			return gateway.EventsConfig{}, fmt.Errorf("--events-ca-file %s holds no PEM certificate", caFile)
+		if sinkRoots, err = roots.Load(caFile, log); err != nil {
+			return gateway.EventsConfig{}, fmt.Errorf("--events-ca-file: %w", err)
 		}
 	}
 	if source == "" {
@@ -184,19 +179,19 @@ func eventsConfig(sink, tokenFile, caFile, source string) (gateway.EventsConfig,
 		}
 		source = "/sluice/" + host
 	}
-	return gateway.EventsConfig{URL: sink, TokenFile: tokenFile, Roots: roots, Source: source}, nil
+	return gateway.EventsConfig{URL: sink, TokenFile: tokenFile, Roots: sinkRoots, Source: source}, nil
 }
 
 // tokenBroker returns the Broker of the token broker flags, or nil when --token-broker is empty, or
 // refuses a token file or a CA file without a broker.
-func tokenBroker(target, tokenFile, caFile string) (*provider.Broker, error) {
+func tokenBroker(target, tokenFile, caFile string, log *slog.Logger) (*provider.Broker, error) {
 	if target == "" {
 		if tokenFile != "" || caFile != "" {
 			return nil, errors.New("--token-broker-token-file and --token-broker-ca-file need --token-broker")
 		}
 		return nil, nil
 	}
-	b, err := provider.NewBroker(target, tokenFile, caFile)
+	b, err := provider.NewBroker(target, tokenFile, caFile, log)
 	if err != nil {
 		return nil, fmt.Errorf("--token-broker: %w", err)
 	}

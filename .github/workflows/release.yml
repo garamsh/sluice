@@ -10,11 +10,11 @@ name: release
 #
 # The assets are a tarball of sluice for linux and darwin on amd64 and arm64, which a PC runs on its
 # own, and the .deb, .rpm and .pkg.tar.zst of sluice for linux on amd64 and arm64; SHA256SUMS lists
-# them. garam's desktop app and mvmd's install bundles take a release by its tag (docs/adr/0001).
+# them. garam's desktop app and mvmd's install bundles take a release by its tag (docs/architecture/adr/0001).
 #
 # A release carries the tags of the three library modules too: egressapi, sealed and tokenapi are Go
 # modules in subdirectories, and Go resolves their versions from the tags egressapi/<tag>,
-# sealed/<tag> and tokenapi/<tag> (docs/adr/0008). The build fails unless all three exist and name
+# sealed/<tag> and tokenapi/<tag> (docs/architecture/adr/0008). The build fails unless all three exist and name
 # the same commit as <tag>, and unless the go.mod files require the libraries at <tag>, so a release
 # never goes out beside a library version a client cannot fetch. The four tags are pushed together.
 #

@@ -21,7 +21,7 @@ import (
 
 const (
 	// maxBody bounds a body the gateway reads to put a secret in: a larger one is refused rather
-	// than carried with its placeholders in it (docs/egress.md).
+	// than carried with its placeholders in it (docs/architecture/egress.md).
 	maxBody = 1 << 20
 	// maxResponseHeader bounds the status lines and headers of the answers to one request the
 	// gateway reads, to find the final status it records.

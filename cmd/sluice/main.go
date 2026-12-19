@@ -1,7 +1,7 @@
 // Command sluice is the egress gateway: it carries the CONNECT tunnels of the workspaces its
 // caller gives it, by their source addresses on a host, or by their own unix sockets on a PC, to
 // the destination hosts each may reach, and serves its control API on a unix socket
-// (docs/egress.md).
+// (docs/architecture/egress.md).
 package main
 
 import (

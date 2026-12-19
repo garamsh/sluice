@@ -145,7 +145,7 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 // host's certificate, with the secrets put in, so the workspace needs no CA (item 13); to another
 // of the workspace's hosts, as plain HTTP with nothing put in. A URL that names no port is the
 // entry of port 443 when a bound secret is allowed for it, and of port 80 otherwise
-// (docs/egress.md). limited bounds what is read of c until the request is taken.
+// (docs/architecture/egress.md). limited bounds what is read of c until the request is taken.
 func (g *Gateway) forward(c net.Conn, req *http.Request, limited *io.LimitedReader, st *state, ws egressapi.Allowed, rec record) {
 	rec.host = hostOf(req)
 	if req.URL == nil || req.URL.Scheme != "http" || req.URL.Host == "" {

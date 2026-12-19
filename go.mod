@@ -3,7 +3,7 @@ module github.com/garamsh/sluice
 go 1.26.0
 
 // egressapi, sealed and tokenapi are modules of their own, which other repositories require by
-// their tags (docs/adr/0001, docs/adr/0008). Here they are the directories beside this file; the
+// their tags (docs/architecture/adr/0001, docs/architecture/adr/0008). Here they are the directories beside this file; the
 // versions below are the ones released with this module's tag.
 replace (
 	github.com/garamsh/sluice/egressapi => ./egressapi

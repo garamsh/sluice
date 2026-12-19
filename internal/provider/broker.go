@@ -3,9 +3,9 @@ package provider
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/roots"
 	"github.com/garamsh/sluice/tokenapi/tokenv1"
 )
 
@@ -91,12 +92,15 @@ type brokerSlot struct {
 
 // NewBroker returns a Broker that asks the token broker at target: "unix:///<path>", a Unix socket,
 // over which it sends no TLS, or "dns:///<host>:<port>", over TLS that verifies the broker's
-// certificate against the roots caFile holds in PEM, or the host's when caFile is empty. tokenFile,
-// when set, is read again before each call, and what it holds, trimmed, is sent as a bearer token
-// in the call's authorization metadata, as a projected service account token is on a cluster; when
-// empty, nothing is sent, as on a PC, where the socket's permissions authenticate the gateway. It
-// connects lazily: a broker not yet up refuses the calls made before it is, not NewBroker.
-func NewBroker(target, tokenFile, caFile string) (*Broker, error) {
+// certificate against the roots caFile holds in PEM, or the host's when caFile is empty. caFile is
+// read again at each handshake, so a new connection trusts the roots it holds then and an open one
+// is kept; a read that fails or finds no PEM keeps the roots last read and is logged to log.
+// tokenFile, when set, is read again before each call, and what it holds, trimmed, is sent as a
+// bearer token in the call's authorization metadata, as a projected service account token is on a
+// cluster; when empty, nothing is sent, as on a PC, where the socket's permissions authenticate the
+// gateway. It connects lazily: a broker not yet up refuses the calls made before it is, not
+// NewBroker.
+func NewBroker(target, tokenFile, caFile string, log *slog.Logger) (*Broker, error) {
 	u, err := url.Parse(target)
 	if err != nil || u.Host != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
 		return nil, fmt.Errorf("the token broker %q is not unix:///<path> or dns:///<host>:<port>", target)
@@ -118,14 +122,11 @@ func NewBroker(target, tokenFile, caFile string) (*Broker, error) {
 		}
 		conf := &tls.Config{MinVersion: tls.VersionTLS12}
 		if caFile != "" {
-			pem, err := os.ReadFile(caFile)
+			f, err := roots.Load(caFile, log)
 			if err != nil {
-				return nil, fmt.Errorf("read the token broker's CA file: %w", err)
+				return nil, fmt.Errorf("the token broker's CA file: %w", err)
 			}
-			conf.RootCAs = x509.NewCertPool()
-			if !conf.RootCAs.AppendCertsFromPEM(pem) {
-				return nil, fmt.Errorf("the token broker's CA file %s holds no PEM certificate", caFile)
-			}
+			conf = f.ClientConfig(host)
 		}
 		creds = credentials.NewTLS(conf)
 	default:

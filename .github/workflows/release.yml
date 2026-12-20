@@ -179,8 +179,9 @@ jobs:
           retention-days: 7
 
   # The image holds the linux binaries the build job built, so it is the release's sluice. BuildKit
-  # copies each architecture's binary onto the pinned base; nothing is run in the image, so no
-  # emulator is needed for arm64.
+  # copies each architecture's binary onto the pinned base. Before the push, the image is built
+  # for each architecture and the binary is checked to be executable, and the amd64 image is run
+  # once; arm64 is not run, so no emulator is needed.
   image:
     needs: build
     runs-on: ubuntu-24.04
@@ -196,6 +197,23 @@ jobs:
         with:
           name: image-context
           path: build/image
+
+      # An image whose binary cannot start is not pushed. The artifact the build job hands over
+      # does not keep the binary's mode, so the check reads the mode in the built image and, for
+      # amd64, runs the binary: --help exits 0 and starts nothing else.
+      - name: Check the image's binary starts
+        run: |
+          docker buildx create --use --name sluice-check
+          for arch in amd64 arm64; do
+            rm -rf "check-$arch"
+            docker buildx build --platform "linux/$arch" --file packaging/image/Dockerfile --output "type=local,dest=check-$arch" .
+            test -x "check-$arch/usr/bin/sluice" \
+              || { echo "release: /usr/bin/sluice in the linux/$arch image is not executable" >&2; exit 1; }
+            echo "release: /usr/bin/sluice in the linux/$arch image is executable"
+          done
+          docker buildx build --platform linux/amd64 --file packaging/image/Dockerfile --tag sluice-check --load .
+          docker run --rm sluice-check --help
+          docker buildx rm sluice-check
 
       # Without the registry's secrets a pre-release builds the image and pushes nothing, with a
       # notice; a release fails.

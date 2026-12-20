@@ -1,6 +1,6 @@
 # ADR 0005: on a PC the gateway keeps its key in the OS keychain through go-keyring, and in its key directory, with a warning, where there is no keychain
 
-> Status: accepted
+> Status: accepted; item 3's read at each table superseded by ADR-0011
 > Date: 2026-12-17
 
 Append-only: once merged, the body below is not rewritten. A fact later found wrong is corrected in an appended note, not edited out; a revised decision is a new ADR that supersedes this one.

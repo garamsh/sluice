@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/zalando/go-keyring"
@@ -60,7 +61,9 @@ const DefaultKeychainTimeout = time.Minute
 
 // Keychain keeps the gateway's one private key in an item of an OS keychain (mvmd ADR 0118 item 10:
 // a PC's key, whose private half is in the OS keychain), as the PKCS#8 PEM a key file holds, so that
-// on a PC the key is not a file that any of the user's programs reads by its path.
+// on a PC the key is not a file that any of the user's programs reads by its path. A Keychain made by
+// NewKeychainOf holds the key once it has read or made it, and Load answers that key from then on
+// without asking the keychain again (ADR 0011); its copies share what it holds.
 type Keychain struct {
 	Ring    Keyring
 	Service string
@@ -68,11 +71,20 @@ type Keychain struct {
 	// Timeout bounds each call to Ring; 0 is DefaultKeychainTimeout. A call that does not answer in
 	// time is left to finish on its own, and its answer is dropped.
 	Timeout time.Duration
+	// held is the key read or made, nil until then; a Keychain made without NewKeychainOf has no
+	// place to hold it, and reads the item at each Load.
+	held *atomic.Pointer[ecdh.PrivateKey]
 }
 
 // NewKeychain returns the Keychain of the OS keychain's item KeychainService and account.
 func NewKeychain(account string) Keychain {
-	return Keychain{Ring: OSKeyring{}, Service: KeychainService, Account: account}
+	return NewKeychainOf(OSKeyring{}, KeychainService, account)
+}
+
+// NewKeychainOf returns the Keychain of ring's item service and account, which holds the key once it
+// has read or made it.
+func NewKeychainOf(ring Keyring, service, account string) Keychain {
+	return Keychain{Ring: ring, Service: service, Account: account, held: new(atomic.Pointer[ecdh.PrivateKey])}
 }
 
 func (k Keychain) String() string {
@@ -91,9 +103,18 @@ func (k Keychain) Probe() error {
 
 // Load returns the key the item holds, by ID: none, and no error, when the keychain holds no such
 // item, and an error naming the item, never quoting its content, when the keychain does not answer
-// or the item is not an X25519 private key in PKCS#8 PEM.
+// or the item is not an X25519 private key in PKCS#8 PEM. Once a Load or a Create has the key, Load
+// answers it without asking the keychain, so a key put in the item later is read at the next start;
+// an absent item, a keychain that does not answer and an item that is not a key are asked again at
+// the next Load.
 func (k Keychain) Load() (map[string]*ecdh.PrivateKey, []error) {
 	keys := map[string]*ecdh.PrivateKey{}
+	if k.held != nil {
+		if key := k.held.Load(); key != nil {
+			keys[sealed.KeyID(key.PublicKey().Bytes())] = key
+			return keys, nil
+		}
+	}
 	key, err := k.key()
 	switch {
 	case errors.Is(err, ErrNotFound):
@@ -101,8 +122,16 @@ func (k Keychain) Load() (map[string]*ecdh.PrivateKey, []error) {
 	case err != nil:
 		return keys, []error{err}
 	}
+	k.hold(key)
 	keys[sealed.KeyID(key.PublicKey().Bytes())] = key
 	return keys, nil
+}
+
+// hold keeps key as the one Load answers, on a Keychain that has a place for it.
+func (k Keychain) hold(key *ecdh.PrivateKey) {
+	if k.held != nil {
+		k.held.Store(key)
+	}
 }
 
 // key reads and parses the item.
@@ -159,6 +188,7 @@ func (k Keychain) Create() (string, error) {
 	if got := sealed.KeyID(held.PublicKey().Bytes()); got != made {
 		return "", fmt.Errorf("%s holds the key %s after the key %s was written to it", k, got, made)
 	}
+	k.hold(held)
 	return made, nil
 }
 

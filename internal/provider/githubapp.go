@@ -178,7 +178,7 @@ func (t *Tokens) obtain(ctx context.Context, app core.GitHubApp, key string, now
 // gateway's own dialer gave, which names no secret, that the provider's certificate did not
 // verify, or that the connection failed.
 func reachError(err error) string {
-	if d, ok := errors.AsType[*DialError](err); ok {
+	if d, ok := errors.AsType[*core.AddressRefusal](err); ok {
 		return d.Reason
 	}
 	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
@@ -186,12 +186,6 @@ func reachError(err error) string {
 	}
 	return "the connection failed"
 }
-
-// DialError is a dial the gateway's checks refused, with their reason; a transport that dials
-// through the gateway's checks returns it.
-type DialError struct{ Reason string }
-
-func (e *DialError) Error() string { return e.Reason }
 
 // parseKey returns the RSA private key in the PEM of a GitHub App's key, PKCS #1 as GitHub issues
 // it or PKCS #8.

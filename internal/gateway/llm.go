@@ -16,7 +16,6 @@ import (
 
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/core"
-	"github.com/garamsh/sluice/internal/provider"
 )
 
 // maxLLMBody bounds a request the LLM listener reads to find its model; a larger one is refused
@@ -273,7 +272,7 @@ func connectionHeaders(h http.Header) []string {
 // reasonOf is the reason of a failed request to a model API: a dial's refusal as the address check
 // gave it, else that it failed, without the error's text, which may name the URL and so its path.
 func reasonOf(err error) string {
-	if d, ok := errors.AsType[*provider.DialError](err); ok {
+	if d, ok := errors.AsType[*core.AddressRefusal](err); ok {
 		return d.Reason
 	}
 	return "the request failed"

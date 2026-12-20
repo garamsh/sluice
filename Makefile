@@ -1,4 +1,4 @@
-.PHONY: lint format format-apply test build ci release gen
+.PHONY: lint format format-apply test build ci release sign-release gen
 
 # The one statement of the Go toolchain is the toolchain line of go.work.
 export GOTOOLCHAIN := $(shell sed -n 's/^toolchain //p' go.work)
@@ -129,3 +129,18 @@ release:
 	echo "$@: $$n asset(s) for $(VERSION), selected by listing build/release after the build"; \
 	if [ "$$n" -ne 10 ]; then echo "$@: expected 10 assets: 4 tarballs and 6 package files" >&2; exit 1; fi; \
 	cat build/release/SHA256SUMS
+
+# sign-release signs the package files and SHA256SUMS of build/release, as release wrote them, with
+# the project's OpenPGP key (packaging/sign.sh, docs/architecture/adr/0010): a header signature in
+# each .rpm, a detached <file>.sig beside each Arch package, the public key as sluice.asc, and
+# SHA256SUMS written again over them all and signed as SHA256SUMS.asc. It then checks each signature
+# with sluice.asc alone. The key is the armored OpenPGP secret key in the environment variable
+# PACKAGES_SIGNING_KEY, with its passphrase, if any, in PACKAGES_SIGNING_PASSPHRASE; without it a
+# pre-release is left unsigned and a release fails. Every signature is dated SIGN_TIME, HEAD's commit
+# time, or the signing key's creation if that is later, so a second run over the same build writes
+# the same bytes. It needs gpg, gpgv, rpmsign and rpmkeys. VERSION is the release's tag.
+SIGN_TIME ?= $(shell git log -1 --format=%ct HEAD)
+
+sign-release:
+	@if [ -z "$(VERSION)" ]; then echo "$@: VERSION is not set; it is the tag of the release in build/release" >&2; exit 1; fi
+	packaging/sign.sh build/release "$(VERSION)" "$(SIGN_TIME)"

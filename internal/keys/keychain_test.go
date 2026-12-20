@@ -59,7 +59,7 @@ func (s stuckKeyring) Get(string, string) (string, error) { <-s.release; return 
 func (s stuckKeyring) Set(string, string, string) error   { <-s.release; return nil }
 
 func keychain(ring keys.Keyring) keys.Keychain {
-	return keys.Keychain{Ring: ring, Service: keys.KeychainService, Account: "test"}
+	return keys.NewKeychainOf(ring, keys.KeychainService, "test")
 }
 
 func TestKeychain_CreateMakesAKeyLoadReadsAndKeepsIt(t *testing.T) {
@@ -155,6 +155,41 @@ func TestKeychain_ACallThatDoesNotAnswerInTimeIsNoKeychain(t *testing.T) {
 	_, errs := kc.Load()
 	require.Len(t, errs, 1)
 	assert.ErrorIs(t, errs[0], keys.ErrNoKeychain)
+}
+
+// Once the key is read, Load answers it without asking the keychain again; what is not a key is asked
+// again at the next Load.
+func TestKeychain_LoadHoldsTheKeyOnceRead(t *testing.T) {
+	ring := newFakeKeyring()
+	kc := keychain(ring)
+	held, errs := kc.Load()
+	require.Empty(t, errs)
+	require.Empty(t, held)
+	require.Equal(t, 1, ring.gets, "an absent item is no key")
+	held, _ = kc.Load()
+	require.Empty(t, held)
+	require.Equal(t, 2, ring.gets, "and is asked again")
+
+	made, err := kc.Create()
+	require.NoError(t, err)
+	gets := ring.gets
+	for range 3 {
+		held, errs = kc.Load()
+		require.Empty(t, errs)
+		require.Contains(t, held, made)
+	}
+	assert.Equal(t, gets, ring.gets, "the key made is held, and the keychain is not asked for it again")
+
+	other := keychain(ring)
+	held, errs = other.Load()
+	require.Empty(t, errs)
+	require.Contains(t, held, made)
+	gets = ring.gets
+	ring.down = errors.New("the keychain was locked")
+	held, errs = other.Load()
+	require.Empty(t, errs, "a key read once is answered while the keychain does not answer")
+	require.Contains(t, held, made)
+	assert.Equal(t, gets, ring.gets)
 }
 
 func TestChoose(t *testing.T) {

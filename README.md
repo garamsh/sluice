@@ -44,6 +44,8 @@ The code came from [garamsh/mvmd](https://github.com/garamsh/mvmd)
 the toolchain is the `toolchain` line of `go.work`. A tag `vX` with
 `egressapi/vX`, `sealed/vX` and `tokenapi/vX` on the same commit releases the binaries for
 Linux and macOS, the Linux packages and the container image
-(`.github/workflows/release.yml`).
+(`.github/workflows/release.yml`). The `.rpm` and Arch packages and SHA256SUMS
+are signed with the project's OpenPGP key, `sluice.asc` in the release, whose
+fingerprint garam.sh shows (`make sign-release`).
 
 No license is granted yet. All rights reserved.

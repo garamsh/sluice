@@ -52,14 +52,14 @@ func (g *Gateway) ControlHandler() http.Handler {
 		if !ok {
 			return
 		}
-		answer(w, http.StatusOK, g.records.after(r.URL.Query().Get("epoch"), after))
+		answer(w, http.StatusOK, recordsOf(g.ledger.After(r.URL.Query().Get("epoch"), after)))
 	})
 	mux.HandleFunc("DELETE "+egressapi.RecordsPath, func(w http.ResponseWriter, r *http.Request) {
 		through, ok := recordsSeq(w, r, "through")
 		if !ok {
 			return
 		}
-		g.records.forget(r.URL.Query().Get("epoch"), through)
+		g.ledger.Forget(r.URL.Query().Get("epoch"), through)
 		w.WriteHeader(http.StatusNoContent)
 	})
 	return mux

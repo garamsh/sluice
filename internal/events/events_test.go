@@ -1,4 +1,4 @@
-package gateway
+package events
 
 import (
 	"context"
@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 )
 
 // sink is an HTTP sink that answers status and keeps each body and Authorization it was posted.
@@ -52,29 +53,28 @@ func (s *sink) posts() int {
 	return len(s.batches)
 }
 
-func newSinkEvents(t *testing.T, s *sink, token string) *events {
+func newSinkEvents(t *testing.T, s *sink, token string) *Sink {
 	t.Helper()
 	srv := httptest.NewServer(s)
 	t.Cleanup(srv.Close)
-	conf := EventsConfig{URL: srv.URL, Source: "/sluice/node-a"}
+	conf := Config{URL: srv.URL, Source: "/sluice/node-a"}
 	if token != "" {
 		conf.TokenFile = filepath.Join(t.TempDir(), "token")
 		require.NoError(t, os.WriteFile(conf.TokenFile, []byte(token+"\n"), 0o600))
 	}
-	return newEvents(conf, "e1", slog.New(slog.DiscardHandler))
+	return New(conf, "e1", slog.New(slog.DiscardHandler))
 }
 
 func TestEvents_PostsTheLLMRecordsAsCloudEventsAndForgetsWhatTheSinkTook(t *testing.T) {
 	s := &sink{status: http.StatusAccepted}
 	e := newSinkEvents(t, s, "projected")
-	r := newRecords()
-	r.epoch, r.sink = "e1", e.hold
+	r := core.NewLedger("e1", e)
 	minute := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
-	r.use(use{"ns/sb", egressapi.SecretRef{Caller: "c", Name: "gh"}}, "a.example", minute)
-	r.close(minute.Add(time.Minute), []egressapi.LLMUsage{{Workspace: "ns/sb", Secret: egressapi.SecretRef{Caller: "c", Name: "anthropic"},
+	r.Use(core.Use{Workspace: "ns/sb", Secret: core.SecretRef{Caller: "c", Name: "gh"}}, "a.example", minute)
+	r.Close(minute.Add(time.Minute), []core.Usage{{Workspace: "ns/sb", Secret: core.SecretRef{Caller: "c", Name: "anthropic"},
 		Model: "claude-sonnet", Minute: minute, Requests: 3, InputTokens: 100, OutputTokens: 40, Refused: 1}})
-	r.add(egressapi.Record{LLMLimit: &egressapi.LLMLimit{Workspace: "ns/sb", Model: "claude-sonnet",
-		Limit: egressapi.LimitRequestsPerMinute, At: minute.Add(90 * time.Second), RetryAfter: minute.Add(2 * time.Minute)}})
+	r.Add(core.Record{LLMLimit: &core.LimitHit{Workspace: "ns/sb", Model: "claude-sonnet",
+		Limit: core.LimitRequestsPerMinute, At: minute.Add(90 * time.Second), RetryAfter: minute.Add(2 * time.Minute)}})
 
 	require.NoError(t, e.post(context.Background()))
 	require.Equal(t, 1, s.posts(), "the records go in one batch")

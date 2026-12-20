@@ -56,9 +56,9 @@ func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws core.Wor
 		return
 	}
 	for _, name := range put {
-		u := use{ws.ID, refOf(secretOf(ws.Bindings, name))}
-		g.records.use(u, to.host, g.conf.Now())
-		g.tele.secretUse(u, to.host)
+		u := core.Use{Workspace: ws.ID, Secret: secretOf(ws.Bindings, name)}
+		g.ledger.Use(u, to.host, g.conf.Now())
+		g.tele.secretUse(useOf(u), to.host)
 	}
 	g.tele.connection(rec, "forwarded")
 	attrs := append(rec.attrs(), "outcome", "forwarded", "status", status, "secrets", put)

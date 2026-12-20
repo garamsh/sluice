@@ -27,7 +27,7 @@ func freePort(t *testing.T) uint16 {
 // address on the ports the caller gives, with IP_FREEBIND, so the address need not be the host's.
 func TestNew_ListensOnTheCallersPortsAtTheTablesAddress(t *testing.T) {
 	proxy, llm := freePort(t), freePort(t)
-	g := gateway.New(gateway.Config{Authorities: ca.NewStore(t.TempDir()), ProxyPort: proxy, LLMPort: llm})
+	g := gateway.New(wired(gateway.Config{Authorities: ca.NewStore(t.TempDir()), ProxyPort: proxy, LLMPort: llm}))
 	t.Cleanup(func() { _ = g.Close() })
 
 	tab := table("example.com")

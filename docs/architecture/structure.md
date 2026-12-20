@@ -12,9 +12,9 @@ Nothing here states how an adapter is built inside, or how sluice is deployed; t
 
 ## Packages
 
-- **The inside.** `internal/core`: the rules a table becomes, in types of its own, and the decisions over them; the address check; the LLM meter.
+- **The inside.** `internal/core`: the rules a table becomes, in types of its own, and the decisions over them; the address check; the LLM meter; the ledger of the records the host reads.
 - **Driving adapters.** `internal/gateway`: the proxy, LLM and transparent listeners and the DNS listener, which turn a workspace's traffic into the inside's questions and carry the bytes, and the control API's handler. ext_authz, ext_proc and a network-level egress join here as adapters of their own.
-- **Driven adapters.** `internal/keys` (the gateway's private keys, in a directory or the OS keychain), `internal/provider` (the tokens a GitHub App, an OAuth refresh or the caller's token broker issues), `internal/ca` (each workspace's CA and the directory that keeps it), `internal/roots` (a PEM file of roots, read again at each new connection), the events sink, the metrics, and the policy source, whose adapter is the control API's table translated into the inside's rules.
+- **Driven adapters.** `internal/keys` (the gateway's private keys, in a directory or the OS keychain), `internal/provider` (the tokens a GitHub App, an OAuth refresh or the caller's token broker issues), `internal/ca` (each workspace's CA and the directory that keeps it), `internal/roots` (a PEM file of roots, read again at each new connection), `internal/events` (the events sink), the metrics, and the policy source, whose adapter is the control API's table translated into the inside's rules.
 - **Shared code.** `internal/atomicfile` (a file written whole or not at all), used by the adapters that keep files; it imports no other package of sluice.
 - **Published contracts, outside the hexagon.** `egressapi` (the control API and its client), `sealed` (the sealed format) and `tokenapi` (the token broker's API) are modules of their own that other repositories require ([ADR 0001](./adr/0001-sluice-owns-the-gateway-its-control-api-and-the-sealed-format-a-caller-owns-who-may-use-what-and-the-three-modules-are-released-under-one-tag.md) item 5, [ADR 0008](./adr/0008-a-broker-secret-puts-in-a-short-lived-token-the-callers-token-broker-issues-for-the-workspace-kept-in-memory-for-five-minutes-at-most-and-the-broker-api-is-a-fourth-module-under-the-one-tag.md) item 4). Adapters translate them; the inside imports none of them. No package of these modules imports the root module.
 - **Test support.** `internal/provider/brokertest` serves a token broker for tests and is imported by tests alone.
@@ -32,7 +32,7 @@ Nothing here states how an adapter is built inside, or how sluice is deployed; t
 
 Here the last bullet is taken as follows ([ADR 0009](./adr/0009-sluice-is-a-hexagonal-application-whose-inside-holds-the-policy-and-key-insertion-decisions-in-types-of-its-own.md) item 4): the inside is not divided into rings, so no reference inside it is a defect for its direction.
 
-In sluice the second bullet reads: `internal/core` imports the standard library's value packages (`net/netip`, `net/url` for decoding a path, `time`, `strings` and the like) and nothing that opens a socket or a file, nor `egressapi`, `sealed`, `tokenapi`, or another package of sluice. The policy source's adapter, `internal/gateway/table.go`, translates a checked table into the inside's rules and the inside's usage back into the control API's records; `internal/provider` and `internal/ca` take the inside's bindings and destinations. The key-insertion decision, what is put in for a binding, is `core.Secrets`, which asks the token issuers and the token broker through the ports `core.Tokens` and `core.Broker`; `internal/provider` implements both, and `internal/core`'s tests substitute both. Which workspace has a CA and for which destinations is `core.CAs`, which makes, loads and removes the CAs through the port `core.Authorities` and hands the listeners each workspace's `core.Authority`; `internal/ca`'s `Store` implements the port, and `internal/core`'s tests substitute it.
+In sluice the second bullet reads: `internal/core` imports the standard library's value packages (`net/netip`, `net/url` for decoding a path, `time`, `strings` and the like) and nothing that opens a socket or a file, nor `egressapi`, `sealed`, `tokenapi`, or another package of sluice. The policy source's adapter, `internal/gateway/table.go`, translates a checked table into the inside's rules and the inside's records back into the control API's; `internal/provider` and `internal/ca` take the inside's bindings and destinations. The key-insertion decision, what is put in for a binding, is `core.Secrets`, which asks the token issuers and the token broker through the ports `core.Tokens` and `core.Broker`; `internal/provider` implements both, and `internal/core`'s tests substitute both. Which workspace has a CA and for which destinations is `core.CAs`, which makes, loads and removes the CAs through the port `core.Authorities` and hands the listeners each workspace's `core.Authority`; `internal/ca`'s `Store` implements the port, and `internal/core`'s tests substitute it. The ledger, `core.Ledger`, numbers the values put in, the secrets lacked and the LLM usage and limits, and hands each record to the port `core.Sink`; `internal/events` implements it and translates the records to `egressapi`'s, and `internal/core`'s tests substitute it.
 
 ## Shape rules every project carries
 
@@ -40,7 +40,7 @@ In sluice the second bullet reads: `internal/core` imports the standard library'
 - **Every other unit receives what it depends on and constructs none of it**, whatever the shape makes the unit — a domain, a layer, or an adapter.
 - **The composition site stays thin.** It constructs and passes; it decides nothing else.
 
-In sluice the composition site is `cmd/sluice/main.go`, its function `run`, as `docs/convention/stack-go.md` §1 "Project envelope" places it: no test outside `cmd/sluice/` reaches the wired binary, so the site stays in `main.go`.
+In sluice the composition site is `cmd/sluice/main.go`, its function `run`, as `docs/convention/stack-go.md` §1 "Project envelope" places it: no test outside `cmd/sluice/` reaches the wired binary, so the site stays in `main.go`. It constructs the CA store, the keys, the token issuers and the token broker, the events sink and the ledger. It also constructs the gateway's `Dialer`, the address check as a dialer, with which the token issuers' and the LLM listener's clients reach a provider. It passes all of them to `gateway.New`.
 
 ## Ports
 
@@ -56,7 +56,7 @@ In sluice the composition site is `cmd/sluice/main.go`, its function `run`, as `
 | Tokens | driven | the issuers of a short-lived token put in for a secret: a GitHub App and an OAuth refresh (`core.Tokens`), and the caller's token broker (`core.Broker`); `internal/provider` | mvmd ADR 0083 item 4; [ADR 0008](./adr/0008-a-broker-secret-puts-in-a-short-lived-token-the-callers-token-broker-issues-for-the-workspace-kept-in-memory-for-five-minutes-at-most-and-the-broker-api-is-a-fourth-module-under-the-one-tag.md) |
 | Authorities | driven | each workspace's CA and the directory that keeps it (`core.Authorities`); `internal/ca` | mvmd ADR 0081 item 13 |
 | Roots | driven | the roots a destination's certificate is verified against; `internal/roots` | egress.md |
-| Events | driven | the CloudEvents sink of the LLM usage and limits | [ADR 0006](./adr/0006-the-gateway-sends-its-llm-usage-and-limits-as-cloudevents-in-batches-to-one-sink-its-caller-names-with-an-id-a-reader-drops-a-repeat-by.md) |
+| Events | driven | the CloudEvents sink of the LLM usage and limits (`core.Sink`); `internal/events` | [ADR 0006](./adr/0006-the-gateway-sends-its-llm-usage-and-limits-as-cloudevents-in-batches-to-one-sink-its-caller-names-with-an-id-a-reader-drops-a-repeat-by.md) |
 | Metrics | driven | the OpenTelemetry meter the counts go to | ADR 0003 item 5 |
 
 ## When a new port is earned
@@ -65,10 +65,9 @@ A conversation earns its own port when its technology can be replaced without th
 
 ## Where the code does not meet the rules
 
-garamsh/sluice#24 moved the inside and the key-insertion decision into this shape (#32, #33), and garamsh/sluice#34 the CA flow. What remains is the rest of garamsh/sluice#34, whose pull requests change no behaviour and each remove what they fix from this list.
+garamsh/sluice#24 moved the inside and the key-insertion decision into this shape (#32, #33), and garamsh/sluice#34 the CA flow, the ledger, the events sink and the construction of the adapters (#35, #37). What remains is garamsh/sluice#36, whose pull request changes no behaviour and removes what it fixes from this list.
 
-- **The events sink and the metrics are inside `internal/gateway`** (`events.go`, `telemetry.go`).
-- **`gateway.New` constructs what it depends on.** It constructs `provider.NewTokens` and its HTTP clients, the events sink and the metrics instruments. The token and LLM clients dial through the gateway's own address check (`dialChecked`), so moving their construction to the composition site needs that check exposed as something the site can pass in.
+- **The metrics are inside `internal/gateway`** (`telemetry.go`): `gateway.New` makes the OpenTelemetry instruments from `Config.Meter`, so the Metrics port has no adapter of its own.
 
 ## Rationale
 

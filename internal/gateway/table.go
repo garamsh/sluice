@@ -7,7 +7,7 @@ import (
 
 // This file is the policy source's adapter (docs/architecture/structure.md §Ports): it translates
 // the control API's table, once egressapi has checked it and the gateway has opened its secrets,
-// into the inside's rules, and the inside's usage back into the control API's records.
+// into the inside's rules, and the inside's records back into the control API's.
 
 // rulesOf returns the inside's rules of t, whose checked and opened rules are r: each workspace of
 // t is looked up in r by its source address or its proxy socket, as r holds it.
@@ -101,18 +101,39 @@ func refOf(r core.SecretRef) egressapi.SecretRef {
 	return egressapi.SecretRef{Caller: r.Caller, Name: r.Name}
 }
 
-// useOf returns u as the records and the metrics name it.
+// useOf returns u as the metrics name it.
 func useOf(u core.Use) use { return use{workspace: u.Workspace, secret: refOf(u.Secret)} }
 
-// usagesOf returns the control API's records of the inside's usage us.
-func usagesOf(us []core.Usage) []egressapi.LLMUsage {
-	if us == nil {
-		return nil
+// recordsOf returns the control API's records of what the inside's ledger answered, nil records
+// for nil.
+func recordsOf(rs core.Records) egressapi.Records {
+	out := egressapi.Records{Epoch: rs.Epoch}
+	if rs.Records == nil {
+		return out
 	}
-	out := make([]egressapi.LLMUsage, len(us))
-	for i, u := range us {
-		out[i] = egressapi.LLMUsage{Workspace: u.Workspace, Secret: refOf(u.Secret), Model: u.Model, Minute: u.Minute,
+	out.Records = make([]egressapi.Record, len(rs.Records))
+	for i, r := range rs.Records {
+		out.Records[i] = recordOf(r)
+	}
+	return out
+}
+
+// recordOf returns the control API's record of the inside's record r.
+func recordOf(r core.Record) egressapi.Record {
+	out := egressapi.Record{Seq: r.Seq}
+	if u := r.SecretUse; u != nil {
+		out.SecretUse = &egressapi.SecretUse{Workspace: u.Workspace, Secret: refOf(u.Secret), Host: u.Host, Minute: u.Minute, Count: u.Count}
+	}
+	if f := r.SealFailure; f != nil {
+		out.SealFailure = &egressapi.SealFailure{Workspace: f.Workspace, Secret: refOf(f.Secret), Reason: f.Reason, At: f.At}
+	}
+	if u := r.LLMUsage; u != nil {
+		out.LLMUsage = &egressapi.LLMUsage{Workspace: u.Workspace, Secret: refOf(u.Secret), Model: u.Model, Minute: u.Minute,
 			Requests: u.Requests, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, Refused: u.Refused}
+	}
+	if l := r.LLMLimit; l != nil {
+		out.LLMLimit = &egressapi.LLMLimit{Workspace: l.Workspace, Secret: refOf(l.Secret), Model: l.Model, Limit: limitOf(l.Limit),
+			At: l.At, RetryAfter: l.RetryAfter}
 	}
 	return out
 }

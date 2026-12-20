@@ -65,11 +65,11 @@ func TestControl_RefusesATableThatDoesNotCheckWith400(t *testing.T) {
 }
 
 func TestControl_RefusesATableItCannotListenForWith503(t *testing.T) {
-	gw := gateway.New(gateway.Config{
+	gw := gateway.New(wired(gateway.Config{
 		Authorities: ca.NewStore(t.TempDir()),
 		Log:         slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		Listen:      func(netip.Addr) (net.Listener, error) { return nil, errors.New("address not available") },
-	})
+	}))
 	t.Cleanup(func() { _ = gw.Close() })
 	c, _ := control(t, gw)
 	err := c.SetTable(context.Background(), table("api.example.com"))

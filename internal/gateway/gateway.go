@@ -8,7 +8,6 @@ package gateway
 import (
 	"context"
 	"crypto/ecdh"
-	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -88,9 +87,18 @@ type Config struct {
 	// Meter makes the gateway's OpenTelemetry instruments (sluice ADR 0003): a meter that records
 	// nothing when nil.
 	Meter metric.Meter
-	// Events names the sink the gateway sends its LLM usage and limits to as CloudEvents (sluice
-	// ADR 0006): none when its URL is empty.
-	Events EventsConfig
+	// Ledger holds the records the host reads, and hands the LLM ones to the events sink (sluice
+	// ADR 0006): a ledger of a new epoch with no sink when nil.
+	Ledger *core.Ledger
+	// Dialer, when set, is bound to the gateway, so the clients made with it dial through the
+	// gateway's address check against the table the gateway holds.
+	Dialer *Dialer
+	// Tokens issues a GitHub App's or an OAuth refresh's token for a secret (internal/provider's
+	// Tokens, with TokenClient's client). It is required.
+	Tokens core.Tokens
+	// LLMClient sends the LLM listener's requests on to a model API: LLMClient's client. It is
+	// required.
+	LLMClient *http.Client
 	// Broker asks the caller's token broker for a broker secret's token (sluice ADR 0008): none
 	// when nil, and a request that needs one is refused. The caller closes it after the gateway.
 	Broker core.Broker
@@ -133,12 +141,11 @@ type Gateway struct {
 	// cas decides which workspace has a CA, keeping them through Config.Authorities.
 	cas *core.CAs
 
-	// llm serves the LLM listener; llmClient sends its requests on, and meter counts them.
-	llm       *http.Server
-	llmClient *http.Client
-	meter     *core.Meter
-	// records are what the host reads: counts of use, seals that did not open, LLM counts.
-	records *records
+	// llm serves the LLM listener; Config.LLMClient sends its requests on, and meter counts them.
+	llm   *http.Server
+	meter *core.Meter
+	// ledger holds what the host reads: counts of use, seals that did not open, LLM counts.
+	ledger *core.Ledger
 	// tele counts what the records and log lines hold, as OpenTelemetry metrics.
 	tele *telemetry
 
@@ -204,22 +211,16 @@ func New(conf Config) *Gateway {
 			return ListenFreebindUDP(netip.AddrPortFrom(addr, port))
 		}
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: core.NewMeter(), cas: core.NewCAs(conf.Authorities, time.Now), records: newRecords(), tele: newTelemetry(conf.Meter), sockets: map[string]openSocket{}}
-	// An answer that redirects is the provider's answer, not a place to send a key or a token to.
-	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	transport := func() *http.Transport {
-		return &http.Transport{
-			DialContext:     g.dialChecked,
-			TLSClientConfig: &tls.Config{RootCAs: conf.Roots, MinVersion: tls.VersionTLS12},
-		}
+	if conf.Ledger == nil {
+		conf.Ledger = core.NewLedger(core.NewEpoch(), nil)
 	}
-	tokens := provider.NewTokens(&http.Client{Timeout: requestTimeout, CheckRedirect: noRedirect, Transport: transport()})
-	g.secrets = core.NewSecrets(tokens, conf.Broker, time.Now)
-	// A model API's answer may stream for minutes: only its headers are bounded.
-	llmTransport := transport()
-	llmTransport.ResponseHeaderTimeout = 5 * time.Minute
-	g.llmClient = &http.Client{CheckRedirect: noRedirect, Transport: llmTransport}
+	ctx, cancel := context.WithCancel(context.Background())
+	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: core.NewMeter(), cas: core.NewCAs(conf.Authorities, time.Now),
+		ledger: conf.Ledger, tele: newTelemetry(conf.Meter), sockets: map[string]openSocket{}}
+	if conf.Dialer != nil {
+		conf.Dialer.gw.Store(g)
+	}
+	g.secrets = core.NewSecrets(conf.Tokens, conf.Broker, time.Now)
 	g.llm = &http.Server{Handler: http.HandlerFunc(g.serveLLM), ReadHeaderTimeout: requestTimeout,
 		BaseContext: func(net.Listener) context.Context { return ctx }, ConnContext: socketContext}
 	tick := conf.UsageTick
@@ -229,11 +230,6 @@ func New(conf Config) *Gateway {
 		context.AfterFunc(ctx, t.Stop)
 	}
 	g.conns.Go(func() { g.logUsage(tick) })
-	if conf.Events.URL != "" {
-		ev := newEvents(conf.Events, g.records.epoch, conf.Log)
-		g.records.sink = ev.hold
-		g.conns.Go(func() { ev.run(ctx) })
-	}
 	return g
 }
 
@@ -290,13 +286,13 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 	}
 	rules := rulesOf(t, checked.Open(open(g.keys())))
 	lacked := map[core.SecretRef]bool{}
-	lacking := map[sealKey]string{}
+	lacking := map[core.Use]string{}
 	for a := range rules.All() {
 		for _, b := range slices.Concat(a.Bindings, a.LLM) {
 			if b.Lacks == "" {
 				continue
 			}
-			lacking[sealKey{use{a.ID, refOf(b.Secret)}}] = b.Lacks
+			lacking[core.Use{Workspace: a.ID, Secret: b.Secret}] = b.Lacks
 			if !lacked[b.Secret] {
 				lacked[b.Secret] = true
 				g.conf.Log.Warn("egress lacks a secret's value", "secret", b.Secret.String(), "reason", b.Lacks)
@@ -367,7 +363,7 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 			}
 		}
 	}
-	g.records.seals(g.conf.Now(), lacking)
+	g.ledger.Seals(g.conf.Now(), lacking)
 	g.secrets.Forget(rules)
 	// The table is taken already; a CA a removal leaves behind is removed by the next start's first
 	// table.

@@ -6,6 +6,8 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
+
+	"github.com/garamsh/sluice/egressapi"
 )
 
 // telemetry holds the gateway's OpenTelemetry instruments (sluice ADR 0003, mvmd ADR 0118 items 6
@@ -38,6 +40,12 @@ func newTelemetry(m metric.Meter) *telemetry {
 	t.llmLimits, _ = m.Int64Counter("sluice.llm.limits", metric.WithUnit("{request}"),
 		metric.WithDescription("Requests the LLM listener stopped at an llm secret's limit."))
 	return t
+}
+
+// use is one workspace's use of one secret, as the metrics name it.
+type use struct {
+	workspace string
+	secret    egressapi.SecretRef
 }
 
 // connection counts one connection or request of rec's with its outcome: carried, intercepted,

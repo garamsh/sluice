@@ -332,7 +332,7 @@ func onTheOldSocketsOfA(dir string) egressapi.Workspace {
 func TestSockets_RefuseTheControlSocketsPath(t *testing.T) {
 	dir := socketDir(t)
 	control := filepath.Join(dir, "control.sock")
-	gw := gateway.New(gateway.Config{Authorities: ca.NewStore(t.TempDir()), ControlSocket: control})
+	gw := gateway.New(wired(gateway.Config{Authorities: ca.NewStore(t.TempDir()), ControlSocket: control}))
 	t.Cleanup(func() { _ = gw.Close() })
 	a := socketWorkspace(dir, wsA)
 	a.LLMSocket = control

@@ -45,6 +45,9 @@ type Error struct{ Reason string }
 
 func (e *Error) Error() string { return e.Reason }
 
+// Refused returns the reason, which the workspace may read: e is a core.Refusal.
+func (e *Error) Refused() string { return e.Reason }
+
 // Tokens obtains installation tokens with the client, whose transport reaches only what the
 // gateway's checks admit over TLS it verified, and keeps one per secret.
 type Tokens struct {

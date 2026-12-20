@@ -13,10 +13,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/garamsh/sluice/internal/core"
-	"github.com/garamsh/sluice/internal/provider"
 )
 
 const (
@@ -299,64 +297,26 @@ func relayAnswer(w io.Writer, up *bufio.Reader) (status int, answered bool, err 
 	return status, true, err
 }
 
-// value returns what is put in for b, which ws binds, in a request to to: its value for a fixed
-// secret, a token obtained with it for a secret whose provider issues one (mvmd ADR 0083 item 4),
-// and for a broker secret the token the token broker issues, in the header it names (brokerToken).
-// It refuses with 503 a secret whose value the gateway lacks (mvmd ADR 0081 item 9), naming it and
-// why, as a seal that does not open (ADR 0104 item 6), and with 502 one whose token cannot be
-// obtained, naming the secret and the provider's reason, never the key, the JWT or a token.
+// value returns what is put in for b, which ws binds, in a request to to, as the inside decides it
+// (core.Secrets.PutIn). It refuses with 503 a secret whose value the gateway lacks, naming it and
+// why, with 502 one whose token cannot be obtained, naming the secret and the issuer's reason, and
+// with 403 a broker secret whose token the broker issued for other hosts: the token goes only where
+// both the broker and the workspace allow, and the request is never sent without it.
 func (g *Gateway) value(ws core.Workspace, b core.Binding, to destination) (putIn, refusal) {
-	if b.Connection != "" {
-		return g.brokerToken(ws, b, to)
-	}
-	if b.Value == "" {
-		return putIn{}, refusal{http.StatusServiceUnavailable, "the gateway lacks the value of the secret " + b.Secret.String() + ", which the request needs: " + b.Lacks}
-	}
-	if b.GitHubApp == nil && b.OAuth == nil {
-		return putIn{value: string(b.Value)}, refusal{}
-	}
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
-	token, err := g.tokens.Token(ctx, b, time.Now())
-	if err != nil {
-		reason := "the provider failed"
-		if e, ok := errors.AsType[*provider.Error](err); ok {
-			reason = e.Reason
+	p, no := g.secrets.PutIn(ctx, ws, b, to.host, to.port, g.conf.Now())
+	if no != nil {
+		status := http.StatusServiceUnavailable
+		switch no.Problem {
+		case core.Unobtained:
+			status = http.StatusBadGateway
+		case core.NotForHost:
+			status = http.StatusForbidden
 		}
-		return putIn{}, refusal{http.StatusBadGateway, "the gateway could not obtain a token for " + b.Secret.String() + ": " + reason}
+		return putIn{}, refusal{status, no.Reason}
 	}
-	return putIn{value: token}, refusal{}
-}
-
-// brokerToken returns the token the token broker issues for b's connection and ws, as the value of
-// the header the broker names, for a request to to, which ws's hosts and b's already allow
-// (sluice ADR 0008, mvmd ADR 0174 items 3 to 5). It refuses with 503 when the gateway has no token
-// broker, with 502 when the broker refuses or cannot be reached, naming its gRPC code, and with
-// 403 when the broker's answer does not allow to as well: the token goes only where both the
-// broker and the workspace allow, and the request is never sent without it.
-func (g *Gateway) brokerToken(ws core.Workspace, b core.Binding, to destination) (putIn, refusal) {
-	if g.conf.Broker == nil {
-		return putIn{}, refusal{http.StatusServiceUnavailable, "the gateway has no token broker, which the secret " + b.Secret.String() + " needs"}
-	}
-	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
-	defer cancel()
-	issued, err := g.conf.Broker.Token(ctx, brokerKey(ws, b), g.conf.Now())
-	if err != nil {
-		reason := "the token broker failed"
-		if e, ok := errors.AsType[*provider.Error](err); ok {
-			reason = e.Reason
-		}
-		return putIn{}, refusal{http.StatusBadGateway, "the gateway could not obtain a token for " + b.Secret.String() + ": " + reason}
-	}
-	if !issued.Allows(to.host, to.port) || !ws.Permits(to.host, to.port) {
-		return putIn{}, refusal{http.StatusForbidden, "the token broker's token for " + b.Secret.String() + " is not for the request's host"}
-	}
-	return putIn{value: issued.HeaderValue(), header: issued.Header}, refusal{}
-}
-
-// brokerKey is whom b's token is for in ws.
-func brokerKey(ws core.Workspace, b core.Binding) provider.BrokerKey {
-	return provider.BrokerKey{Workspace: ws.ID, Sandbox: ws.Sandbox, Principal: ws.Principal, Connection: b.Connection}
+	return putIn{value: p.Value, header: p.Header}, refusal{}
 }
 
 // secretOf returns the secret of bs that name, a SecretRef's String, names.

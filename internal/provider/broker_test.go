@@ -20,7 +20,7 @@ import (
 	"github.com/garamsh/sluice/tokenapi/tokenv1"
 )
 
-var clusterKey = provider.BrokerKey{Workspace: "ws1", Sandbox: core.Sandbox{Namespace: "team-a", Name: "bot-1", UID: "uid-1"},
+var clusterKey = core.BrokerKey{Workspace: "ws1", Sandbox: core.Sandbox{Namespace: "team-a", Name: "bot-1", UID: "uid-1"},
 	Principal: "bot:alice", Connection: "github"}
 
 // brokers serves s at a Unix socket and over TLS, and returns a Broker of each, by name, whose
@@ -69,7 +69,7 @@ func TestBroker_AsksForATokenAndReusesItForFiveMinutesAtMost(t *testing.T) {
 			assert.Equal(t, "uid-1", r.GetWorkspace().GetSandbox().GetUid())
 			assert.Equal(t, "", s.Auth()[before], "no token file sends no authorization")
 
-			pc := provider.BrokerKey{Workspace: "ws1", Connection: "github"}
+			pc := core.BrokerKey{Workspace: "ws1", Connection: "github"}
 			_, err = b.Token(t.Context(), pc, now)
 			require.NoError(t, err)
 			assert.Nil(t, s.Requests()[before+2].GetWorkspace().GetSandbox(), "a PC's workspace names no Sandbox")
@@ -234,11 +234,11 @@ func TestBroker_ForgetsTheKeysATableNoLongerHolds(t *testing.T) {
 	now := time.Now()
 	_, err := b.Token(t.Context(), clusterKey, now)
 	require.NoError(t, err)
-	b.Forget(func(provider.BrokerKey) bool { return true })
+	b.Forget(func(core.BrokerKey) bool { return true })
 	_, err = b.Token(t.Context(), clusterKey, now)
 	require.NoError(t, err)
 	assert.Len(t, s.Requests(), 1, "a key kept keeps its token")
-	b.Forget(func(provider.BrokerKey) bool { return false })
+	b.Forget(func(core.BrokerKey) bool { return false })
 	_, err = b.Token(t.Context(), clusterKey, now)
 	require.NoError(t, err)
 	assert.Len(t, s.Requests(), 2, "a key dropped asks again")

@@ -32,7 +32,7 @@ Nothing here states how an adapter is built inside, or how sluice is deployed; t
 
 Here the last bullet is taken as follows ([ADR 0009](./adr/0009-sluice-is-a-hexagonal-application-whose-inside-holds-the-policy-and-key-insertion-decisions-in-types-of-its-own.md) item 4): the inside is not divided into rings, so no reference inside it is a defect for its direction.
 
-In sluice the second bullet reads: `internal/core` imports the standard library's value packages (`net/netip`, `net/url` for decoding a path, `time`, `strings` and the like) and nothing that opens a socket or a file, nor `egressapi`, `sealed`, `tokenapi`, or another package of sluice. The policy source's adapter, `internal/gateway/table.go`, translates a checked table into the inside's rules and the inside's usage back into the control API's records; `internal/provider` and `internal/ca` take the inside's bindings and destinations.
+In sluice the second bullet reads: `internal/core` imports the standard library's value packages (`net/netip`, `net/url` for decoding a path, `time`, `strings` and the like) and nothing that opens a socket or a file, nor `egressapi`, `sealed`, `tokenapi`, or another package of sluice. The policy source's adapter, `internal/gateway/table.go`, translates a checked table into the inside's rules and the inside's usage back into the control API's records; `internal/provider` and `internal/ca` take the inside's bindings and destinations. The key-insertion decision, what is put in for a binding, is `core.Secrets`, which asks the token issuers and the token broker through the ports `core.Tokens` and `core.Broker`; `internal/provider` implements both, and `internal/core`'s tests substitute both.
 
 ## Shape rules every project carries
 
@@ -53,7 +53,7 @@ In sluice the composition site is `cmd/sluice/main.go`, its function `run`, as `
 | Control | driving | the caller over the control socket (health, a workspace's CA, the keys, the records); the adapter is `internal/gateway` | [ADR 0001](./adr/0001-sluice-owns-the-gateway-its-control-api-and-the-sealed-format-a-caller-owns-who-may-use-what-and-the-three-modules-are-released-under-one-tag.md) |
 | Policy source | driven | where the rules come from: the control API's table, `egressapi.Table`, translated into the inside's rules; later the executor-neutral spec | ADR 0001; garamsh/garam#3174 |
 | Keys | driven | the gateway's private keys, a secret's value is sealed to; `internal/keys`, in a directory or the OS keychain | [ADR 0005](./adr/0005-on-a-pc-the-gateway-keeps-its-key-in-the-os-keychain-through-go-keyring-and-in-its-key-directory-with-a-warning-where-there-is-no-keychain.md) |
-| Tokens | driven | the issuers of a short-lived token put in for a secret: a GitHub App, an OAuth refresh and the caller's token broker; `internal/provider` | mvmd ADR 0083 item 4; [ADR 0008](./adr/0008-a-broker-secret-puts-in-a-short-lived-token-the-callers-token-broker-issues-for-the-workspace-kept-in-memory-for-five-minutes-at-most-and-the-broker-api-is-a-fourth-module-under-the-one-tag.md) |
+| Tokens | driven | the issuers of a short-lived token put in for a secret: a GitHub App and an OAuth refresh (`core.Tokens`), and the caller's token broker (`core.Broker`); `internal/provider` | mvmd ADR 0083 item 4; [ADR 0008](./adr/0008-a-broker-secret-puts-in-a-short-lived-token-the-callers-token-broker-issues-for-the-workspace-kept-in-memory-for-five-minutes-at-most-and-the-broker-api-is-a-fourth-module-under-the-one-tag.md) |
 | Authorities | driven | each workspace's CA and the directory that keeps it; `internal/ca` | mvmd ADR 0081 item 13 |
 | Roots | driven | the roots a destination's certificate is verified against; `internal/roots` | egress.md |
 | Events | driven | the CloudEvents sink of the LLM usage and limits | [ADR 0006](./adr/0006-the-gateway-sends-its-llm-usage-and-limits-as-cloudevents-in-batches-to-one-sink-its-caller-names-with-an-id-a-reader-drops-a-repeat-by.md) |
@@ -65,9 +65,9 @@ A conversation earns its own port when its technology can be replaced without th
 
 ## Where the code does not meet the rules
 
-The code is being moved into this shape by the pull requests of garamsh/sluice#24, which change no behaviour; each removes what it fixes from this list.
+garamsh/sluice#24 moved the inside and the key-insertion decision into this shape (#32, #33). What remains is garamsh/sluice#34, whose pull requests change no behaviour and each remove what they fix from this list.
 
-- **The listeners reach the driven adapters themselves.** `internal/gateway` asks `internal/provider` for a token and the token broker for a broker secret's (`substitute.go`, `value` and `brokerToken`), so the key-insertion flow that picks the value of a binding runs in a driving adapter rather than in the inside behind ports.
+- **The listeners keep the workspaces' CAs themselves.** `internal/gateway` makes, saves, loads and removes each workspace's CA through `*ca.Store` and holds `*ca.CA` for interception (`gateway.go`, `authorities`), so that driven adapter's counterpart is a driving adapter rather than a port of the inside.
 - **The events sink and the metrics are inside `internal/gateway`** (`events.go`, `telemetry.go`).
 - **`gateway.New` constructs what it depends on.** With a nil field it constructs another adapter, `ca.NewStore(DefaultStateDir)`; it constructs `provider.NewTokens` and its HTTP clients, the events sink and the metrics instruments. The token and LLM clients dial through the gateway's own address check (`dialChecked`), so moving their construction to the composition site needs that check exposed as something the site can pass in.
 

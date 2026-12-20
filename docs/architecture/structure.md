@@ -65,7 +65,7 @@ A conversation earns its own port when its technology can be replaced without th
 
 ## Where the code does not meet the rules
 
-garamsh/sluice#24 moved the inside and the key-insertion decision into this shape (#32, #33), and garamsh/sluice#34 the CA flow, the ledger, the events sink and the construction of the adapters (#35 and its successor). What remains is garamsh/sluice#36, whose pull request changes no behaviour and removes what it fixes from this list.
+garamsh/sluice#24 moved the inside and the key-insertion decision into this shape (#32, #33), and garamsh/sluice#34 the CA flow, the ledger, the events sink and the construction of the adapters (#35, #37). What remains is garamsh/sluice#36, whose pull request changes no behaviour and removes what it fixes from this list.
 
 - **The metrics are inside `internal/gateway`** (`telemetry.go`): `gateway.New` makes the OpenTelemetry instruments from `Config.Meter`, so the Metrics port has no adapter of its own.
 

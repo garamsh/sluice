@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/atomicfile"
@@ -22,10 +23,13 @@ import (
 const fileSuffix = ".json"
 
 // Store keeps each workspace's CA in a file of its own, mode 0600, in a directory of mode 0700, so
-// that only the gateway's user reads a key and a restart keeps the CA a guest trusts.
+// that only the gateway's user reads a key and a restart keeps the CA a guest trusts. It is the
+// inside's core.Authorities.
 type Store struct {
 	dir string
 }
+
+var _ core.Authorities = (*Store)(nil)
 
 // file is what a CA's file holds: the destinations it was made for, its certificate and its key,
 // each in PEM.
@@ -86,6 +90,32 @@ func (s *Store) LoadAll() (map[string]*CA, error) {
 		out[id] = c
 	}
 	return out, nil
+}
+
+// Kept returns every CA the store holds, by its workspace's id, as LoadAll reads them.
+func (s *Store) Kept() (map[string]core.Authority, error) {
+	all, err := s.LoadAll()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]core.Authority, len(all))
+	for id, c := range all {
+		out[id] = c
+	}
+	return out, nil
+}
+
+// Make makes a CA for the workspace id that permits hosts alone, as New does, and saves it before
+// it returns it.
+func (s *Store) Make(id string, hosts []core.Destination, now time.Time) (core.Authority, error) {
+	c, err := New(id, hosts, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Save(id, c); err != nil {
+		return nil, fmt.Errorf("save it: %w", err)
+	}
+	return c, nil
 }
 
 // load reads the CA of the workspace id and checks that its key is the certificate's.

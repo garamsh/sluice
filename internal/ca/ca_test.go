@@ -1,6 +1,7 @@
 package ca_test
 
 import (
+	"crypto"
 	"crypto/x509"
 	"encoding/pem"
 	"os"
@@ -152,4 +153,40 @@ func TestCA_CertificatePEMIsOneCertificate(t *testing.T) {
 	assert.True(t, cert.IsCA)
 	assert.True(t, cert.PermittedDNSDomainsCritical)
 	assert.Equal(t, []string{"api.example.com"}, cert.PermittedDNSDomains)
+}
+
+func TestStore_MakesAndKeepsACAAsTheInsidesAuthorities(t *testing.T) {
+	s := ca.NewStore(filepath.Join(t.TempDir(), "state"))
+	now := time.Now()
+	made, err := s.Make("ws", destinations(t, "api.example.com"), now)
+	require.NoError(t, err)
+	assert.True(t, made.Covers("api.example.com", 443))
+	assert.False(t, made.Covers("other.example.com", 443), "the CA permits the hosts it was made with alone")
+
+	kept, err := s.Kept()
+	require.NoError(t, err)
+	require.Contains(t, kept, "ws", "a CA made is kept before it is returned")
+	assert.Equal(t, made.CertificatePEM(), kept["ws"].CertificatePEM())
+
+	_, err = s.Make("empty", nil, now)
+	assert.Error(t, err, "a CA permits at least one host")
+	_, err = ca.NewStore(filepath.Join(t.TempDir(), "absent")).Kept()
+	assert.NoError(t, err)
+}
+
+func TestCA_IssuesTheLeafAsTheInsideNamesIt(t *testing.T) {
+	now := time.Now()
+	c, err := ca.New("ws", destinations(t, "api.example.com"), now)
+	require.NoError(t, err)
+	cert, err := c.Issue("api.example.com", 443, now)
+	require.NoError(t, err)
+	require.Len(t, cert.Chain, 2, "the leaf, then the CA's certificate")
+	leaf, err := x509.ParseCertificate(cert.Chain[0])
+	require.NoError(t, err)
+	_, err = leaf.Verify(x509.VerifyOptions{Roots: roots(t, c), DNSName: "api.example.com", CurrentTime: now})
+	require.NoError(t, err)
+	assert.True(t, leaf.PublicKey.(interface{ Equal(crypto.PublicKey) bool }).Equal(cert.Key.Public()), "the key is the leaf's")
+
+	_, err = c.Issue("other.example.com", 443, now)
+	assert.ErrorIs(t, err, ca.ErrNotCovered)
 }

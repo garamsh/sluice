@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/ca"
 	"github.com/garamsh/sluice/internal/gateway"
 )
 
@@ -65,8 +66,9 @@ func TestControl_RefusesATableThatDoesNotCheckWith400(t *testing.T) {
 
 func TestControl_RefusesATableItCannotListenForWith503(t *testing.T) {
 	gw := gateway.New(gateway.Config{
-		Log:    slog.New(slog.NewJSONHandler(io.Discard, nil)),
-		Listen: func(netip.Addr) (net.Listener, error) { return nil, errors.New("address not available") },
+		Authorities: ca.NewStore(t.TempDir()),
+		Log:         slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Listen:      func(netip.Addr) (net.Listener, error) { return nil, errors.New("address not available") },
 	})
 	t.Cleanup(func() { _ = gw.Close() })
 	c, _ := control(t, gw)

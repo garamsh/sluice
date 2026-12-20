@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/garamsh/sluice/internal/ca"
 	"github.com/garamsh/sluice/internal/core"
 )
 
@@ -36,7 +35,7 @@ func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 // connection carries that one request; the workspace sends its next one in a CONNECT of its own.
 // A transparent connection (sluice ADR 0003) sent no CONNECT, so it is answered nothing before its
 // TLS and closed unanswered where a CONNECT would be refused.
-func (g *Gateway) intercept(c, up net.Conn, ws core.Workspace, a *ca.CA, rec record, transparent bool) {
+func (g *Gateway) intercept(c, up net.Conn, ws core.Workspace, a core.Authority, rec record, transparent bool) {
 	refuse := func(r refusal) {
 		if transparent {
 			g.drop(rec, r.reason)
@@ -49,7 +48,7 @@ func (g *Gateway) intercept(c, up net.Conn, ws core.Workspace, a *ca.CA, rec rec
 		refuse(r)
 		return
 	}
-	leaf, err := a.Leaf(rec.host, rec.port, time.Now())
+	leaf, err := a.Issue(rec.host, rec.port, time.Now())
 	if err != nil {
 		refuse(refusal{http.StatusInternalServerError, "the workspace's CA could not issue a certificate for the host"})
 		return
@@ -61,7 +60,7 @@ func (g *Gateway) intercept(c, up net.Conn, ws core.Workspace, a *ca.CA, rec rec
 	}
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
-	in := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{*leaf}, NextProtos: alpn, MinVersion: tls.VersionTLS12})
+	in := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{{Certificate: leaf.Chain, PrivateKey: leaf.Key}}, NextProtos: alpn, MinVersion: tls.VersionTLS12})
 	if err := in.HandshakeContext(ctx); err != nil {
 		g.conf.Log.Warn("egress tunnel", append(rec.attrs(), "outcome", "failed", "reason", "the workspace's TLS handshake failed")...)
 		g.tele.connection(rec, "failed")

@@ -42,3 +42,10 @@ func CheckAddress(a netip.Addr, own []netip.Addr, forbidden []netip.Prefix) erro
 	}
 	return nil
 }
+
+// AddressRefusal is a connection the address check refused, with its reason, which names no secret:
+// the gateway's dialer returns it when a token provider's or a model API's address may not be
+// reached, and the adapters that dial through it record the reason.
+type AddressRefusal struct{ Reason string }
+
+func (e *AddressRefusal) Error() string { return e.Reason }

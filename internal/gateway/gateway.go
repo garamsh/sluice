@@ -24,7 +24,6 @@ import (
 
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/core"
-	"github.com/garamsh/sluice/internal/provider"
 	"github.com/garamsh/sluice/sealed"
 )
 
@@ -245,19 +244,19 @@ func (uncounted) Limit(core.Use, string, core.Limit) {}
 // dialChecked connects to addr, a host and port, as the gateway connects for a workspace: resolved
 // once and admitted by the address check against the table's forbidden prefixes. It is how the
 // gateway reaches a token provider, whose API URL a secret names, so a secret cannot lead the
-// gateway to the host or a Machine either. A refusal is a *provider.DialError with its reason.
+// gateway to the host or a Machine either. A refusal is a *core.AddressRefusal with its reason.
 func (g *Gateway) dialChecked(_ context.Context, _, addr string) (net.Conn, error) {
 	host, port, ok := splitAuthority(addr)
 	if !ok {
-		return nil, &provider.DialError{Reason: "the provider's address is not a host and a port"}
+		return nil, &core.AddressRefusal{Reason: "the provider's address is not a host and a port"}
 	}
 	st := g.state.Load()
 	if st == nil {
-		return nil, &provider.DialError{Reason: "the gateway holds no table"}
+		return nil, &core.AddressRefusal{Reason: "the gateway holds no table"}
 	}
 	up, r := g.connect(host, port, &st.Rules)
 	if up == nil {
-		return nil, &provider.DialError{Reason: r.reason}
+		return nil, &core.AddressRefusal{Reason: r.reason}
 	}
 	return up, nil
 }

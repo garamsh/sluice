@@ -9,7 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/garamsh/sluice/internal/provider"
+	"github.com/garamsh/sluice/internal/core"
 )
 
 // Dialer is the gateway's address check as a dialer, for the clients the composition site makes
@@ -26,11 +26,11 @@ type Dialer struct {
 func NewDialer() *Dialer { return &Dialer{} }
 
 // DialContext connects to addr, a host and port, through the address check of the gateway the
-// Dialer was given to. A refusal is a *provider.DialError with its reason.
+// Dialer was given to. A refusal is a *core.AddressRefusal with its reason.
 func (d *Dialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	g := d.gw.Load()
 	if g == nil {
-		return nil, &provider.DialError{Reason: "the gateway holds no table"}
+		return nil, &core.AddressRefusal{Reason: "the gateway holds no table"}
 	}
 	return g.dialChecked(ctx, network, addr)
 }

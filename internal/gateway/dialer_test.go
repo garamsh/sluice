@@ -11,14 +11,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/garamsh/sluice/internal/core"
 	"github.com/garamsh/sluice/internal/gateway"
-	"github.com/garamsh/sluice/internal/provider"
 )
 
 func TestDialer_RefusesUntilItsGatewayHoldsATable(t *testing.T) {
 	d := gateway.NewDialer()
 	_, err := d.DialContext(context.Background(), "tcp", "example.com:443")
-	var refused *provider.DialError
+	var refused *core.AddressRefusal
 	require.ErrorAs(t, err, &refused, "a dialer given to no gateway")
 	assert.Equal(t, "the gateway holds no table", refused.Reason)
 
@@ -55,7 +55,7 @@ func TestClients_DialThroughTheAddressCheckAndFollowNoRedirect(t *testing.T) {
 	clients = map[string]*http.Client{"the token issuers'": gateway.TokenClient(d, roots), "the LLM listener's": gateway.LLMClient(d, roots)}
 	for name, c := range clients {
 		_, err := c.Get("https://example.com/token")
-		var refused *provider.DialError
+		var refused *core.AddressRefusal
 		require.ErrorAs(t, err, &refused, name)
 		assert.Equal(t, "the destination resolves only to addresses a workspace may not reach", refused.Reason, name)
 	}

@@ -22,6 +22,7 @@ Current architecture of the system and the decisions behind it. This file is the
 
 Responsibility documents:
 
+- [structure.md](./structure.md) — the shape the code is partitioned into, what may reference what, the one composition site, the ports, and when a new port is earned
 - [egress.md](./egress.md) — what the gateway is and does: how it runs, how it knows a workspace, the destinations it carries a tunnel to, where it puts a secret in, its control API, records, events and metrics
 
 The steps an operator runs to run the gateway and put secrets through it are in [../operations/egress-gateway.md](../operations/egress-gateway.md); they follow these documents and decide nothing in them.
@@ -36,5 +37,6 @@ Decisions:
 - [ADR 0006](./adr/0006-the-gateway-sends-its-llm-usage-and-limits-as-cloudevents-in-batches-to-one-sink-its-caller-names-with-an-id-a-reader-drops-a-repeat-by.md) — the gateway sends its LLM usage and limits as CloudEvents in batches to one sink its caller names, with an id a reader drops a repeat by
 - [ADR 0007](./adr/0007-the-gateway-answers-a-workspaces-dns-only-for-the-names-its-hosts-permit-with-the-addresses-the-address-check-admits.md) — the gateway answers a workspace's DNS only for the names its hosts permit, with the addresses the address check admits
 - [ADR 0008](./adr/0008-a-broker-secret-puts-in-a-short-lived-token-the-callers-token-broker-issues-for-the-workspace-kept-in-memory-for-five-minutes-at-most-and-the-broker-api-is-a-fourth-module-under-the-one-tag.md) — a broker secret puts in a short-lived token the caller's token broker issues for the workspace, kept in memory for five minutes at most, and the broker's API is a fourth module under the one tag
+- [ADR 0009](./adr/0009-sluice-is-a-hexagonal-application-whose-inside-holds-the-policy-and-key-insertion-decisions-in-types-of-its-own.md) — sluice is a hexagonal application, whose inside holds the policy and key-insertion decisions in types of its own
 - [ADR 0010](./adr/0010-a-releases-package-files-are-signed-with-the-projects-openpgp-key-as-mvmds-are-and-the-release-store-keeps-no-index-since-a-caller-takes-a-release-by-its-tag.md) — a release's package files are signed with the project's OpenPGP key, as mvmd's are, and the release store keeps no index, since a caller takes a release by its tag
 - [ADR 0011](./adr/0011-the-gateway-holds-the-key-it-read-from-the-keychain-and-asks-the-keychain-no-more-amending-adr-0005-item-3.md) — the gateway holds the key it read from the keychain and asks the keychain no more, amending ADR 0005 item 3

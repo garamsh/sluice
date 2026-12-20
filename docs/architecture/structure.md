@@ -1,49 +1,38 @@
 # Structure
 
-The shape sluice's code is partitioned into, what may reference what, where the one composition site is, and when a new boundary is earned.
-
-[ADR 0009](./adr/0009-sluice-is-partitioned-by-domain-and-a-boundary-reaches-a-sibling-directly-through-its-exported-surface.md), which records the shape, is proposed and not yet accepted. Until it is, the rules below describe the tree as the ADR proposes to bind it.
+The shape sluice's code is partitioned into, what may reference what, where the one composition site is, and when a new port is earned.
 
 ## The shape
 
-sluice is divided by subject matter: one package per boundary under `internal/`, named for what it is. What composes several boundaries, `cmd/sluice/main.go`, is not itself one of them.
+sluice is a hexagonal application ([ADR 0009](./adr/0009-sluice-is-a-hexagonal-application-whose-inside-holds-the-policy-and-key-insertion-decisions-in-types-of-its-own.md)). The inside is the policy and the key-insertion decisions: which workspace a connection is, which destination it may reach and at which address, which secret is put in where and in place of which placeholder, and how an LLM secret's usage and limits are counted. It names no network connection, operating system, Kubernetes object or published contract. Adapters translate between the inside and each technology.
 
-The division is what *Fundamentals of Software Architecture* (Richards and Ford, 2020) calls domain partitioning, against the technical partitioning a layered system uses. *Domain-Driven Design* (Evans, 2003) names the same boundary Bounded Context.
+The inside is not divided into rings. The Go package layout of `docs/convention/stack-go.md` §1 is file placement and adds no direction rule between packages inside it.
 
-Nothing here states what goes inside a boundary, or how sluice is deployed. The first is `docs/convention/stack-go.md` §1's file placement; the second is [egress.md](./egress.md)'s.
+Nothing here states how an adapter is built inside, or how sluice is deployed; the second is [egress.md](./egress.md)'s.
 
 ## Packages
 
-- **Boundaries.** `internal/gateway` — the gateway: the table, the workspaces, the listeners (proxy, LLM, transparent, DNS), where a secret is put in, the records, the events and the metrics, and the control API's handler. `internal/provider` — the short-lived tokens a secret's provider issues: a GitHub App's installation token, an OAuth refresh, and the caller's token broker. `internal/ca` — each workspace's CA and the directory that keeps it. `internal/keys` — the gateway's private keys and where they are kept, the key directory or the OS keychain.
-- **Shared code below the boundaries.** `internal/roots` (a PEM file of roots, read again at each new connection) and `internal/atomicfile` (a file written whole or not at all). Each imports no other package of sluice.
-- **Published modules below everything.** `egressapi` (the control API and its client), `sealed` (the sealed format) and `tokenapi` (the token broker's API) are modules of their own that other repositories require ([ADR 0001](./adr/0001-sluice-owns-the-gateway-its-control-api-and-the-sealed-format-a-caller-owns-who-may-use-what-and-the-three-modules-are-released-under-one-tag.md) item 5, [ADR 0008](./adr/0008-a-broker-secret-puts-in-a-short-lived-token-the-callers-token-broker-issues-for-the-workspace-kept-in-memory-for-five-minutes-at-most-and-the-broker-api-is-a-fourth-module-under-the-one-tag.md) item 4). `egressapi` imports `sealed`; `sealed` and `tokenapi` import nothing of sluice. No package of these modules imports the root module.
+- **The inside.** `internal/core`: the rules a table becomes, in types of its own, and the decisions over them; the address check; the LLM meter.
+- **Driving adapters.** `internal/gateway`: the proxy, LLM and transparent listeners and the DNS listener, which turn a workspace's traffic into the inside's questions and carry the bytes, and the control API's handler. ext_authz, ext_proc and a network-level egress join here as adapters of their own.
+- **Driven adapters.** `internal/keys` (the gateway's private keys, in a directory or the OS keychain), `internal/provider` (the tokens a GitHub App, an OAuth refresh or the caller's token broker issues), `internal/ca` (each workspace's CA and the directory that keeps it), `internal/roots` (a PEM file of roots, read again at each new connection), the events sink, the metrics, and the policy source, whose adapter is the control API's table translated into the inside's rules.
+- **Shared code.** `internal/atomicfile` (a file written whole or not at all), used by the adapters that keep files; it imports no other package of sluice.
+- **Published contracts, outside the hexagon.** `egressapi` (the control API and its client), `sealed` (the sealed format) and `tokenapi` (the token broker's API) are modules of their own that other repositories require ([ADR 0001](./adr/0001-sluice-owns-the-gateway-its-control-api-and-the-sealed-format-a-caller-owns-who-may-use-what-and-the-three-modules-are-released-under-one-tag.md) item 5, [ADR 0008](./adr/0008-a-broker-secret-puts-in-a-short-lived-token-the-callers-token-broker-issues-for-the-workspace-kept-in-memory-for-five-minutes-at-most-and-the-broker-api-is-a-fourth-module-under-the-one-tag.md) item 4). Adapters translate them; the inside imports none of them. No package of these modules imports the root module.
 - **Test support.** `internal/provider/brokertest` serves a token broker for tests and is imported by tests alone.
 - **The composition site.** `cmd/sluice/main.go` (§Shape rules every project carries).
 
-The imports between them, from `go list` at the commit this document was written on:
-
-| Package | Imports of sluice |
-|---|---|
-| `cmd/sluice` | `internal/gateway`, `internal/provider`, `internal/ca`, `internal/keys`, `internal/roots` |
-| `internal/gateway` | `internal/provider`, `internal/ca`, `internal/roots`, `egressapi`, `sealed` |
-| `internal/provider` | `internal/roots`, `egressapi`, `tokenapi/tokenv1` |
-| `internal/ca` | `internal/atomicfile`, `egressapi` |
-| `internal/keys` | `internal/atomicfile`, `sealed` |
-| `internal/roots`, `internal/atomicfile` | none |
-
 ## Boundaries and dependency direction
 
-- **A boundary is the unit.** A boundary is a part of the system with its own identity: a domain, a feature, a bounded context. It owns one folder, named for its subject matter and never for a technical role, and that folder holds everything the boundary needs and nothing another boundary needs.
-- **A boundary is reached only through what it declares public.** Everything else inside it is private, whether or not the language enforces it.
-- **Reaching past the declared surface is a defect**, even where the language permits it and even where it works.
-- **Inside a boundary, declarations come first** and implementations depend on them — never the reverse. A file declaring a contract does not import the file that satisfies it.
-- **Across boundaries, imports run from the specific to the general**: a composing layer imports the boundaries it composes, a boundary imports shared code, and neither direction reverses.
-- **Composition stacks.** What composes several boundaries can itself be composed by something above it, and that does not make it a boundary reaching upward. The rule fixes the direction, not the number of layers.
-- **Shared code sits below every boundary, never beside one.** What is extracted is extracted below the boundaries that need it; it never becomes a sibling folder no boundary owns.
-- **A cycle between two boundaries means the split is wrong**, and so does a file that belongs in two of them. Break it by inverting one direction — the side that needs the behaviour declares the contract and the other implements it — or by merging them, or by extracting what both need into a third.
-- **How boundaries may relate is the project's to take**, from Shared Kernel, where two share code, to Separate Ways, where neither may reference the other. A project takes one, records which, and a reference the recorded choice does not permit is a defect.
+- **The port is the unit.** One port per conversation with the outside, named for that conversation and never for the technology serving it.
+- **Dependencies point inward.** An adapter references the application; the application references no adapter. A technology's name inside the application — a framework type, a driver, a wire format, a table — is a defect, even where the language permits it.
+- **Every crossing goes through a port.** A driving adapter reaches the application only through a port; the application reaches the outside only through a port an adapter implements. Something outside reached from the inside without a port is a defect even where the call compiles.
+- **A port is declared in the application's terms.** Its operations and the types crossing it are the application's, and converting them to and from the technology's is the adapter's work. A type belonging to the technology in a port's signature puts the outside inside.
+- **An adapter's only counterpart is its port.** One adapter calling another carries application work outside, where no port names it and no substitute stands in for it.
+- **A new port is earned** by a conversation whose technology can be replaced without the application changing, and which the application can name without naming that technology. Cockburn's statement expects two or more adapters on a port — the real technology, and one for a test harness (*Hexagonal architecture*, 2005) — so a port with a single adapter that nothing substitutes is indirection.
+- **Whether the inside is itself partitioned is contested.** Cockburn's statement leaves it undivided. Later readings built on it — Jeffrey Palermo's Onion Architecture (2008), and Robert C. Martin's *Clean Architecture* (2017), which names hexagonal among its sources — divide it into concentric rings with the subject matter innermost and every reference pointing inward. A project takes one, records which, and under the second a reference pointing outward from an inner ring is a defect.
 
-Here the last bullet is taken as follows ([ADR 0009](./adr/0009-sluice-is-partitioned-by-domain-and-a-boundary-reaches-a-sibling-directly-through-its-exported-surface.md)): a boundary reaches a sibling directly, through the sibling's exported identifiers, and nothing is lifted below both to let one reach the other. The edges that exist are `internal/gateway` to `internal/ca` and to `internal/provider`. `internal/ca`, `internal/provider` and `internal/keys` reach no boundary, so an import from `internal/ca` or `internal/provider` into `internal/gateway` is the cycle the bullet above names.
+Here the last bullet is taken as follows ([ADR 0009](./adr/0009-sluice-is-a-hexagonal-application-whose-inside-holds-the-policy-and-key-insertion-decisions-in-types-of-its-own.md) item 4): the inside is not divided into rings, so no reference inside it is a defect for its direction.
+
+In sluice the second bullet reads: `internal/core` imports the standard library's value packages (`net/netip`, `time`, `strings` and the like) and nothing that opens a socket or a file, nor `egressapi`, `sealed`, `tokenapi`, or another package of sluice.
 
 ## Shape rules every project carries
 
@@ -53,27 +42,41 @@ Here the last bullet is taken as follows ([ADR 0009](./adr/0009-sluice-is-partit
 
 In sluice the composition site is `cmd/sluice/main.go`, its function `run`, as `docs/convention/stack-go.md` §1 "Project envelope" places it: no test outside `cmd/sluice/` reaches the wired binary, so the site stays in `main.go`.
 
-## When a new boundary is earned
+## Ports
 
-A concept earns its own boundary when all three hold:
+| Port | Kind | Counterpart | Basis |
+|---|---|---|---|
+| Proxy | driving | a workspace's HTTP client, by `CONNECT` or an `http://` URL in absolute form, at the table's address or the workspace's socket; the adapter is `internal/gateway` | mvmd ADR 0081, mvmd ADR 0124 item 5 |
+| Transparent | driving | a workspace's TCP 80 and 443, which the host's firewall sends to the gateway; the adapter is `internal/gateway` | [ADR 0003](./adr/0003-the-gateway-takes-a-workspaces-ports-80-and-443-at-transparent-listeners-by-host-and-server-name-and-counts-what-it-records-as-opentelemetry-metrics.md) |
+| LLM | driving | a workspace's model API client; the adapter is `internal/gateway` | mvmd ADR 0111 |
+| DNS | driving | a workspace's resolver, which the host's firewall sends to the gateway; the adapter is `internal/gateway` | [ADR 0007](./adr/0007-the-gateway-answers-a-workspaces-dns-only-for-the-names-its-hosts-permit-with-the-addresses-the-address-check-admits.md) |
+| Control | driving | the caller over the control socket (health, a workspace's CA, the keys, the records); the adapter is `internal/gateway` | [ADR 0001](./adr/0001-sluice-owns-the-gateway-its-control-api-and-the-sealed-format-a-caller-owns-who-may-use-what-and-the-three-modules-are-released-under-one-tag.md) |
+| Policy source | driven | where the rules come from: the control API's table, `egressapi.Table`, translated into the inside's rules; later the executor-neutral spec | ADR 0001; garamsh/garam#3174 |
+| Keys | driven | the gateway's private keys, a secret's value is sealed to; `internal/keys`, in a directory or the OS keychain | [ADR 0005](./adr/0005-on-a-pc-the-gateway-keeps-its-key-in-the-os-keychain-through-go-keyring-and-in-its-key-directory-with-a-warning-where-there-is-no-keychain.md) |
+| Tokens | driven | the issuers of a short-lived token put in for a secret: a GitHub App, an OAuth refresh and the caller's token broker; `internal/provider` | mvmd ADR 0083 item 4; [ADR 0008](./adr/0008-a-broker-secret-puts-in-a-short-lived-token-the-callers-token-broker-issues-for-the-workspace-kept-in-memory-for-five-minutes-at-most-and-the-broker-api-is-a-fourth-module-under-the-one-tag.md) |
+| Authorities | driven | each workspace's CA and the directory that keeps it; `internal/ca` | mvmd ADR 0081 item 13 |
+| Roots | driven | the roots a destination's certificate is verified against; `internal/roots` | egress.md |
+| Events | driven | the CloudEvents sink of the LLM usage and limits | [ADR 0006](./adr/0006-the-gateway-sends-its-llm-usage-and-limits-as-cloudevents-in-batches-to-one-sink-its-caller-names-with-an-id-a-reader-drops-a-repeat-by.md) |
+| Metrics | driven | the OpenTelemetry meter the counts go to | ADR 0003 item 5 |
 
-- It has its own lifecycle, identity and vocabulary.
-- Something outside it needs to depend on it.
-- It has a surface that can stay stable while its inside changes.
+## When a new port is earned
 
-A concern shared by three or more boundaries is extracted. One shared by two stays with the boundary that owns it and is reached through its declared surface — unless a boundary may not reach a sibling at all, in which case it is extracted too. sluice lets a boundary reach a sibling (§Boundaries and dependency direction), so a concern shared by two is not extracted on that ground.
+A conversation earns its own port when its technology can be replaced without the inside changing and the inside can name it without naming that technology (§Boundaries and dependency direction). A port with one real adapter is kept only with a test substitute standing in for it. A new way in — ext_authz, ext_proc, a network-level egress — is a driving adapter that asks the inside what the listeners ask, not a new port into it.
 
 ## Where the code does not meet the rules
 
-Checked on the tree this document was written on. Each is to be filed as an issue once ADR 0009 is accepted; they are listed here and not filed while the shape is proposed, since which of them is a defect depends on the shape taken.
+The code is being moved into this shape by the pull requests of garamsh/sluice#24, which change no behaviour; each removes what it fixes from this list.
 
-- **`gateway.New` constructs what it depends on.** With a nil field it constructs another boundary's implementation, `ca.NewStore(DefaultStateDir)`, and the host's resolver, dialer, address list and listeners (`DefaultResolve`, `DefaultDial`, `DefaultHostAddrs`, `ListenFreebind`, `ListenUnix`); `cmd/sluice/main.go` leaves those nil, so the shipped wiring of them happens in `internal/gateway`. `gateway.New` also constructs `provider.NewTokens` and its HTTP clients, and `newEvents` the sink's HTTP client. The token and LLM clients dial through the gateway's own address check (`dialChecked`), so moving their construction to the composition site needs that check exposed as something the site can pass in.
+- **There is no inside yet.** `internal/gateway` answers from `egressapi.Rules`, the published contract's type, and holds the address check and the LLM meter itself.
+- **Driven adapters speak the contract's types.** `internal/provider` takes `egressapi.Bound` and `egressapi.Destination`, and `internal/ca` takes `egressapi.Destination`.
+- **The events sink and the metrics are inside `internal/gateway`** (`events.go`, `telemetry.go`).
+- **`gateway.New` constructs what it depends on.** With a nil field it constructs another adapter, `ca.NewStore(DefaultStateDir)`; it constructs `provider.NewTokens` and its HTTP clients, the events sink and the metrics instruments. The token and LLM clients dial through the gateway's own address check (`dialChecked`), so moving their construction to the composition site needs that check exposed as something the site can pass in.
 
 ## Rationale
 
-- Why this shape, and why not layered or hexagonal: [ADR 0009](./adr/0009-sluice-is-partitioned-by-domain-and-a-boundary-reaches-a-sibling-directly-through-its-exported-surface.md).
+- Why this shape, why not domain partitioning or layered, and why the inside has no rings: [ADR 0009](./adr/0009-sluice-is-a-hexagonal-application-whose-inside-holds-the-policy-and-key-insertion-decisions-in-types-of-its-own.md).
 - Why `egressapi`, `sealed` and `tokenapi` are modules of their own: [ADR 0001](./adr/0001-sluice-owns-the-gateway-its-control-api-and-the-sealed-format-a-caller-owns-who-may-use-what-and-the-three-modules-are-released-under-one-tag.md) item 5 and [ADR 0008](./adr/0008-a-broker-secret-puts-in-a-short-lived-token-the-callers-token-broker-issues-for-the-workspace-kept-in-memory-for-five-minutes-at-most-and-the-broker-api-is-a-fourth-module-under-the-one-tag.md) item 4.
 
 ## Open questions
 
-- **What owns a concern once it is extracted below the boundaries.** §When a new boundary is earned says when a concern leaves the boundary that held it, and nothing here says what owns it afterwards. `internal/roots` and `internal/atomicfile` are the two below the boundaries now. Until a decision settles it, this binds nothing.
+- **Whether `egressapi` keeps `Rules`.** Once the inside answers from its own model, `egressapi.Rules` and its decisions are the contract's statement of what a table means and are used by no part of sluice; dropping them changes a published module's API, which its callers (mvmd, garam) take at a tag. Until a decision settles it, this binds nothing.

@@ -26,7 +26,6 @@ import (
 	"go.opentelemetry.io/otel/metric"
 
 	"github.com/garamsh/sluice/egressapi"
-	"github.com/garamsh/sluice/internal/ca"
 	"github.com/garamsh/sluice/internal/core"
 	"github.com/garamsh/sluice/internal/provider"
 	"github.com/garamsh/sluice/sealed"
@@ -50,8 +49,9 @@ type Config struct {
 	// HostAddrs returns the host's own addresses, which no destination may resolve to:
 	// DefaultHostAddrs.
 	HostAddrs func() ([]netip.Addr, error)
-	// Authorities keeps each workspace's CA: a Store in DefaultStateDir when nil.
-	Authorities *ca.Store
+	// Authorities keeps each workspace's CA (internal/ca's Store in the state directory). It is
+	// required.
+	Authorities core.Authorities
 	// Roots verifies a destination's certificate where the gateway opens TLS: the host's trust
 	// store when nil.
 	Roots *x509.CertPool
@@ -130,6 +130,8 @@ type Gateway struct {
 	state atomic.Pointer[state]
 	// secrets decides what is put in for a binding, asking the token issuers and the broker.
 	secrets *core.Secrets
+	// cas decides which workspace has a CA, keeping them through Config.Authorities.
+	cas *core.CAs
 
 	// llm serves the LLM listener; llmClient sends its requests on, and meter counts them.
 	llm       *http.Server
@@ -156,7 +158,7 @@ type openSocket struct {
 // state is a table that checked and the CA of each of its workspaces that has one.
 type state struct {
 	core.Rules
-	authorities map[string]*ca.CA
+	authorities map[string]core.Authority
 }
 
 // New returns a Gateway that holds no table: it listens nowhere and so carries nothing until
@@ -183,9 +185,6 @@ func New(conf Config) *Gateway {
 	if conf.HostAddrs == nil {
 		conf.HostAddrs = DefaultHostAddrs
 	}
-	if conf.Authorities == nil {
-		conf.Authorities = ca.NewStore(DefaultStateDir)
-	}
 	if conf.ListenLLM == nil {
 		conf.ListenLLM = listenOn(conf.LLMPort)
 	}
@@ -206,7 +205,7 @@ func New(conf Config) *Gateway {
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: core.NewMeter(), records: newRecords(), tele: newTelemetry(conf.Meter), sockets: map[string]openSocket{}}
+	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: core.NewMeter(), cas: core.NewCAs(conf.Authorities, time.Now), records: newRecords(), tele: newTelemetry(conf.Meter), sockets: map[string]openSocket{}}
 	// An answer that redirects is the provider's answer, not a place to send a key or a token to.
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	transport := func() *http.Transport {
@@ -310,19 +309,11 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 		return errors.New("the gateway is closed")
 	}
 	old := g.state.Load()
-	var had map[string]*ca.CA
-	if old == nil {
-		if had, err = g.conf.Authorities.LoadAll(); err != nil {
-			return fmt.Errorf("read the workspaces' CAs: %w", err)
-		}
-	} else {
-		had = old.authorities
-	}
 	want, err := g.wantSockets(rules)
 	if err != nil {
 		return err
 	}
-	authorities, err := g.authorities(rules, had)
+	authorities, err := g.cas.For(rules)
 	if err != nil {
 		return err
 	}
@@ -378,14 +369,10 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 	}
 	g.records.seals(g.conf.Now(), lacking)
 	g.secrets.Forget(rules)
-	for id := range had {
-		if authorities[id] != nil {
-			continue
-		}
-		// The table is taken already; a file left behind is removed by the next start's first table.
-		if err := g.conf.Authorities.Remove(id); err != nil {
-			g.conf.Log.Error("egress remove a workspace's CA", "workspace", id, "err", err)
-		}
+	// The table is taken already; a CA a removal leaves behind is removed by the next start's first
+	// table.
+	for id, err := range g.cas.Take(authorities) {
+		g.conf.Log.Error("egress remove a workspace's CA", "workspace", id, "err", err)
 	}
 	return nil
 }
@@ -561,30 +548,6 @@ func open(keys map[string]*ecdh.PrivateKey) egressapi.Opener {
 		}
 		return v, cs, nil
 	}
-}
-
-// authorities returns the CA of each workspace of rules: the one had holds for it, else a new one
-// for its intercepted destinations, saved before it is used; a workspace with neither has none.
-func (g *Gateway) authorities(rules core.Rules, had map[string]*ca.CA) (map[string]*ca.CA, error) {
-	out := make(map[string]*ca.CA)
-	for a := range rules.All() {
-		if c, ok := had[a.ID]; ok {
-			out[a.ID] = c
-			continue
-		}
-		if len(a.Intercepted) == 0 {
-			continue
-		}
-		c, err := ca.New(a.ID, a.Intercepted, time.Now())
-		if err != nil {
-			return nil, fmt.Errorf("make the CA of workspace %s: %w", a.ID, err)
-		}
-		if err := g.conf.Authorities.Save(a.ID, c); err != nil {
-			return nil, fmt.Errorf("save the CA of workspace %s: %w", a.ID, err)
-		}
-		out[a.ID] = c
-	}
-	return out, nil
 }
 
 // Authority returns the certificate of the workspace id's CA in PEM, and false when the table

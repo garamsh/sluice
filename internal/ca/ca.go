@@ -5,6 +5,7 @@
 package ca
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -144,6 +145,16 @@ func (c *CA) Leaf(host string, port uint16, now time.Time) (*tls.Certificate, er
 	}
 	c.leaves[host] = l
 	return l, nil
+}
+
+// Issue returns Leaf's certificate for host on port as the inside names it: its chain and its key.
+func (c *CA) Issue(host string, port uint16, now time.Time) (core.Certificate, error) {
+	l, err := c.Leaf(host, port, now)
+	if err != nil {
+		return core.Certificate{}, err
+	}
+	// issue made the leaf's key, an ECDSA key, which signs.
+	return core.Certificate{Chain: l.Certificate, Key: l.PrivateKey.(crypto.Signer)}, nil
 }
 
 // issue signs a new leaf for host with a key of its own, which only this process holds.

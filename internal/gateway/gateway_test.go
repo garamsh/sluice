@@ -488,8 +488,9 @@ func TestGateway_KeepsItsTableWhenANewOneIsRefused(t *testing.T) {
 func TestGateway_KeepsItsListenerWhenTheNewAddressCannotBeOpened(t *testing.T) {
 	var opened []net.Listener
 	gw := gateway.New(gateway.Config{
-		Log:       slog.New(slog.NewJSONHandler(io.Discard, nil)),
-		ListenLLM: func(netip.Addr) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") },
+		Authorities: ca.NewStore(t.TempDir()),
+		Log:         slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		ListenLLM:   func(netip.Addr) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") },
 		Listen: func(addr netip.Addr) (net.Listener, error) {
 			if addr == netip.MustParseAddr("10.88.0.2") {
 				return nil, errors.New("address not available")

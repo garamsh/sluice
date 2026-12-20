@@ -113,7 +113,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		g.conf.Log.Warn("egress llm limit", "workspace", ws.ID, "secret", rec.secret, "model", rec.model,
 			"limit", limit, "at", now.UTC(), "retryAfter", until.UTC())
 		g.tele.limit(u, rec.model, limit)
-		g.records.add(egressapi.Record{LLMLimit: &egressapi.LLMLimit{Workspace: ws.ID, Secret: refOf(b.Secret), Model: rec.model, Limit: limit, At: now.UTC(), RetryAfter: until.UTC()}})
+		g.ledger.Add(core.Record{LLMLimit: &core.LimitHit{Workspace: ws.ID, Secret: b.Secret, Model: rec.model, Limit: l, At: now.UTC(), RetryAfter: until.UTC()}})
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(until.Sub(now).Round(time.Second)/time.Second), 10))
 		g.refuseLLM(w, rec, refusal{http.StatusTooManyRequests, "the request is past the secret's " + limit + " limit"})
 		return
@@ -148,7 +148,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	} else {
 		req.Header.Set("X-Api-Key", string(b.Value))
 	}
-	resp, err := g.llmClient.Do(req)
+	resp, err := g.conf.LLMClient.Do(req)
 	if err != nil {
 		g.meter.Count(mu, rec.model, now, 0, 0)
 		g.tele.llm(u, rec.model, 0, 0)
@@ -289,8 +289,8 @@ func (g *Gateway) logUsage(tick <-chan time.Time) {
 		case <-tick:
 		}
 		now := g.conf.Now()
-		usage := usagesOf(g.meter.Take(now))
-		g.records.close(now, usage)
+		usage := g.meter.Take(now)
+		g.ledger.Close(now, usage)
 		for _, u := range usage {
 			g.conf.Log.Info("egress llm usage", "workspace", u.Workspace, "secret", u.Secret.String(), "model", u.Model,
 				"minute", u.Minute.UTC(), "requests", u.Requests, "inputTokens", u.InputTokens, "outputTokens", u.OutputTokens, "refused", u.Refused)

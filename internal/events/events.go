@@ -1,4 +1,8 @@
-package gateway
+// Package events is the events sink's adapter (sluice ADR 0006, docs/architecture/structure.md
+// §Ports): it takes the LLM usage and limits the inside's ledger numbers, holds them in an outbox
+// of its own and posts them to one sink as CloudEvents in batches, translated to egressapi's
+// records.
+package events
 
 import (
 	"bytes"
@@ -19,6 +23,7 @@ import (
 	"github.com/cloudevents/sdk-go/v2/event"
 
 	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 	"github.com/garamsh/sluice/internal/roots"
 )
 
@@ -37,8 +42,8 @@ const (
 	maxTokenBytes = 16 << 10
 )
 
-// EventsConfig names the sink the gateway sends its LLM records to as CloudEvents (sluice ADR 0006).
-type EventsConfig struct {
+// Config names the sink the gateway sends its LLM records to as CloudEvents (sluice ADR 0006).
+type Config struct {
 	// URL is the sink, http or https; empty sends no event.
 	URL string
 	// TokenFile holds a bearer token sent with each post, read again before each so a projected
@@ -56,9 +61,10 @@ type EventsConfig struct {
 	Wait func(ctx context.Context, d time.Duration) error
 }
 
-// events holds the LLM records not yet taken by the sink and posts them, oldest first.
-type events struct {
-	conf  EventsConfig
+// Sink holds the LLM records not yet taken by the sink and posts them, oldest first. It is the
+// inside's core.Sink.
+type Sink struct {
+	conf  Config
 	log   *slog.Logger
 	epoch string
 	wake  chan struct{}
@@ -68,7 +74,11 @@ type events struct {
 	dropped int64
 }
 
-func newEvents(conf EventsConfig, epoch string, log *slog.Logger) *events {
+var _ core.Sink = (*Sink)(nil)
+
+// New returns a Sink that posts to conf's sink, each event's id the ledger's epoch and the record's
+// sequence, and logs what the sink did not take to log. Run posts what it holds.
+func New(conf Config, epoch string, log *slog.Logger) *Sink {
 	if conf.Client == nil {
 		tlsConf := &tls.Config{MinVersion: tls.VersionTLS12}
 		if conf.Roots != nil {
@@ -87,7 +97,7 @@ func newEvents(conf EventsConfig, epoch string, log *slog.Logger) *events {
 	if conf.Wait == nil {
 		conf.Wait = wait
 	}
-	return &events{conf: conf, log: log, epoch: epoch, wake: make(chan struct{}, 1)}
+	return &Sink{conf: conf, log: log, epoch: epoch, wake: make(chan struct{}, 1)}
 }
 
 func wait(ctx context.Context, d time.Duration) error {
@@ -101,8 +111,45 @@ func wait(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// Hold takes rec when it is an LLM record, as the control API names it, dropping the oldest held
+// past maxOutbox.
+func (e *Sink) Hold(rec core.Record) {
+	e.hold(recordOf(rec))
+}
+
+// recordOf returns the control API's record of the ledger's LLM record rec, and one with neither
+// LLMUsage nor LLMLimit for any other.
+func recordOf(rec core.Record) egressapi.Record {
+	out := egressapi.Record{Seq: rec.Seq}
+	if u := rec.LLMUsage; u != nil {
+		out.LLMUsage = &egressapi.LLMUsage{Workspace: u.Workspace, Secret: refOf(u.Secret), Model: u.Model, Minute: u.Minute,
+			Requests: u.Requests, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, Refused: u.Refused}
+	}
+	if l := rec.LLMLimit; l != nil {
+		out.LLMLimit = &egressapi.LLMLimit{Workspace: l.Workspace, Secret: refOf(l.Secret), Model: l.Model, Limit: limitOf(l.Limit),
+			At: l.At, RetryAfter: l.RetryAfter}
+	}
+	return out
+}
+
+// refOf returns the control API's name of the secret r names.
+func refOf(r core.SecretRef) egressapi.SecretRef {
+	return egressapi.SecretRef{Caller: r.Caller, Name: r.Name}
+}
+
+// limitOf returns the control API's name of the limit l.
+func limitOf(l core.Limit) string {
+	switch l {
+	case core.LimitRequestsPerMinute:
+		return egressapi.LimitRequestsPerMinute
+	case core.LimitTokensPerDay:
+		return egressapi.LimitTokensPerDay
+	}
+	return string(l)
+}
+
 // hold takes rec when it is an LLM record, dropping the oldest held past maxOutbox.
-func (e *events) hold(rec egressapi.Record) {
+func (e *Sink) hold(rec egressapi.Record) {
 	if rec.LLMUsage == nil && rec.LLMLimit == nil {
 		return
 	}
@@ -119,9 +166,9 @@ func (e *events) hold(rec egressapi.Record) {
 	}
 }
 
-// run posts what is held until ctx ends: at once when woken, every eventsEvery, and after a post
+// Run posts what is held until ctx ends: at once when woken, every eventsEvery, and after a post
 // the sink did not take, again after a wait that doubles from eventsFirstBackoff to eventsLastBackoff.
-func (e *events) run(ctx context.Context) {
+func (e *Sink) Run(ctx context.Context) {
 	backoff := time.Duration(0)
 	for {
 		if err := e.post(ctx); err != nil {
@@ -145,7 +192,7 @@ func (e *events) run(ctx context.Context) {
 // post sends the oldest held events, a batch at a time, until none is held or the sink does not
 // take one. A batch the sink refuses as wrong (4xx but 408 and 429) is dropped and logged, as
 // sending it again cannot help.
-func (e *events) post(ctx context.Context) error {
+func (e *Sink) post(ctx context.Context) error {
 	for {
 		e.mu.Lock()
 		batch := append([]egressapi.Record(nil), e.outbox[:min(egressapi.MaxEventsPerBatch, len(e.outbox))]...)
@@ -173,7 +220,7 @@ func (e *events) post(ctx context.Context) error {
 }
 
 // taken forgets the held events up to and including seq.
-func (e *events) taken(seq int64) {
+func (e *Sink) taken(seq int64) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	i := 0
@@ -184,7 +231,7 @@ func (e *events) taken(seq int64) {
 }
 
 // send posts one batch and answers the sink's status.
-func (e *events) send(ctx context.Context, batch []egressapi.Record) (int, error) {
+func (e *Sink) send(ctx context.Context, batch []egressapi.Record) (int, error) {
 	out := make([]event.Event, 0, len(batch))
 	for _, rec := range batch {
 		ev, err := e.eventOf(rec)
@@ -220,7 +267,7 @@ func (e *events) send(ctx context.Context, batch []egressapi.Record) (int, error
 }
 
 // eventOf is rec as a CloudEvent (egressapi's events).
-func (e *events) eventOf(rec egressapi.Record) (event.Event, error) {
+func (e *Sink) eventOf(rec egressapi.Record) (event.Event, error) {
 	ev := event.New()
 	ev.SetID(e.epoch + "-" + strconv.FormatInt(rec.Seq, 10))
 	ev.SetSource(e.conf.Source)

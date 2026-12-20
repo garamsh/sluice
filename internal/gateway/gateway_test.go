@@ -26,6 +26,7 @@ import (
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/ca"
 	"github.com/garamsh/sluice/internal/gateway"
+	"github.com/garamsh/sluice/internal/provider"
 	"github.com/garamsh/sluice/sealed"
 )
 
@@ -214,9 +215,25 @@ func newFixtureIn(t *testing.T, state string, with ...func(*gateway.Config)) *fi
 	for _, w := range with {
 		w(&conf)
 	}
-	f.gw = gateway.New(conf)
+	f.gw = gateway.New(wired(conf))
 	t.Cleanup(func() { _ = f.gw.Close() })
 	return f
+}
+
+// wired returns conf with what cmd/sluice/main.go gives a gateway beside its own settings, where
+// conf has none: a Dialer, and the token issuers and the LLM listener's client made with it and
+// conf's roots.
+func wired(conf gateway.Config) gateway.Config {
+	if conf.Dialer == nil {
+		conf.Dialer = gateway.NewDialer()
+	}
+	if conf.Tokens == nil {
+		conf.Tokens = provider.NewTokens(gateway.TokenClient(conf.Dialer, conf.Roots))
+	}
+	if conf.LLMClient == nil {
+		conf.LLMClient = gateway.LLMClient(conf.Dialer, conf.Roots)
+	}
+	return conf
 }
 
 // echo answers each connection with what it reads.
@@ -487,7 +504,7 @@ func TestGateway_KeepsItsTableWhenANewOneIsRefused(t *testing.T) {
 
 func TestGateway_KeepsItsListenerWhenTheNewAddressCannotBeOpened(t *testing.T) {
 	var opened []net.Listener
-	gw := gateway.New(gateway.Config{
+	gw := gateway.New(wired(gateway.Config{
 		Authorities: ca.NewStore(t.TempDir()),
 		Log:         slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		ListenLLM:   func(netip.Addr) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") },
@@ -499,7 +516,7 @@ func TestGateway_KeepsItsListenerWhenTheNewAddressCannotBeOpened(t *testing.T) {
 			opened = append(opened, l)
 			return l, err
 		},
-	})
+	}))
 	t.Cleanup(func() { _ = gw.Close() })
 	require.NoError(t, gw.SetTable(table("api.example.com")))
 

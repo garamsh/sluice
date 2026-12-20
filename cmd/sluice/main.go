@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 
 	"github.com/garamsh/sluice/internal/ca"
 	"github.com/garamsh/sluice/internal/core"
+	"github.com/garamsh/sluice/internal/events"
 	"github.com/garamsh/sluice/internal/gateway"
 	"github.com/garamsh/sluice/internal/keys"
 	"github.com/garamsh/sluice/internal/provider"
@@ -61,7 +63,7 @@ func run() error {
 	brokerCA := flag.String("token-broker-ca-file", "", "a PEM file of the roots a dns:/// --token-broker's certificate must chain to, read again at each new connection; empty trusts the host's roots")
 	flag.Parse()
 	log := slog.Default()
-	events, err := eventsConfig(*eventsSink, *eventsToken, *eventsCA, *eventsSource, log)
+	eventsConf, err := eventsConfig(*eventsSink, *eventsToken, *eventsCA, *eventsSource, log)
 	if err != nil {
 		return err
 	}
@@ -130,6 +132,22 @@ func run() error {
 	if broker != nil {
 		tokenBrokerPort = broker
 	}
+	// The records are numbered under one epoch, which the events' ids carry too; with no sink, the
+	// ledger hands its records to none.
+	epoch := core.NewEpoch()
+	var sink core.Sink
+	var sinkRuns sync.WaitGroup
+	sinkCtx, stopSink := context.WithCancel(context.Background())
+	defer func() {
+		stopSink()
+		sinkRuns.Wait()
+	}()
+	if eventsConf.URL != "" {
+		s := events.New(eventsConf, epoch, log)
+		sink = s
+		sinkRuns.Go(func() { s.Run(sinkCtx) })
+	}
+	dialer := gateway.NewDialer()
 	g := gateway.New(gateway.Config{Meter: meter, Log: log, Authorities: ca.NewStore(*state), ControlSocket: *control,
 		ProxyPort: proxyAt,
 		LLMPort:   llmAt,
@@ -137,7 +155,10 @@ func run() error {
 		TLSPort:   tlsAt,
 		DNSPort:   dnsAt,
 		Keys:      src.Load,
-		Events:    events,
+		Ledger:    core.NewLedger(epoch, sink),
+		Dialer:    dialer,
+		Tokens:    provider.NewTokens(gateway.TokenClient(dialer, nil)),
+		LLMClient: gateway.LLMClient(dialer, nil),
 		Broker:    tokenBrokerPort})
 	srv := &http.Server{Handler: g.ControlHandler(), ReadHeaderTimeout: 5 * time.Second}
 	errs := make(chan error, 1)
@@ -159,34 +180,34 @@ func run() error {
 // eventsConfig checks the events flags: a sink that is an http or https URL with a host, a token
 // file, roots and a source only with a sink, roots only for https, and a source that defaults to
 // /sluice/<the host's name>.
-func eventsConfig(sink, tokenFile, caFile, source string, log *slog.Logger) (gateway.EventsConfig, error) {
+func eventsConfig(sink, tokenFile, caFile, source string, log *slog.Logger) (events.Config, error) {
 	if sink == "" {
 		if tokenFile != "" || caFile != "" || source != "" {
-			return gateway.EventsConfig{}, errors.New("--events-token-file, --events-ca-file and --events-source need --events-sink")
+			return events.Config{}, errors.New("--events-token-file, --events-ca-file and --events-source need --events-sink")
 		}
-		return gateway.EventsConfig{}, nil
+		return events.Config{}, nil
 	}
 	u, err := url.Parse(sink)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-		return gateway.EventsConfig{}, fmt.Errorf("--events-sink %q is not an http or https URL with a host", sink)
+		return events.Config{}, fmt.Errorf("--events-sink %q is not an http or https URL with a host", sink)
 	}
 	var sinkRoots *roots.File
 	if caFile != "" {
 		if u.Scheme != "https" {
-			return gateway.EventsConfig{}, errors.New("--events-ca-file needs an https --events-sink")
+			return events.Config{}, errors.New("--events-ca-file needs an https --events-sink")
 		}
 		if sinkRoots, err = roots.Load(caFile, log); err != nil {
-			return gateway.EventsConfig{}, fmt.Errorf("--events-ca-file: %w", err)
+			return events.Config{}, fmt.Errorf("--events-ca-file: %w", err)
 		}
 	}
 	if source == "" {
 		host, err := os.Hostname()
 		if err != nil {
-			return gateway.EventsConfig{}, fmt.Errorf("name the events' source: %w", err)
+			return events.Config{}, fmt.Errorf("name the events' source: %w", err)
 		}
 		source = "/sluice/" + host
 	}
-	return gateway.EventsConfig{URL: sink, TokenFile: tokenFile, Roots: sinkRoots, Source: source}, nil
+	return events.Config{URL: sink, TokenFile: tokenFile, Roots: sinkRoots, Source: source}, nil
 }
 
 // tokenBroker returns the Broker of the token broker flags, or nil when --token-broker is empty, or

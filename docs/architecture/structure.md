@@ -65,7 +65,7 @@ A conversation earns its own port when its technology can be replaced without th
 
 ## Where the code does not meet the rules
 
-The code is being moved into this shape by the pull requests of garamsh/sluice#24, which change no behaviour; each removes what it fixes from this list.
+garamsh/sluice#24 moved the inside and the key-insertion decision into this shape (#32, #33). What remains is garamsh/sluice#34, whose pull requests change no behaviour and each remove what they fix from this list.
 
 - **The listeners keep the workspaces' CAs themselves.** `internal/gateway` makes, saves, loads and removes each workspace's CA through `*ca.Store` and holds `*ca.CA` for interception (`gateway.go`, `authorities`), so that driven adapter's counterpart is a driving adapter rather than a port of the inside.
 - **The events sink and the metrics are inside `internal/gateway`** (`events.go`, `telemetry.go`).

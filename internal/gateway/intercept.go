@@ -63,11 +63,11 @@ func (g *Gateway) intercept(c, up net.Conn, ws core.Workspace, a core.Authority,
 	in := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{{Certificate: leaf.Chain, PrivateKey: leaf.Key}}, NextProtos: alpn, MinVersion: tls.VersionTLS12})
 	if err := in.HandshakeContext(ctx); err != nil {
 		g.conf.Log.Warn("egress tunnel", append(rec.attrs(), "outcome", "failed", "reason", "the workspace's TLS handshake failed")...)
-		g.tele.connection(rec, "failed")
+		g.metrics.Connection(rec.workspace, rec.via, "failed")
 		return
 	}
 	g.conf.Log.Info("egress tunnel", append(rec.attrs(), "outcome", "intercepted")...)
-	g.tele.connection(rec, "intercepted")
+	g.metrics.Connection(rec.workspace, rec.via, "intercepted")
 
 	_ = in.SetReadDeadline(time.Now().Add(requestTimeout))
 	limited := &io.LimitedReader{R: in, N: maxRequestHeader}

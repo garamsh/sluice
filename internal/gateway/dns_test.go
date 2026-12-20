@@ -12,6 +12,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"github.com/garamsh/sluice/internal/gateway"
+	"github.com/garamsh/sluice/internal/metrics"
 )
 
 const dnsPort uint16 = 5353
@@ -138,7 +139,7 @@ func TestGateway_RefusesDNSFromASourceNoWorkspaceHasAndOpensNoneUnlessConfigured
 func TestGateway_CountsDNSQueriesByTheListener(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("sluice")
-	d := newDNS(t, func(c *gateway.Config) { c.Meter = meter })
+	d := newDNS(t, func(c *gateway.Config) { c.Metrics = metrics.New(meter) })
 	d.names["api.example.net"] = []netip.Addr{publicAddr}
 	require.NoError(t, d.gw.SetTable(table("api.example.net")))
 	d.ask("udp", "api.example.net", dns.TypeA)

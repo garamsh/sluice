@@ -22,8 +22,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go.opentelemetry.io/otel/metric"
-
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/core"
 	"github.com/garamsh/sluice/internal/provider"
@@ -84,9 +82,9 @@ type Config struct {
 	// ListenDNSUDP opens the DNS listener's UDP socket at the table's address on port:
 	// ListenFreebindUDP. Its TCP listener is ListenTransparent's.
 	ListenDNSUDP func(addr netip.Addr, port uint16) (net.PacketConn, error)
-	// Meter makes the gateway's OpenTelemetry instruments (sluice ADR 0003): a meter that records
-	// nothing when nil.
-	Meter metric.Meter
+	// Metrics takes the counts of the listeners (sluice ADR 0003 item 5; internal/metrics's Metrics,
+	// with OpenTelemetry): none is counted when nil.
+	Metrics core.Metrics
 	// Ledger holds the records the host reads, and hands the LLM ones to the events sink (sluice
 	// ADR 0006): a ledger of a new epoch with no sink when nil.
 	Ledger *core.Ledger
@@ -146,8 +144,8 @@ type Gateway struct {
 	meter *core.Meter
 	// ledger holds what the host reads: counts of use, seals that did not open, LLM counts.
 	ledger *core.Ledger
-	// tele counts what the records and log lines hold, as OpenTelemetry metrics.
-	tele *telemetry
+	// metrics counts what the records and log lines hold.
+	metrics core.Metrics
 
 	mu sync.Mutex // held while a table is set; guards tcp and sockets
 	// tcp are the listeners at the table's address.
@@ -214,9 +212,12 @@ func New(conf Config) *Gateway {
 	if conf.Ledger == nil {
 		conf.Ledger = core.NewLedger(core.NewEpoch(), nil)
 	}
+	if conf.Metrics == nil {
+		conf.Metrics = uncounted{}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: core.NewMeter(), cas: core.NewCAs(conf.Authorities, time.Now),
-		ledger: conf.Ledger, tele: newTelemetry(conf.Meter), sockets: map[string]openSocket{}}
+		ledger: conf.Ledger, metrics: conf.Metrics, sockets: map[string]openSocket{}}
 	if conf.Dialer != nil {
 		conf.Dialer.gw.Store(g)
 	}
@@ -232,6 +233,14 @@ func New(conf Config) *Gateway {
 	g.conns.Go(func() { g.logUsage(tick) })
 	return g
 }
+
+// uncounted is the metrics of a gateway given none: it counts nothing.
+type uncounted struct{}
+
+func (uncounted) Connection(string, string, string)  {}
+func (uncounted) SecretUse(core.Use, string)         {}
+func (uncounted) LLM(core.Use, string, int64, int64) {}
+func (uncounted) Limit(core.Use, string, core.Limit) {}
 
 // dialChecked connects to addr, a host and port, as the gateway connects for a workspace: resolved
 // once and admitted by the address check against the table's forbidden prefixes. It is how the

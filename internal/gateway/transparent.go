@@ -148,11 +148,11 @@ func (g *Gateway) serveTLS(c net.Conn) {
 	}
 	sent, received := tunnel(c, from, up)
 	g.conf.Log.Info("egress tunnel", append(rec.attrs(), "outcome", "carried", "bytesSent", sent, "bytesReceived", received)...)
-	g.tele.connection(rec, "carried")
+	g.metrics.Connection(rec.workspace, rec.via, "carried")
 }
 
 // drop records a transparent TLS connection the gateway closes unanswered, and why.
 func (g *Gateway) drop(rec record, reason string) {
 	g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "refused", "reason", reason)...)
-	g.tele.connection(rec, "refused")
+	g.metrics.Connection(rec.workspace, rec.via, "refused")
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/garamsh/sluice/internal/events"
 	"github.com/garamsh/sluice/internal/gateway"
 	"github.com/garamsh/sluice/internal/keys"
+	"github.com/garamsh/sluice/internal/metrics"
 	"github.com/garamsh/sluice/internal/provider"
 	"github.com/garamsh/sluice/internal/roots"
 )
@@ -148,7 +149,7 @@ func run() error {
 		sinkRuns.Go(func() { s.Run(sinkCtx) })
 	}
 	dialer := gateway.NewDialer()
-	g := gateway.New(gateway.Config{Meter: meter, Log: log, Authorities: ca.NewStore(*state), ControlSocket: *control,
+	g := gateway.New(gateway.Config{Metrics: metrics.New(meter), Log: log, Authorities: ca.NewStore(*state), ControlSocket: *control,
 		ProxyPort: proxyAt,
 		LLMPort:   llmAt,
 		HTTPPort:  httpAt,
@@ -244,8 +245,8 @@ func optionalPort(name string, p uint) (uint16, error) {
 }
 
 // serveMetrics serves the gateway's OpenTelemetry metrics in Prometheus's format at /metrics on
-// addr, and returns the meter the gateway counts with and the server. An empty addr serves none,
-// and the gateway counts with no meter.
+// addr, and returns the meter the gateway's metrics count with and the server. An empty addr serves
+// none and returns no meter, so the metrics count with one that records nothing.
 func serveMetrics(addr string, log *slog.Logger) (metric.Meter, *http.Server, error) {
 	if addr == "" {
 		return nil, nil, nil

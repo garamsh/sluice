@@ -15,6 +15,7 @@ import (
 
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/gateway"
+	"github.com/garamsh/sluice/internal/metrics"
 )
 
 // counts reads r and returns each counter's points, by the counter's name and the attributes of
@@ -45,7 +46,7 @@ func counts(t *testing.T, r sdkmetric.Reader) map[string]map[string]int64 {
 func TestGateway_CountsItsConnectionsAndSecretUsesAsOpenTelemetryMetrics(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("sluice")
-	f := newFixtureIn(t, t.TempDir(), func(c *gateway.Config) { c.Meter = meter })
+	f := newFixtureIn(t, t.TempDir(), func(c *gateway.Config) { c.Metrics = metrics.New(meter) })
 	is := newIssuer(t)
 	f.roots.AddCert(is.cert)
 	f.names["api.github.com"] = []netip.Addr{publicAddr}
@@ -76,7 +77,7 @@ func TestGateway_CountsItsConnectionsAndSecretUsesAsOpenTelemetryMetrics(t *test
 func TestGateway_CountsATransparentListenersConnectionsByTheListener(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("sluice")
-	tr := newTransparent(t, func(c *gateway.Config) { c.Meter = meter })
+	tr := newTransparent(t, func(c *gateway.Config) { c.Metrics = metrics.New(meter) })
 	tr.names["plain.example.net"] = []netip.Addr{publicAddr2}
 	tr.serveEchoPlain()
 	require.NoError(t, tr.gw.SetTable(table("plain.example.net:80")))
@@ -90,7 +91,7 @@ func TestGateway_CountsATransparentListenersConnectionsByTheListener(t *testing.
 func TestLLM_CountsRequestsTokensAndLimitsAsOpenTelemetryMetrics(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("sluice")
-	f := newFixtureIn(t, t.TempDir(), func(c *gateway.Config) { c.Meter = meter })
+	f := newFixtureIn(t, t.TempDir(), func(c *gateway.Config) { c.Metrics = metrics.New(meter) })
 	u := &upstream{answer: jsonAnswer(`{"usage":{"input_tokens":10,"output_tokens":5}}`)}
 	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
 	f.setNow(time.Date(2026, 12, 13, 10, 0, 15, 0, time.UTC))

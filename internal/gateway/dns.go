@@ -96,7 +96,7 @@ func (g *Gateway) serveDNS(w dns.ResponseWriter, req *dns.Msg) {
 	} else {
 		g.conf.Log.Info("egress dns", append(rec.attrs(), "outcome", outcome, "rcode", dns.RcodeToString[code])...)
 	}
-	g.tele.connection(rec, outcome)
+	g.metrics.Connection(rec.workspace, rec.via, outcome)
 	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
 		size := 512
 		if opt := req.IsEdns0(); opt != nil {

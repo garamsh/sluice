@@ -96,7 +96,6 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mu := core.Use{Workspace: ws.ID, Secret: b.Secret}
-	u := useOf(mu)
 	rec.model, err = modelOf(body)
 	if err != nil {
 		g.meter.Refuse(mu, "", now)
@@ -112,7 +111,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		limit := limitOf(l)
 		g.conf.Log.Warn("egress llm limit", "workspace", ws.ID, "secret", rec.secret, "model", rec.model,
 			"limit", limit, "at", now.UTC(), "retryAfter", until.UTC())
-		g.tele.limit(u, rec.model, limit)
+		g.metrics.Limit(mu, rec.model, l)
 		g.ledger.Add(core.Record{LLMLimit: &core.LimitHit{Workspace: ws.ID, Secret: b.Secret, Model: rec.model, Limit: l, At: now.UTC(), RetryAfter: until.UTC()}})
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(until.Sub(now).Round(time.Second)/time.Second), 10))
 		g.refuseLLM(w, rec, refusal{http.StatusTooManyRequests, "the request is past the secret's " + limit + " limit"})
@@ -151,7 +150,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	resp, err := g.conf.LLMClient.Do(req)
 	if err != nil {
 		g.meter.Count(mu, rec.model, now, 0, 0)
-		g.tele.llm(u, rec.model, 0, 0)
+		g.metrics.LLM(mu, rec.model, 0, 0)
 		g.refuseLLM(w, rec, refusal{http.StatusBadGateway, "the model API did not answer: " + reasonOf(err)})
 		return
 	}
@@ -181,7 +180,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	scan.end()
 	g.meter.Count(mu, rec.model, now, scan.in, scan.out)
-	g.tele.llm(u, rec.model, scan.in, scan.out)
+	g.metrics.LLM(mu, rec.model, scan.in, scan.out)
 	g.conf.Log.Info("egress llm", append(rec.attrs(), "outcome", "forwarded", "status", resp.StatusCode,
 		"inputTokens", scan.in, "outputTokens", scan.out)...)
 }

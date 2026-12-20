@@ -61,7 +61,7 @@ type refusal struct {
 
 func (g *Gateway) refuse(c io.Writer, rec record, r refusal) {
 	g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "refused", "status", r.status, "reason", r.reason)...)
-	g.tele.connection(rec, "refused")
+	g.metrics.Connection(rec.workspace, rec.via, "refused")
 	body := r.reason + "\n"
 	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
 		r.status, http.StatusText(r.status), len(body), body)
@@ -137,7 +137,7 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 	}
 	sent, received := tunnel(c, br, up)
 	g.conf.Log.Info("egress tunnel", append(rec.attrs(), "outcome", "carried", "bytesSent", sent, "bytesReceived", received)...)
-	g.tele.connection(rec, "carried")
+	g.metrics.Connection(rec.workspace, rec.via, "carried")
 }
 
 // forward carries one request in absolute form, http://, which req is, to its host (mvmd ADR 0081 item

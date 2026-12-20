@@ -101,9 +101,6 @@ func refOf(r core.SecretRef) egressapi.SecretRef {
 	return egressapi.SecretRef{Caller: r.Caller, Name: r.Name}
 }
 
-// useOf returns u as the metrics name it.
-func useOf(u core.Use) use { return use{workspace: u.Workspace, secret: refOf(u.Secret)} }
-
 // recordsOf returns the control API's records of what the inside's ledger answered, nil records
 // for nil.
 func recordsOf(rs core.Records) egressapi.Records {

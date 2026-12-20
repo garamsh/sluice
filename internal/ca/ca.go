@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 )
 
 const (
@@ -42,7 +42,7 @@ var ErrNotCovered = errors.New("the name is not one the CA was made for")
 
 // CA is one workspace's certificate authority.
 type CA struct {
-	hosts []egressapi.Destination
+	hosts []core.Destination
 	cert  *x509.Certificate
 	key   *ecdsa.PrivateKey
 
@@ -53,7 +53,7 @@ type CA struct {
 // New makes a CA for the workspace id that permits the names of hosts and no other: a host's name
 // for an exact destination, and the names below it for a wildcard. hosts must not be empty, since
 // a CA with no permitted name would be constrained by nothing.
-func New(id string, hosts []egressapi.Destination, now time.Time) (*CA, error) {
+func New(id string, hosts []core.Destination, now time.Time) (*CA, error) {
 	if len(hosts) == 0 {
 		return nil, errors.New("a CA permits at least one host")
 	}
@@ -96,7 +96,7 @@ func New(id string, hosts []egressapi.Destination, now time.Time) (*CA, error) {
 
 // permitted returns the name constraints of hosts: a name, which X.509 reads as the name and every
 // name below it, for an exact destination, and ".name", the names below it alone, for a wildcard.
-func permitted(hosts []egressapi.Destination) []string {
+func permitted(hosts []core.Destination) []string {
 	var out []string
 	for _, h := range hosts {
 		c := h.Name()
@@ -111,11 +111,11 @@ func permitted(hosts []egressapi.Destination) []string {
 }
 
 // Hosts returns the destinations the CA was made for.
-func (c *CA) Hosts() []egressapi.Destination { return slices.Clone(c.hosts) }
+func (c *CA) Hosts() []core.Destination { return slices.Clone(c.hosts) }
 
 // Covers reports whether one of the destinations the CA was made for matches host and port.
 func (c *CA) Covers(host string, port uint16) bool {
-	return slices.ContainsFunc(c.hosts, func(d egressapi.Destination) bool { return d.Matches(host, port) })
+	return slices.ContainsFunc(c.hosts, func(d core.Destination) bool { return d.Matches(host, port) })
 }
 
 // CertificatePEM returns the CA's certificate in PEM.

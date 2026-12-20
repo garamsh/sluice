@@ -21,7 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 	"github.com/garamsh/sluice/internal/provider"
 )
 
@@ -120,9 +120,9 @@ func (e *endpoint) count() int {
 	return e.asked
 }
 
-func bound(e *endpoint, key string) egressapi.Bound {
-	return egressapi.Bound{Placeholder: "GH_TOKEN", Secret: egressapi.SecretRef{Caller: "alice", Name: "app"}, Value: egressapi.Value(key),
-		GitHubApp: &egressapi.GitHubApp{AppID: appID, InstallationID: installationID, API: e.srv.URL + "/api/v3"}}
+func bound(e *endpoint, key string) core.Binding {
+	return core.Binding{Placeholder: "GH_TOKEN", Secret: core.SecretRef{Caller: "alice", Name: "app"}, Value: core.Value(key),
+		GitHubApp: &core.GitHubApp{AppID: appID, InstallationID: installationID, API: e.srv.URL + "/api/v3"}}
 }
 
 func TestTokens_ReusesATokenUntilFiveMinutesBeforeItsExpiry(t *testing.T) {
@@ -156,12 +156,12 @@ func TestTokens_ObtainsANewTokenWhenTheKeyOrTheAppChanges(t *testing.T) {
 	pkcs8, err := x509.MarshalPKCS8PrivateKey(k)
 	require.NoError(t, err)
 	changed := b
-	changed.Value = egressapi.Value(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
+	changed.Value = core.Value(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
 	tok, err := tokens.Token(context.Background(), changed, base)
 	require.NoError(t, err)
 	assert.Equal(t, "ghs_token2", tok, "the same key in PKCS #8 is another value, and obtains a token of its own")
 
-	tokens.Forget(func(egressapi.SecretRef) bool { return false })
+	tokens.Forget(func(core.SecretRef) bool { return false })
 	tok, err = tokens.Token(context.Background(), changed, base)
 	require.NoError(t, err)
 	assert.Equal(t, "ghs_token3", tok, "a forgotten secret's token is not kept")
@@ -213,8 +213,8 @@ func TestTokens_FailsForAnAnswerThatIsNoToken(t *testing.T) {
 				_, _ = w.Write([]byte(answer))
 			}))
 			defer srv.Close()
-			b := egressapi.Bound{Secret: egressapi.SecretRef{Caller: "alice", Name: "app"}, Value: egressapi.Value(key),
-				GitHubApp: &egressapi.GitHubApp{AppID: appID, InstallationID: installationID, API: srv.URL}}
+			b := core.Binding{Secret: core.SecretRef{Caller: "alice", Name: "app"}, Value: core.Value(key),
+				GitHubApp: &core.GitHubApp{AppID: appID, InstallationID: installationID, API: srv.URL}}
 			_, err := provider.NewTokens(srv.Client()).Token(context.Background(), b, base)
 			var pe *provider.Error
 			require.ErrorAs(t, err, &pe)

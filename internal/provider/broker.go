@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 	"github.com/garamsh/sluice/internal/roots"
 	"github.com/garamsh/sluice/tokenapi/tokenv1"
 )
@@ -42,7 +43,7 @@ var forbiddenHeaders = []string{"Host", "Content-Length", "Transfer-Encoding", "
 // that gives a workspace another Sandbox or principal never reuses the other's token.
 type BrokerKey struct {
 	Workspace  string
-	Sandbox    egressapi.Sandbox
+	Sandbox    core.Sandbox
 	Principal  string
 	Connection string
 }
@@ -51,14 +52,14 @@ type BrokerKey struct {
 // it goes in, canonical, and the scheme before it, empty for none.
 type Issued struct {
 	Token  string
-	Hosts  []egressapi.Destination
+	Hosts  []core.Destination
 	Header string
 	Scheme string
 }
 
 // Allows reports whether one of the answer's destinations matches host and port.
 func (i Issued) Allows(host string, port uint16) bool {
-	return slices.ContainsFunc(i.Hosts, func(d egressapi.Destination) bool { return d.Matches(host, port) })
+	return slices.ContainsFunc(i.Hosts, func(d core.Destination) bool { return d.Matches(host, port) })
 }
 
 // HeaderValue returns the value of the header the token goes in: the scheme, a space and the
@@ -171,7 +172,7 @@ func (b *Broker) Token(ctx context.Context, key BrokerKey, now time.Time) (Issue
 		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok)
 	}
 	req := &tokenv1.IssueTokenRequest{Connection: key.Connection, Principal: key.Principal, Workspace: &tokenv1.Workspace{}}
-	if key.Sandbox != (egressapi.Sandbox{}) {
+	if key.Sandbox != (core.Sandbox{}) {
 		req.Workspace.Sandbox = &tokenv1.Sandbox{Namespace: key.Sandbox.Namespace, Name: key.Sandbox.Name, Uid: key.Sandbox.UID}
 	}
 	resp, err := b.client.IssueToken(ctx, req)
@@ -244,13 +245,13 @@ func answerOf(r *tokenv1.IssueTokenResponse) (Issued, time.Time, error) {
 	case h.GetScheme() != "" && !httpToken(h.GetScheme()):
 		return Issued{}, time.Time{}, &Error{"the token broker's answer names a scheme that is not an HTTP token"}
 	}
-	hosts := make([]egressapi.Destination, 0, len(r.GetHosts()))
+	hosts := make([]core.Destination, 0, len(r.GetHosts()))
 	for _, s := range r.GetHosts() {
 		d, err := egressapi.ParseDestination(s)
 		if err != nil {
 			return Issued{}, time.Time{}, &Error{"the token broker's answer names a host that is not a destination"}
 		}
-		hosts = append(hosts, d)
+		hosts = append(hosts, core.NewDestination(d.Name(), d.Wildcard(), d.Port()))
 	}
 	return Issued{Token: r.GetAccessToken(), Hosts: hosts, Header: name, Scheme: h.GetScheme()}, r.GetExpiresAt().AsTime(), nil
 }

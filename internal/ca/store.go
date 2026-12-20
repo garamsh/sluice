@@ -15,6 +15,7 @@ import (
 
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/atomicfile"
+	"github.com/garamsh/sluice/internal/core"
 )
 
 // fileSuffix ends the name of a CA's file: the workspace's id, then fileSuffix.
@@ -114,7 +115,7 @@ func (s *Store) load(id string) (*CA, error) {
 		if err != nil {
 			return nil, err
 		}
-		c.hosts = append(c.hosts, d)
+		c.hosts = append(c.hosts, core.NewDestination(d.Name(), d.Wildcard(), d.Port()))
 	}
 	if len(c.hosts) == 0 {
 		return nil, errors.New("the CA names no host")

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 )
 
 const (
@@ -146,7 +146,7 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 // of the workspace's hosts, as plain HTTP with nothing put in. A URL that names no port is the
 // entry of port 443 when a bound secret is allowed for it, and of port 80 otherwise
 // (docs/architecture/egress.md). limited bounds what is read of c until the request is taken.
-func (g *Gateway) forward(c net.Conn, req *http.Request, limited *io.LimitedReader, st *state, ws egressapi.Allowed, rec record) {
+func (g *Gateway) forward(c net.Conn, req *http.Request, limited *io.LimitedReader, st *state, ws core.Workspace, rec record) {
 	rec.host = hostOf(req)
 	if req.URL == nil || req.URL.Scheme != "http" || req.URL.Host == "" {
 		g.refuse(c, rec, refusal{http.StatusBadRequest, "a request other than CONNECT names an http:// URL in absolute form"})
@@ -180,7 +180,7 @@ func (g *Gateway) forward(c net.Conn, req *http.Request, limited *io.LimitedRead
 }
 
 // route returns where an http:// URL goes for the workspace ws, and false when ws may not reach it.
-func route(u *url.URL, ws egressapi.Allowed) (destination, bool) {
+func route(u *url.URL, ws core.Workspace) (destination, bool) {
 	host := strings.ToLower(u.Hostname())
 	if p := u.Port(); p != "" {
 		n, err := strconv.ParseUint(p, 10, 16)
@@ -202,7 +202,7 @@ const established = "HTTP/1.1 200 Connection established\r\n\r\n"
 // connect resolves host once, and connects to the first of its addresses that the check admits,
 // trying the next admitted one when a connection fails. It returns nil and the refusal when no
 // admitted address answers or none is admitted.
-func (g *Gateway) connect(host string, port uint16, rules *egressapi.Rules) (net.Conn, refusal) {
+func (g *Gateway) connect(host string, port uint16, rules *core.Rules) (net.Conn, refusal) {
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
 	addrs, err := g.conf.Resolve(ctx, host)
@@ -215,7 +215,7 @@ func (g *Gateway) connect(host string, port uint16, rules *egressapi.Rules) (net
 	}
 	r := refusal{http.StatusForbidden, "the destination resolves only to addresses a workspace may not reach"}
 	for _, a := range addrs {
-		if CheckAddress(a, own, rules.Forbidden()) != nil {
+		if core.CheckAddress(a, own, rules.Forbidden()) != nil {
 			continue
 		}
 		dctx, dcancel := context.WithTimeout(ctx, dialTimeout)

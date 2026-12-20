@@ -14,13 +14,13 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 	"github.com/garamsh/sluice/internal/provider"
 	"github.com/garamsh/sluice/internal/provider/brokertest"
 	"github.com/garamsh/sluice/tokenapi/tokenv1"
 )
 
-var clusterKey = provider.BrokerKey{Workspace: "ws1", Sandbox: egressapi.Sandbox{Namespace: "team-a", Name: "bot-1", UID: "uid-1"},
+var clusterKey = provider.BrokerKey{Workspace: "ws1", Sandbox: core.Sandbox{Namespace: "team-a", Name: "bot-1", UID: "uid-1"},
 	Principal: "bot:alice", Connection: "github"}
 
 // brokers serves s at a Unix socket and over TLS, and returns a Broker of each, by name, whose

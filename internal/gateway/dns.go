@@ -9,7 +9,7 @@ import (
 
 	"github.com/miekg/dns"
 
-	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 )
 
 // The DNS listener takes a workspace's UDP and TCP port 53 that the host's firewall sends to the
@@ -124,7 +124,7 @@ func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string) {
 		return dns.RcodeRefused, "refused"
 	}
 	rec.workspace = ws.ID
-	if q.Qclass != dns.ClassINET || !permitsName(ws, rec.host) {
+	if q.Qclass != dns.ClassINET || !ws.PermitsName(rec.host) {
 		return dns.RcodeRefused, "refused"
 	}
 	if q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA {
@@ -145,7 +145,7 @@ func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string) {
 		return dns.RcodeServerFailure, "failed"
 	}
 	for _, a := range addrs {
-		if CheckAddress(a, own, st.Forbidden()) != nil {
+		if core.CheckAddress(a, own, st.Forbidden()) != nil {
 			continue
 		}
 		a = a.Unmap()
@@ -178,16 +178,6 @@ func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string) {
 func hasFamily(addrs []netip.Addr, qtype uint16) bool {
 	for _, a := range addrs {
 		if a.Unmap().Is4() == (qtype == dns.TypeA) {
-			return true
-		}
-	}
-	return false
-}
-
-// permitsName reports whether one of ws's hosts permits name, whatever its port.
-func permitsName(ws egressapi.Allowed, name string) bool {
-	for _, d := range ws.Destinations {
-		if d.Matches(name, d.Port()) {
 			return true
 		}
 	}

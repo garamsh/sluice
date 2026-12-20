@@ -24,7 +24,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 )
 
 const (
@@ -50,7 +50,7 @@ func (e *Error) Error() string { return e.Reason }
 type Tokens struct {
 	client *http.Client
 	mu     sync.Mutex
-	slots  map[egressapi.SecretRef]*slot
+	slots  map[core.SecretRef]*slot
 }
 
 // slot is one secret's token. mu is held while it is obtained, so concurrent requests for the
@@ -68,13 +68,13 @@ type slot struct {
 
 // NewTokens returns Tokens that obtain tokens with client.
 func NewTokens(client *http.Client) *Tokens {
-	return &Tokens{client: client, slots: map[egressapi.SecretRef]*slot{}}
+	return &Tokens{client: client, slots: map[core.SecretRef]*slot{}}
 }
 
 // Token returns the token to put in for b, a ProviderGitHubApp or ProviderOAuthRefresh secret, at
 // now: the one it holds for b while it is more than RenewBefore from its expiry and was obtained
 // with b's settings and value, else a new one. The error is an *Error.
-func (t *Tokens) Token(ctx context.Context, b egressapi.Bound, now time.Time) (string, error) {
+func (t *Tokens) Token(ctx context.Context, b core.Binding, now time.Time) (string, error) {
 	if b.GitHubApp == nil && b.OAuth == nil {
 		return "", &Error{"the secret's provider issues no token"}
 	}
@@ -108,7 +108,7 @@ func (t *Tokens) Token(ctx context.Context, b egressapi.Bound, now time.Time) (s
 
 // Forget drops the tokens of every secret keep does not hold, so a secret a table no longer names
 // leaves no token behind.
-func (t *Tokens) Forget(keep func(egressapi.SecretRef) bool) {
+func (t *Tokens) Forget(keep func(core.SecretRef) bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	for ref := range t.slots {
@@ -120,7 +120,7 @@ func (t *Tokens) Forget(keep func(egressapi.SecretRef) bool) {
 
 // source identifies the settings a token was obtained with, so a changed App, API, endpoint or
 // client obtains a new one. The value is not in it: slot.origin holds that.
-func source(b egressapi.Bound) [sha256.Size]byte {
+func source(b core.Binding) [sha256.Size]byte {
 	if o := b.OAuth; o != nil {
 		return sha256.Sum256(fmt.Appendf(nil, "oauth\x00%s\x00%s\x00%s\x00%s\x00%s", o.TokenURL, o.ClientID, o.ClientAuth, string(o.ClientSecret), o.Scope))
 	}
@@ -136,7 +136,7 @@ type tokenAnswer struct {
 
 // obtain asks app's API for an installation token with a JWT key signs, and returns the token and
 // its expiry.
-func (t *Tokens) obtain(ctx context.Context, app egressapi.GitHubApp, key string, now time.Time) (string, time.Time, error) {
+func (t *Tokens) obtain(ctx context.Context, app core.GitHubApp, key string, now time.Time) (string, time.Time, error) {
 	k, err := parseKey(key)
 	if err != nil {
 		return "", time.Time{}, err

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 	"github.com/garamsh/sluice/internal/provider"
 )
 
@@ -94,23 +95,25 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		g.refuseLLM(w, rec, refusal{http.StatusRequestEntityTooLarge, "the request's body is above " + strconv.Itoa(maxLLMBody) + " bytes"})
 		return
 	}
-	u := use{workspace: ws.ID, secret: b.Secret}
+	mu := core.Use{Workspace: ws.ID, Secret: b.Secret}
+	u := useOf(mu)
 	rec.model, err = modelOf(body)
 	if err != nil {
-		g.meter.refuse(u, "", now)
+		g.meter.Refuse(mu, "", now)
 		g.refuseLLM(w, rec, refusal{http.StatusBadRequest, err.Error()})
 		return
 	}
 	if !b.LLM.Allows(rec.model) {
-		g.meter.refuse(u, rec.model, now)
+		g.meter.Refuse(mu, rec.model, now)
 		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the request names no model the secret allows"})
 		return
 	}
-	if limit, until := g.meter.admit(u, rec.model, b.LLM.Limits, now); limit != "" {
+	if l, until := g.meter.Admit(mu, rec.model, b.LLM.Limits, now); l != "" {
+		limit := limitOf(l)
 		g.conf.Log.Warn("egress llm limit", "workspace", ws.ID, "secret", rec.secret, "model", rec.model,
 			"limit", limit, "at", now.UTC(), "retryAfter", until.UTC())
 		g.tele.limit(u, rec.model, limit)
-		g.records.add(egressapi.Record{LLMLimit: &egressapi.LLMLimit{Workspace: ws.ID, Secret: b.Secret, Model: rec.model, Limit: limit, At: now.UTC(), RetryAfter: until.UTC()}})
+		g.records.add(egressapi.Record{LLMLimit: &egressapi.LLMLimit{Workspace: ws.ID, Secret: refOf(b.Secret), Model: rec.model, Limit: limit, At: now.UTC(), RetryAfter: until.UTC()}})
 		w.Header().Set("Retry-After", strconv.FormatInt(int64(until.Sub(now).Round(time.Second)/time.Second), 10))
 		g.refuseLLM(w, rec, refusal{http.StatusTooManyRequests, "the request is past the secret's " + limit + " limit"})
 		return
@@ -147,7 +150,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	resp, err := g.llmClient.Do(req)
 	if err != nil {
-		g.meter.count(u, rec.model, now, 0, 0)
+		g.meter.Count(mu, rec.model, now, 0, 0)
 		g.tele.llm(u, rec.model, 0, 0)
 		g.refuseLLM(w, rec, refusal{http.StatusBadGateway, "the model API did not answer: " + reasonOf(err)})
 		return
@@ -177,7 +180,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	scan.end()
-	g.meter.count(u, rec.model, now, scan.in, scan.out)
+	g.meter.Count(mu, rec.model, now, scan.in, scan.out)
 	g.tele.llm(u, rec.model, scan.in, scan.out)
 	g.conf.Log.Info("egress llm", append(rec.attrs(), "outcome", "forwarded", "status", resp.StatusCode,
 		"inputTokens", scan.in, "outputTokens", scan.out)...)
@@ -286,7 +289,7 @@ func (g *Gateway) logUsage(tick <-chan time.Time) {
 		case <-tick:
 		}
 		now := g.conf.Now()
-		usage := g.meter.take(now)
+		usage := usagesOf(g.meter.Take(now))
 		g.records.close(now, usage)
 		for _, u := range usage {
 			g.conf.Log.Info("egress llm usage", "workspace", u.Workspace, "secret", u.Secret.String(), "model", u.Model,

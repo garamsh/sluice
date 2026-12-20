@@ -1,27 +1,50 @@
-package gateway
+package core
 
 import (
 	"slices"
 	"sync"
 	"time"
-
-	"github.com/garamsh/sluice/egressapi"
 )
 
-// meter holds, in memory, each workspace's use of each LLM secret: the window its limits are
+// Meter holds, in memory, each workspace's use of each LLM secret: the window its limits are
 // counted in, and the per-minute counts of each model that have not been taken yet. A restart of
 // the gateway starts both again (mvmd ADR 0111).
-type meter struct {
+type Meter struct {
 	mu      sync.Mutex
-	windows map[use]*window
-	minutes map[minuteKey]*egressapi.LLMUsage
+	windows map[Use]*window
+	minutes map[minuteKey]*Usage
 }
 
-// use is one workspace's use of one secret.
-type use struct {
-	workspace string
-	secret    egressapi.SecretRef
+// Use is one workspace's use of one secret.
+type Use struct {
+	Workspace string
+	Secret    SecretRef
 }
+
+// Usage is what one workspace's requests through one LLM secret, for one model, took in one
+// minute: the requests carried, the input and output tokens their answers counted, and the
+// requests refused.
+type Usage struct {
+	Workspace    string
+	Secret       SecretRef
+	Model        string
+	Minute       time.Time
+	Requests     int64
+	InputTokens  int64
+	OutputTokens int64
+	Refused      int64
+}
+
+// Limit names the limit of an LLM secret a request is past.
+type Limit string
+
+// The limits of an LLM secret.
+const (
+	// LimitRequestsPerMinute is Limits.RequestsPerMinute.
+	LimitRequestsPerMinute Limit = "requestsPerMinute"
+	// LimitTokensPerDay is Limits.TokensPerDay.
+	LimitTokensPerDay Limit = "tokensPerDay"
+)
 
 // window is the minute and the day (UTC) a use's limits are counted in, and what each holds.
 type window struct {
@@ -32,17 +55,18 @@ type window struct {
 }
 
 type minuteKey struct {
-	use
+	Use
 	model  string
 	minute time.Time
 }
 
-func newMeter() *meter {
-	return &meter{windows: map[use]*window{}, minutes: map[minuteKey]*egressapi.LLMUsage{}}
+// NewMeter returns a Meter that has counted nothing.
+func NewMeter() *Meter {
+	return &Meter{windows: map[Use]*window{}, minutes: map[minuteKey]*Usage{}}
 }
 
 // windowOf returns u's window, moved on to now's minute and day.
-func (m *meter) windowOf(u use, now time.Time) *window {
+func (m *Meter) windowOf(u Use, now time.Time) *window {
 	w := m.windows[u]
 	if w == nil {
 		w = &window{}
@@ -57,36 +81,36 @@ func (m *meter) windowOf(u use, now time.Time) *window {
 	return w
 }
 
-// admit counts a request of u at now against limits and returns "", or, for a request past one,
+// Admit counts a request of u at now against limits and returns "", or, for a request past one,
 // the limit it is past and when the window that holds it ends; such a request is counted refused.
 // A request is admitted while the day's tokens are below the limit, so the request that crosses
 // it is carried and the next refused. Tokens are counted only when an answer ends, so every request
 // admitted below the limit, concurrent ones included, is carried and can pass it by its own tokens.
-func (m *meter) admit(u use, model string, limits egressapi.LLMLimits, now time.Time) (string, time.Time) {
+func (m *Meter) Admit(u Use, model string, limits Limits, now time.Time) (Limit, time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	w := m.windowOf(u, now)
 	switch {
 	case limits.RequestsPerMinute > 0 && w.requests >= limits.RequestsPerMinute:
 		m.usage(u, model, now).Refused++
-		return egressapi.LimitRequestsPerMinute, w.minute.Add(time.Minute)
+		return LimitRequestsPerMinute, w.minute.Add(time.Minute)
 	case limits.TokensPerDay > 0 && w.tokens >= limits.TokensPerDay:
 		m.usage(u, model, now).Refused++
-		return egressapi.LimitTokensPerDay, w.day.Add(24 * time.Hour)
+		return LimitTokensPerDay, w.day.Add(24 * time.Hour)
 	}
 	w.requests++
 	return "", time.Time{}
 }
 
-// refuse counts a request of u for model at now that the gateway refused for its model.
-func (m *meter) refuse(u use, model string, now time.Time) {
+// Refuse counts a request of u for model at now that the gateway refused for its model.
+func (m *Meter) Refuse(u Use, model string, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.usage(u, model, now).Refused++
 }
 
-// count adds a carried request of u for model at now, and the tokens its answer's usage counts.
-func (m *meter) count(u use, model string, now time.Time, in, out int64) {
+// Count adds a carried request of u for model at now, and the tokens its answer's usage counts.
+func (m *Meter) Count(u Use, model string, now time.Time, in, out int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.windowOf(u, now).tokens += in + out
@@ -96,23 +120,24 @@ func (m *meter) count(u use, model string, now time.Time, in, out int64) {
 	c.OutputTokens += out
 }
 
-func (m *meter) usage(u use, model string, now time.Time) *egressapi.LLMUsage {
+// usage returns the counts of u for model in now's minute, which it starts when there are none.
+func (m *Meter) usage(u Use, model string, now time.Time) *Usage {
 	k := minuteKey{u, model, now.Truncate(time.Minute)}
 	c := m.minutes[k]
 	if c == nil {
-		c = &egressapi.LLMUsage{Workspace: u.workspace, Secret: u.secret, Model: model, Minute: k.minute}
+		c = &Usage{Workspace: u.Workspace, Secret: u.Secret, Model: model, Minute: k.minute}
 		m.minutes[k] = c
 	}
 	return c
 }
 
-// take returns, and forgets, the counts of every minute that ended by now, ordered by minute,
+// Take returns, and forgets, the counts of every minute that ended by now, ordered by minute,
 // workspace, secret and model, and forgets the windows of days that ended.
-func (m *meter) take(now time.Time) []egressapi.LLMUsage {
+func (m *Meter) Take(now time.Time) []Usage {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	current := now.Truncate(time.Minute)
-	var out []egressapi.LLMUsage
+	var out []Usage
 	for k, c := range m.minutes {
 		if k.minute.Before(current) {
 			out = append(out, *c)
@@ -125,7 +150,7 @@ func (m *meter) take(now time.Time) []egressapi.LLMUsage {
 			delete(m.windows, u)
 		}
 	}
-	slices.SortFunc(out, func(a, b egressapi.LLMUsage) int {
+	slices.SortFunc(out, func(a, b Usage) int {
 		if c := a.Minute.Compare(b.Minute); c != 0 {
 			return c
 		}

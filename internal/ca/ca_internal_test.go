@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 )
 
 // signed returns a leaf the CA's own key signs for the names and addresses given, past Leaf's own
@@ -42,11 +43,11 @@ func signed(t *testing.T, c *CA, names []string, ips []net.IP) *x509.Certificate
 }
 
 func TestCA_NameConstraintsRefuseALeafForANameOutsideThem(t *testing.T) {
-	var hosts []egressapi.Destination
+	var hosts []core.Destination
 	for _, h := range []string{"api.example.com", "*.github.com"} {
 		d, err := egressapi.ParseDestination(h)
 		require.NoError(t, err)
-		hosts = append(hosts, d)
+		hosts = append(hosts, core.NewDestination(d.Name(), d.Wildcard(), d.Port()))
 	}
 	c, err := New("ws", hosts, time.Now())
 	require.NoError(t, err)

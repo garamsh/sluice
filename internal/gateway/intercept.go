@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/ca"
+	"github.com/garamsh/sluice/internal/core"
 )
 
 // alpn is the one application protocol the gateway offers on either side of a connection it opens
@@ -36,7 +36,7 @@ func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 // connection carries that one request; the workspace sends its next one in a CONNECT of its own.
 // A transparent connection (sluice ADR 0003) sent no CONNECT, so it is answered nothing before its
 // TLS and closed unanswered where a CONNECT would be refused.
-func (g *Gateway) intercept(c, up net.Conn, ws egressapi.Allowed, a *ca.CA, rec record, transparent bool) {
+func (g *Gateway) intercept(c, up net.Conn, ws core.Workspace, a *ca.CA, rec record, transparent bool) {
 	refuse := func(r refusal) {
 		if transparent {
 			g.drop(rec, r.reason)

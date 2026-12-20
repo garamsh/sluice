@@ -93,7 +93,7 @@ type Config struct {
 	Events EventsConfig
 	// Broker asks the caller's token broker for a broker secret's token (sluice ADR 0008): none
 	// when nil, and a request that needs one is refused. The caller closes it after the gateway.
-	Broker *provider.Broker
+	Broker core.Broker
 }
 
 // DefaultStateDir is the gateway's state directory, which systemd makes for sluice.service,
@@ -128,8 +128,8 @@ type Gateway struct {
 	conns  sync.WaitGroup
 
 	state atomic.Pointer[state]
-	// tokens holds the short-lived tokens obtained for the secrets whose provider issues them.
-	tokens *provider.Tokens
+	// secrets decides what is put in for a binding, asking the token issuers and the broker.
+	secrets *core.Secrets
 
 	// llm serves the LLM listener; llmClient sends its requests on, and meter counts them.
 	llm       *http.Server
@@ -215,7 +215,8 @@ func New(conf Config) *Gateway {
 			TLSClientConfig: &tls.Config{RootCAs: conf.Roots, MinVersion: tls.VersionTLS12},
 		}
 	}
-	g.tokens = provider.NewTokens(&http.Client{Timeout: requestTimeout, CheckRedirect: noRedirect, Transport: transport()})
+	tokens := provider.NewTokens(&http.Client{Timeout: requestTimeout, CheckRedirect: noRedirect, Transport: transport()})
+	g.secrets = core.NewSecrets(tokens, conf.Broker, time.Now)
 	// A model API's answer may stream for minutes: only its headers are bounded.
 	llmTransport := transport()
 	llmTransport.ResponseHeaderTimeout = 5 * time.Minute
@@ -376,28 +377,7 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 		}
 	}
 	g.records.seals(g.conf.Now(), lacking)
-	if g.conf.Broker != nil {
-		g.conf.Broker.Forget(func(key provider.BrokerKey) bool {
-			for a := range rules.All() {
-				for _, b := range a.Bindings {
-					if b.Connection != "" && brokerKey(a, b) == key {
-						return true
-					}
-				}
-			}
-			return false
-		})
-	}
-	g.tokens.Forget(func(ref core.SecretRef) bool {
-		for a := range rules.All() {
-			for _, b := range a.Bindings {
-				if b.Secret == ref {
-					return true
-				}
-			}
-		}
-		return false
-	})
+	g.secrets.Forget(rules)
 	for id := range had {
 		if authorities[id] != nil {
 			continue

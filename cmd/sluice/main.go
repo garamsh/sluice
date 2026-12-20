@@ -25,6 +25,7 @@ import (
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	"github.com/garamsh/sluice/internal/ca"
+	"github.com/garamsh/sluice/internal/core"
 	"github.com/garamsh/sluice/internal/gateway"
 	"github.com/garamsh/sluice/internal/keys"
 	"github.com/garamsh/sluice/internal/provider"
@@ -123,6 +124,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// A nil *provider.Broker in the interface would be a broker that is there; none is a nil
+	// core.Broker.
+	var tokenBrokerPort core.Broker
+	if broker != nil {
+		tokenBrokerPort = broker
+	}
 	g := gateway.New(gateway.Config{Meter: meter, Log: log, Authorities: ca.NewStore(*state), ControlSocket: *control,
 		ProxyPort: proxyAt,
 		LLMPort:   llmAt,
@@ -131,7 +138,7 @@ func run() error {
 		DNSPort:   dnsAt,
 		Keys:      src.Load,
 		Events:    events,
-		Broker:    broker})
+		Broker:    tokenBrokerPort})
 	srv := &http.Server{Handler: g.ControlHandler(), ReadHeaderTimeout: 5 * time.Second}
 	errs := make(chan error, 1)
 	go func() { errs <- srv.Serve(l) }()

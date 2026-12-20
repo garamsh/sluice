@@ -38,39 +38,6 @@ const BrokerReuse = 5 * time.Minute
 var forbiddenHeaders = []string{"Host", "Content-Length", "Transfer-Encoding", "Trailer", "Connection",
 	"Proxy-Connection", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "TE", "Upgrade"}
 
-// BrokerKey is whom the token broker issues a token for: the workspace, by its id and the Sandbox
-// and principal the table gives it, and the app connection. A token is kept per key, so a table
-// that gives a workspace another Sandbox or principal never reuses the other's token.
-type BrokerKey struct {
-	Workspace  string
-	Sandbox    core.Sandbox
-	Principal  string
-	Connection string
-}
-
-// Issued is what the token broker answered: the token, the destinations it may go to, the header
-// it goes in, canonical, and the scheme before it, empty for none.
-type Issued struct {
-	Token  string
-	Hosts  []core.Destination
-	Header string
-	Scheme string
-}
-
-// Allows reports whether one of the answer's destinations matches host and port.
-func (i Issued) Allows(host string, port uint16) bool {
-	return slices.ContainsFunc(i.Hosts, func(d core.Destination) bool { return d.Matches(host, port) })
-}
-
-// HeaderValue returns the value of the header the token goes in: the scheme, a space and the
-// token, or the token alone.
-func (i Issued) HeaderValue() string {
-	if i.Scheme == "" {
-		return i.Token
-	}
-	return i.Scheme + " " + i.Token
-}
-
 // Broker asks the caller's token broker, over sluice.token.v1.TokenBroker, for the access token of
 // an app connection for a workspace, and keeps each in memory alone until the earlier of its expiry
 // and BrokerReuse. It never writes a token anywhere, and its errors never hold one.
@@ -80,14 +47,14 @@ type Broker struct {
 	tokenFile string
 
 	mu    sync.Mutex
-	slots map[BrokerKey]*brokerSlot
+	slots map[core.BrokerKey]*brokerSlot
 }
 
 // brokerSlot is one key's token. mu is held while it is asked for, so concurrent requests for the
 // key wait for one answer instead of each asking.
 type brokerSlot struct {
 	mu     sync.Mutex
-	issued Issued
+	issued core.Issued
 	until  time.Time
 }
 
@@ -137,7 +104,7 @@ func NewBroker(target, tokenFile, caFile string, log *slog.Logger) (*Broker, err
 	if err != nil {
 		return nil, fmt.Errorf("the token broker %q: %w", target, err)
 	}
-	return &Broker{conn: conn, client: tokenv1.NewTokenBrokerClient(conn), tokenFile: tokenFile, slots: map[BrokerKey]*brokerSlot{}}, nil
+	return &Broker{conn: conn, client: tokenv1.NewTokenBrokerClient(conn), tokenFile: tokenFile, slots: map[core.BrokerKey]*brokerSlot{}}, nil
 }
 
 // Close closes the connection to the token broker.
@@ -147,7 +114,7 @@ func (b *Broker) Close() error { return b.conn.Close() }
 // expiry and BrokerReuse after it was asked for, else one it asks the token broker for. The error
 // is an *Error, whose reason names the refusal's gRPC code but never what the broker wrote, the
 // gateway's own token or an access token.
-func (b *Broker) Token(ctx context.Context, key BrokerKey, now time.Time) (Issued, error) {
+func (b *Broker) Token(ctx context.Context, key core.BrokerKey, now time.Time) (core.Issued, error) {
 	b.mu.Lock()
 	s := b.slots[key]
 	if s == nil {
@@ -161,13 +128,13 @@ func (b *Broker) Token(ctx context.Context, key BrokerKey, now time.Time) (Issue
 	if s.issued.Token != "" && now.Before(s.until) {
 		return s.issued, nil
 	}
-	s.issued, s.until = Issued{}, time.Time{}
+	s.issued, s.until = core.Issued{}, time.Time{}
 	if b.tokenFile != "" {
 		raw, err := os.ReadFile(b.tokenFile)
 		tok := strings.TrimSpace(string(raw))
 		clear(raw)
 		if err != nil || !headerSafe(tok) {
-			return Issued{}, &Error{"the gateway's token file could not be read, is empty or is not one token"}
+			return core.Issued{}, &Error{"the gateway's token file could not be read, is empty or is not one token"}
 		}
 		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok)
 	}
@@ -177,14 +144,14 @@ func (b *Broker) Token(ctx context.Context, key BrokerKey, now time.Time) (Issue
 	}
 	resp, err := b.client.IssueToken(ctx, req)
 	if err != nil {
-		return Issued{}, &Error{refusalOf(err)}
+		return core.Issued{}, &Error{refusalOf(err)}
 	}
 	issued, expires, err := answerOf(resp)
 	if err != nil {
-		return Issued{}, err
+		return core.Issued{}, err
 	}
 	if !now.Before(expires) {
-		return Issued{}, &Error{"the token broker's token has already expired"}
+		return core.Issued{}, &Error{"the token broker's token has already expired"}
 	}
 	s.issued, s.until = issued, now.Add(BrokerReuse)
 	if expires.Before(s.until) {
@@ -195,7 +162,7 @@ func (b *Broker) Token(ctx context.Context, key BrokerKey, now time.Time) (Issue
 
 // Forget drops the tokens of every key keep does not hold, so a workspace or a connection a table
 // no longer names leaves no token behind.
-func (b *Broker) Forget(keep func(BrokerKey) bool) {
+func (b *Broker) Forget(keep func(core.BrokerKey) bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for key := range b.slots {
@@ -226,34 +193,34 @@ func refusalOf(err error) string {
 	}
 }
 
-// answerOf returns the answer as an Issued and its expiry, or refuses one whose token is not a run
+// answerOf returns the answer as a core.Issued and its expiry, or refuses one whose token is not a run
 // of visible ASCII, that has no expiry, whose hosts are not 1 to egressapi.MaxHosts destinations,
 // whose header is not an HTTP field name or is one the gateway writes itself, or whose scheme is
 // not empty or an HTTP token.
-func answerOf(r *tokenv1.IssueTokenResponse) (Issued, time.Time, error) {
+func answerOf(r *tokenv1.IssueTokenResponse) (core.Issued, time.Time, error) {
 	h := r.GetHeader()
 	name := http.CanonicalHeaderKey(h.GetName())
 	switch {
 	case !headerSafe(r.GetAccessToken()):
-		return Issued{}, time.Time{}, &Error{"the token broker's answer holds no token"}
+		return core.Issued{}, time.Time{}, &Error{"the token broker's answer holds no token"}
 	case r.GetExpiresAt() == nil || r.GetExpiresAt().CheckValid() != nil:
-		return Issued{}, time.Time{}, &Error{"the token broker's answer has no expiry"}
+		return core.Issued{}, time.Time{}, &Error{"the token broker's answer has no expiry"}
 	case len(r.GetHosts()) == 0 || len(r.GetHosts()) > egressapi.MaxHosts:
-		return Issued{}, time.Time{}, &Error{fmt.Sprintf("the token broker's answer names no host or more than %d", egressapi.MaxHosts)}
+		return core.Issued{}, time.Time{}, &Error{fmt.Sprintf("the token broker's answer names no host or more than %d", egressapi.MaxHosts)}
 	case !httpToken(name) || slices.ContainsFunc(forbiddenHeaders, func(f string) bool { return strings.EqualFold(f, name) }):
-		return Issued{}, time.Time{}, &Error{"the token broker's answer names no header the gateway puts a token in"}
+		return core.Issued{}, time.Time{}, &Error{"the token broker's answer names no header the gateway puts a token in"}
 	case h.GetScheme() != "" && !httpToken(h.GetScheme()):
-		return Issued{}, time.Time{}, &Error{"the token broker's answer names a scheme that is not an HTTP token"}
+		return core.Issued{}, time.Time{}, &Error{"the token broker's answer names a scheme that is not an HTTP token"}
 	}
 	hosts := make([]core.Destination, 0, len(r.GetHosts()))
 	for _, s := range r.GetHosts() {
 		d, err := egressapi.ParseDestination(s)
 		if err != nil {
-			return Issued{}, time.Time{}, &Error{"the token broker's answer names a host that is not a destination"}
+			return core.Issued{}, time.Time{}, &Error{"the token broker's answer names a host that is not a destination"}
 		}
 		hosts = append(hosts, core.NewDestination(d.Name(), d.Wildcard(), d.Port()))
 	}
-	return Issued{Token: r.GetAccessToken(), Hosts: hosts, Header: name, Scheme: h.GetScheme()}, r.GetExpiresAt().AsTime(), nil
+	return core.Issued{Token: r.GetAccessToken(), Hosts: hosts, Header: name, Scheme: h.GetScheme()}, r.GetExpiresAt().AsTime(), nil
 }
 
 // httpToken reports whether s is an HTTP token (RFC 9110 §5.6.2), as a field name and an

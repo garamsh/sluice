@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 	"github.com/garamsh/sluice/internal/provider"
 )
 
@@ -86,12 +87,12 @@ func (e *oauthEndpoint) call(i int) oauthCall {
 	return e.calls[i]
 }
 
-func oauthBound(e *oauthEndpoint, auth, refresh string) egressapi.Bound {
-	o := &egressapi.OAuthRefresh{TokenURL: e.srv.URL + "/token", ClientID: "client id", ClientAuth: auth}
+func oauthBound(e *oauthEndpoint, auth, refresh string) core.Binding {
+	o := &core.OAuthRefresh{TokenURL: e.srv.URL + "/token", ClientID: "client id", ClientAuth: auth}
 	if auth != egressapi.ClientAuthNone {
 		o.ClientSecret = "client:secret+"
 	}
-	return egressapi.Bound{Secret: egressapi.SecretRef{Caller: "alice", Name: "drive"}, Value: egressapi.Value(refresh), OAuth: o}
+	return core.Binding{Secret: core.SecretRef{Caller: "alice", Name: "drive"}, Value: core.Value(refresh), OAuth: o}
 }
 
 func TestTokens_SendsTheRefreshGrantWithEachClientAuthentication(t *testing.T) {
@@ -172,7 +173,7 @@ func TestTokens_UsesARotatedRefreshTokenAndKeepsItWhileTheValueIsUnchanged(t *te
 	assert.Equal(t, "rotated1", e.call(1).Form.Get("refresh_token"), "the rotated token replaces the one held")
 
 	// The table is given again with the value as before: the gateway keeps the rotated token.
-	tokens.Forget(func(egressapi.SecretRef) bool { return true })
+	tokens.Forget(func(core.SecretRef) bool { return true })
 	_, err = tokens.Token(ctx, oauthBound(e, egressapi.ClientAuthBasic, "refresh-1"), base)
 	require.NoError(t, err)
 	assert.Equal(t, "rotated2", e.call(2).Form.Get("refresh_token"))
@@ -183,7 +184,7 @@ func TestTokens_UsesARotatedRefreshTokenAndKeepsItWhileTheValueIsUnchanged(t *te
 	assert.Equal(t, "refresh-2", e.call(3).Form.Get("refresh_token"))
 
 	// A secret a table no longer names leaves nothing behind.
-	tokens.Forget(func(egressapi.SecretRef) bool { return false })
+	tokens.Forget(func(core.SecretRef) bool { return false })
 	_, err = tokens.Token(ctx, oauthBound(e, egressapi.ClientAuthBasic, "refresh-2"), base)
 	require.NoError(t, err)
 	assert.Equal(t, "refresh-2", e.call(4).Form.Get("refresh_token"))

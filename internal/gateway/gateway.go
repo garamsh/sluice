@@ -27,6 +27,7 @@ import (
 
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/ca"
+	"github.com/garamsh/sluice/internal/core"
 	"github.com/garamsh/sluice/internal/provider"
 	"github.com/garamsh/sluice/sealed"
 )
@@ -133,7 +134,7 @@ type Gateway struct {
 	// llm serves the LLM listener; llmClient sends its requests on, and meter counts them.
 	llm       *http.Server
 	llmClient *http.Client
-	meter     *meter
+	meter     *core.Meter
 	// records are what the host reads: counts of use, seals that did not open, LLM counts.
 	records *records
 	// tele counts what the records and log lines hold, as OpenTelemetry metrics.
@@ -154,7 +155,7 @@ type openSocket struct {
 
 // state is a table that checked and the CA of each of its workspaces that has one.
 type state struct {
-	egressapi.Rules
+	core.Rules
 	authorities map[string]*ca.CA
 }
 
@@ -205,7 +206,7 @@ func New(conf Config) *Gateway {
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: newMeter(), records: newRecords(), tele: newTelemetry(conf.Meter), sockets: map[string]openSocket{}}
+	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: core.NewMeter(), records: newRecords(), tele: newTelemetry(conf.Meter), sockets: map[string]openSocket{}}
 	// An answer that redirects is the provider's answer, not a place to send a key or a token to.
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	transport := func() *http.Transport {
@@ -283,19 +284,19 @@ func (g *Gateway) dialChecked(_ context.Context, _, addr string) (net.Conn, erro
 // token broker issued are dropped for every workspace, Sandbox, principal and connection the table
 // no longer binds (sluice ADR 0008).
 func (g *Gateway) SetTable(t egressapi.Table) error {
-	rules, err := t.Check()
+	checked, err := t.Check()
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	rules = rules.Open(open(g.keys()))
-	lacked := map[egressapi.SecretRef]bool{}
+	rules := rulesOf(t, checked.Open(open(g.keys())))
+	lacked := map[core.SecretRef]bool{}
 	lacking := map[sealKey]string{}
 	for a := range rules.All() {
 		for _, b := range slices.Concat(a.Bindings, a.LLM) {
 			if b.Lacks == "" {
 				continue
 			}
-			lacking[sealKey{use{a.ID, b.Secret}}] = b.Lacks
+			lacking[sealKey{use{a.ID, refOf(b.Secret)}}] = b.Lacks
 			if !lacked[b.Secret] {
 				lacked[b.Secret] = true
 				g.conf.Log.Warn("egress lacks a secret's value", "secret", b.Secret.String(), "reason", b.Lacks)
@@ -387,7 +388,7 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 			return false
 		})
 	}
-	g.tokens.Forget(func(ref egressapi.SecretRef) bool {
+	g.tokens.Forget(func(ref core.SecretRef) bool {
 		for a := range rules.All() {
 			for _, b := range a.Bindings {
 				if b.Secret == ref {
@@ -477,7 +478,7 @@ func (g *Gateway) serveLLMListener(l net.Listener, where string) {
 // wantSockets returns the tag of each socket of rules's workspaces, by path, or refuses with
 // ErrInvalid a socket at the control API's path or one the gateway holds open with another tag.
 // It is called with g.mu held.
-func (g *Gateway) wantSockets(rules egressapi.Rules) (map[string]socketTag, error) {
+func (g *Gateway) wantSockets(rules core.Rules) (map[string]socketTag, error) {
 	want := map[string]socketTag{}
 	for a := range rules.All() {
 		if a.Socket == "" {
@@ -584,7 +585,7 @@ func open(keys map[string]*ecdh.PrivateKey) egressapi.Opener {
 
 // authorities returns the CA of each workspace of rules: the one had holds for it, else a new one
 // for its intercepted destinations, saved before it is used; a workspace with neither has none.
-func (g *Gateway) authorities(rules egressapi.Rules, had map[string]*ca.CA) (map[string]*ca.CA, error) {
+func (g *Gateway) authorities(rules core.Rules, had map[string]*ca.CA) (map[string]*ca.CA, error) {
 	out := make(map[string]*ca.CA)
 	for a := range rules.All() {
 		if c, ok := had[a.ID]; ok {

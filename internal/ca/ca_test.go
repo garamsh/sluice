@@ -13,14 +13,15 @@ import (
 
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/ca"
+	"github.com/garamsh/sluice/internal/core"
 )
 
-func destinations(t *testing.T, hosts ...string) []egressapi.Destination {
-	var out []egressapi.Destination
+func destinations(t *testing.T, hosts ...string) []core.Destination {
+	var out []core.Destination
 	for _, h := range hosts {
 		d, err := egressapi.ParseDestination(h)
 		require.NoError(t, err)
-		out = append(out, d)
+		out = append(out, core.NewDestination(d.Name(), d.Wildcard(), d.Port()))
 	}
 	return out
 }

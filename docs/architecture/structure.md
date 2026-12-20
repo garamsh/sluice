@@ -32,7 +32,7 @@ Nothing here states how an adapter is built inside, or how sluice is deployed; t
 
 Here the last bullet is taken as follows ([ADR 0009](./adr/0009-sluice-is-a-hexagonal-application-whose-inside-holds-the-policy-and-key-insertion-decisions-in-types-of-its-own.md) item 4): the inside is not divided into rings, so no reference inside it is a defect for its direction.
 
-In sluice the second bullet reads: `internal/core` imports the standard library's value packages (`net/netip`, `time`, `strings` and the like) and nothing that opens a socket or a file, nor `egressapi`, `sealed`, `tokenapi`, or another package of sluice.
+In sluice the second bullet reads: `internal/core` imports the standard library's value packages (`net/netip`, `net/url` for decoding a path, `time`, `strings` and the like) and nothing that opens a socket or a file, nor `egressapi`, `sealed`, `tokenapi`, or another package of sluice. The policy source's adapter, `internal/gateway/table.go`, translates a checked table into the inside's rules and the inside's usage back into the control API's records; `internal/provider` and `internal/ca` take the inside's bindings and destinations.
 
 ## Shape rules every project carries
 
@@ -67,8 +67,7 @@ A conversation earns its own port when its technology can be replaced without th
 
 The code is being moved into this shape by the pull requests of garamsh/sluice#24, which change no behaviour; each removes what it fixes from this list.
 
-- **There is no inside yet.** `internal/gateway` answers from `egressapi.Rules`, the published contract's type, and holds the address check and the LLM meter itself.
-- **Driven adapters speak the contract's types.** `internal/provider` takes `egressapi.Bound` and `egressapi.Destination`, and `internal/ca` takes `egressapi.Destination`.
+- **The listeners reach the driven adapters themselves.** `internal/gateway` asks `internal/provider` for a token and the token broker for a broker secret's (`substitute.go`, `value` and `brokerToken`), so the key-insertion flow that picks the value of a binding runs in a driving adapter rather than in the inside behind ports.
 - **The events sink and the metrics are inside `internal/gateway`** (`events.go`, `telemetry.go`).
 - **`gateway.New` constructs what it depends on.** With a nil field it constructs another adapter, `ca.NewStore(DefaultStateDir)`; it constructs `provider.NewTokens` and its HTTP clients, the events sink and the metrics instruments. The token and LLM clients dial through the gateway's own address check (`dialChecked`), so moving their construction to the composition site needs that check exposed as something the site can pass in.
 

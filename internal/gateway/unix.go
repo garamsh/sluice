@@ -12,7 +12,7 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 )
 
 // umaskMu is held while ListenUnix narrows the process's umask, which every goroutine shares.
@@ -45,14 +45,14 @@ func ListenUnix(path string) (net.Listener, error) {
 // A socket's connection is its workspace's only while the table still gives the socket to the
 // workspace it was opened for, so that a connection accepted before a table moved the path to
 // another workspace is never that one's.
-func (st *state) workspaceOf(src netip.Addr, tag *socketTag) (egressapi.Allowed, string, bool) {
+func (st *state) workspaceOf(src netip.Addr, tag *socketTag) (core.Workspace, string, bool) {
 	if tag == nil {
 		a, ok := st.Lookup(src)
 		return a, "the source address is no workspace's", ok
 	}
 	a, ok := st.LookupSocket(tag.path)
 	if !ok || socketOf(a, tag.llm) != *tag {
-		return egressapi.Allowed{}, "the socket is no workspace's", false
+		return core.Workspace{}, "the socket is no workspace's", false
 	}
 	return a, "", true
 }
@@ -67,7 +67,7 @@ type socketTag struct {
 
 // socketOf returns the tag of the socket of a workspace of the rules: a's proxy socket, or its LLM
 // socket when llm is set.
-func socketOf(a egressapi.Allowed, llm bool) socketTag {
+func socketOf(a core.Workspace, llm bool) socketTag {
 	if llm {
 		return socketTag{path: a.LLMSocket, llm: true, workspace: a.ID}
 	}

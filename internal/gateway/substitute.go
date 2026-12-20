@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 	"github.com/garamsh/sluice/internal/provider"
 )
 
@@ -44,8 +44,8 @@ type destination struct {
 // workspace binds where it may be put (mvmd ADR 0081 item 7, mvmd ADR 0083 item 5, sluice ADR 0002). It refuses req instead,
 // and forwards none of it, when req carries a bound placeholder that cannot be put in, and records
 // the request either way.
-func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws egressapi.Allowed, to destination, rec record) {
-	put, r := prepare(w, req, ws.Bindings, to, func(b egressapi.Bound) (putIn, refusal) { return g.value(ws, b, to) })
+func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws core.Workspace, to destination, rec record) {
+	put, r := prepare(w, req, ws.Bindings, to, func(b core.Binding) (putIn, refusal) { return g.value(ws, b, to) })
 	if r.status != 0 {
 		g.refuse(w, rec, r)
 		return
@@ -58,7 +58,7 @@ func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws egressap
 		return
 	}
 	for _, name := range put {
-		u := use{ws.ID, secretOf(ws.Bindings, name)}
+		u := use{ws.ID, refOf(secretOf(ws.Bindings, name))}
 		g.records.use(u, to.host, g.conf.Now())
 		g.tele.secretUse(u, to.host)
 	}
@@ -81,7 +81,7 @@ func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws egressap
 // its token broker names, whose whole value it replaces, and nowhere else: a request whose
 // placeholder of it is not in that header is refused (sluice ADR 0008). w takes the interim answer
 // to a request that waits for one before it sends its body, when prepare reads the body.
-func prepare(w io.Writer, req *http.Request, bs []egressapi.Bound, to destination, value func(egressapi.Bound) (putIn, refusal)) ([]string, refusal) {
+func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, value func(core.Binding) (putIn, refusal)) ([]string, refusal) {
 	if req.Header.Get("Upgrade") != "" {
 		return nil, refusal{http.StatusNotImplemented, "the gateway does not carry a request to change protocol"}
 	}
@@ -102,7 +102,7 @@ func prepare(w io.Writer, req *http.Request, bs []egressapi.Bound, to destinatio
 		return nil, refusal{http.StatusNotImplemented, "the gateway does not carry a request with trailers from a workspace that binds a secret"}
 	}
 
-	applies := func(b egressapi.Bound) bool { return to.verified && b.Allows(to.host, to.port) && b.AllowsPath(path) }
+	applies := func(b core.Binding) bool { return to.verified && b.Allows(to.host, to.port) && b.AllowsPath(path) }
 	var body []byte
 	readBody := false
 	for _, b := range bs {
@@ -305,7 +305,7 @@ func relayAnswer(w io.Writer, up *bufio.Reader) (status int, answered bool, err 
 // It refuses with 503 a secret whose value the gateway lacks (mvmd ADR 0081 item 9), naming it and
 // why, as a seal that does not open (ADR 0104 item 6), and with 502 one whose token cannot be
 // obtained, naming the secret and the provider's reason, never the key, the JWT or a token.
-func (g *Gateway) value(ws egressapi.Allowed, b egressapi.Bound, to destination) (putIn, refusal) {
+func (g *Gateway) value(ws core.Workspace, b core.Binding, to destination) (putIn, refusal) {
 	if b.Connection != "" {
 		return g.brokerToken(ws, b, to)
 	}
@@ -334,7 +334,7 @@ func (g *Gateway) value(ws egressapi.Allowed, b egressapi.Bound, to destination)
 // broker, with 502 when the broker refuses or cannot be reached, naming its gRPC code, and with
 // 403 when the broker's answer does not allow to as well: the token goes only where both the
 // broker and the workspace allow, and the request is never sent without it.
-func (g *Gateway) brokerToken(ws egressapi.Allowed, b egressapi.Bound, to destination) (putIn, refusal) {
+func (g *Gateway) brokerToken(ws core.Workspace, b core.Binding, to destination) (putIn, refusal) {
 	if g.conf.Broker == nil {
 		return putIn{}, refusal{http.StatusServiceUnavailable, "the gateway has no token broker, which the secret " + b.Secret.String() + " needs"}
 	}
@@ -355,16 +355,16 @@ func (g *Gateway) brokerToken(ws egressapi.Allowed, b egressapi.Bound, to destin
 }
 
 // brokerKey is whom b's token is for in ws.
-func brokerKey(ws egressapi.Allowed, b egressapi.Bound) provider.BrokerKey {
+func brokerKey(ws core.Workspace, b core.Binding) provider.BrokerKey {
 	return provider.BrokerKey{Workspace: ws.ID, Sandbox: ws.Sandbox, Principal: ws.Principal, Connection: b.Connection}
 }
 
 // secretOf returns the secret of bs that name, a SecretRef's String, names.
-func secretOf(bs []egressapi.Bound, name string) egressapi.SecretRef {
+func secretOf(bs []core.Binding, name string) core.SecretRef {
 	for _, b := range bs {
 		if b.Secret.String() == name {
 			return b.Secret
 		}
 	}
-	return egressapi.SecretRef{}
+	return core.SecretRef{}
 }

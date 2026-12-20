@@ -33,6 +33,12 @@ type records struct {
 	sink func(egressapi.Record)
 }
 
+// use is one workspace's use of one secret, as the records and the metrics name it.
+type use struct {
+	workspace string
+	secret    egressapi.SecretRef
+}
+
 type useKey struct {
 	use
 	host   string

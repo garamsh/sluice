@@ -11,13 +11,14 @@ import (
 	"time"
 
 	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/core"
 )
 
 // refresh obtains an access token for b, a ProviderOAuthRefresh secret, with the refresh token s
 // holds: the one an earlier answer rotated the secret's value to, else the value (RFC 6749 §6). It
 // keeps the token in s for as long as the answer's expires_in lets it be reused, and the rotated
 // refresh token when the answer carries one. s's mutex is held by the caller.
-func (t *Tokens) refresh(ctx context.Context, s *slot, b egressapi.Bound, now time.Time) (string, error) {
+func (t *Tokens) refresh(ctx context.Context, s *slot, b core.Binding, now time.Time) (string, error) {
 	o := b.OAuth
 	refreshToken := s.rotated
 	if refreshToken == "" {

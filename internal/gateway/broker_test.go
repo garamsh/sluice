@@ -1,6 +1,7 @@
 package gateway_test
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -274,4 +275,50 @@ func TestGateway_StillNamesAClusterWorkspacesSandboxAndPrincipalWithItsID(t *tes
 	assert.Equal(t, "bot:alice", reqs[0].GetPrincipal())
 	sb := reqs[0].GetWorkspace().GetSandbox()
 	assert.Equal(t, []string{"team-a", "bot-1", "uid-1"}, []string{sb.GetNamespace(), sb.GetName(), sb.GetUid()})
+}
+
+// userAgentTable is brokerTable for api.github.com whose workspace also binds OTHER to a fixed
+// secret for the same host.
+func userAgentTable() egressapi.Table {
+	t := brokerTable([]string{"api.github.com"}, "api.github.com")
+	other := egressapi.SecretRef{Caller: "alice", Name: "other"}
+	t.Workspaces[0].Bindings = append(t.Workspaces[0].Bindings, egressapi.Binding{Placeholder: "OTHER", Secret: other})
+	t.Secrets = append(t.Secrets, secret{Value: marker + "other"}.seal(other, "api.github.com"))
+	return t
+}
+
+func TestGateway_AppendsTheBrokersUserAgentCommentOnlyWhereItPutsTheTokenIn(t *testing.T) {
+	const comment = "bot/b1; owner/alice"
+	s := &brokertest.Server{Answer: func(n int, _ *tokenv1.IssueTokenRequest) (*tokenv1.IssueTokenResponse, error) {
+		a := brokertest.Default(n)
+		a.UserAgentComment = comment
+		return a, nil
+	}}
+	f, _ := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	require.NoError(t, f.gw.SetTable(userAgentTable()))
+	userAgent := func(header ...string) string {
+		req := newRequest(t, http.MethodGet, "https://api.github.com/x", "", header...)
+		if req.Header.Get("User-Agent") == "" {
+			req.Header["User-Agent"] = []string{""} // the client then sends none
+		}
+		status, got, answer := do(t, f.client(), req)
+		require.Equal(t, http.StatusOK, status, answer)
+		_, sent := got.Header["User-Agent"]
+		return fmt.Sprintf("%s %v", got.Header.Get("User-Agent"), sent)
+	}
+
+	assert.Equal(t, "curl/8.5 ("+comment+") true", userAgent("Authorization", "GH_TOKEN", "User-Agent", "curl/8.5"))
+	assert.Equal(t, "("+comment+") true", userAgent("Authorization", "GH_TOKEN"), "a request with none gets the comment alone")
+	assert.Equal(t, "curl/8.5 true", userAgent("User-Agent", "curl/8.5"), "the same host with no placeholder")
+	assert.Equal(t, "curl/8.5 true", userAgent("X-Other", "OTHER", "User-Agent", "curl/8.5"), "another secret's request")
+	assert.Equal(t, " false", userAgent("X-Other", "OTHER"), "another secret's request with none still has none")
+}
+
+func TestGateway_ChangesNoUserAgentForAnAnswerWithNoComment(t *testing.T) {
+	s := &brokertest.Server{}
+	f, _ := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	status, got, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN", "User-Agent", "curl/8.5"))
+	require.Equal(t, http.StatusOK, status, answer)
+	assert.Equal(t, "Bearer "+brokertest.Marker+"1", got.Header.Get("Authorization"), "control: the token was put in")
+	assert.Equal(t, "curl/8.5", got.Header.Get("User-Agent"))
 }

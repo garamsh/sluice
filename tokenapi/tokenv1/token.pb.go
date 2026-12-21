@@ -235,6 +235,11 @@ type IssueTokenResponse struct {
 	Hosts []string `protobuf:"bytes,3,rep,name=hosts,proto3" json:"hosts,omitempty"`
 	// The header the token is put in.
 	Header *Header `protobuf:"bytes,4,opt,name=header,proto3" json:"header,omitempty"`
+	// A comment the gateway appends, in parentheses, to the User-Agent of each request it puts the
+	// token in, such as the bot and the owner the request is made for; empty for none. At most 256
+	// bytes of visible ASCII and single spaces between them, with no parenthesis or backslash; any
+	// other comment is refused, and the request is not sent without the token (sluice ADR 0015).
+	UserAgentComment string `protobuf:"bytes,5,opt,name=user_agent_comment,json=userAgentComment,proto3" json:"user_agent_comment,omitempty"`
 	// How the token is used, as OAuth's token_type: "DPoP" when the broker bound it to the proof key
 	// of the request's proof_jwk (RFC 9449 section 7.1), and "Bearer", or empty, when it did not. For
 	// "DPoP" the gateway adds a DPoP proof signed with that key to each request it puts the token in;
@@ -300,6 +305,13 @@ func (x *IssueTokenResponse) GetHeader() *Header {
 		return x.Header
 	}
 	return nil
+}
+
+func (x *IssueTokenResponse) GetUserAgentComment() string {
+	if x != nil {
+		return x.UserAgentComment
+	}
+	return ""
 }
 
 func (x *IssueTokenResponse) GetTokenType() string {
@@ -381,13 +393,14 @@ const file_sluice_token_v1_token_proto_rawDesc = "" +
 	"\aSandbox\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x10\n" +
-	"\x03uid\x18\x03 \x01(\tR\x03uid\"\xd8\x01\n" +
+	"\x03uid\x18\x03 \x01(\tR\x03uid\"\x86\x02\n" +
 	"\x12IssueTokenResponse\x12!\n" +
 	"\faccess_token\x18\x01 \x01(\tR\vaccessToken\x129\n" +
 	"\n" +
 	"expires_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x14\n" +
 	"\x05hosts\x18\x03 \x03(\tR\x05hosts\x12/\n" +
-	"\x06header\x18\x04 \x01(\v2\x17.sluice.token.v1.HeaderR\x06header\x12\x1d\n" +
+	"\x06header\x18\x04 \x01(\v2\x17.sluice.token.v1.HeaderR\x06header\x12,\n" +
+	"\x12user_agent_comment\x18\x05 \x01(\tR\x10userAgentComment\x12\x1d\n" +
 	"\n" +
 	"token_type\x18\x06 \x01(\tR\ttokenType\"4\n" +
 	"\x06Header\x12\x12\n" +

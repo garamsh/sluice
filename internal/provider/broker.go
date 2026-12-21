@@ -33,6 +33,9 @@ import (
 	"github.com/garamsh/sluice/tokenapi/tokenv1"
 )
 
+// MaxUserAgentComment is the longest User-Agent comment, in bytes, a broker's answer may name.
+const MaxUserAgentComment = 256
+
 // BrokerReuse is the longest a token the token broker issued is reused, however late it expires:
 // a connection the broker revokes stops working within it (sluice ADR 0008, mvmd ADR 0174 item 5).
 const BrokerReuse = 5 * time.Minute
@@ -229,8 +232,8 @@ func refusalOf(err error) string {
 // answerOf returns the answer as a core.Issued, its expiry and whether the broker bound the token
 // to the proof key, or refuses one whose token is not a run of visible ASCII, that has no expiry,
 // whose hosts are not 1 to egressapi.MaxHosts destinations, whose header is not an HTTP field name
-// or is one the gateway writes itself, whose scheme is not empty or an HTTP token, or whose token
-// type is not empty, Bearer or DPoP.
+// or is one the gateway writes itself, whose scheme is not empty or an HTTP token, whose token
+// type is not empty, Bearer or DPoP, or whose User-Agent comment is not empty or one comment.
 func answerOf(r *tokenv1.IssueTokenResponse) (core.Issued, time.Time, bool, error) {
 	h := r.GetHeader()
 	name := http.CanonicalHeaderKey(h.GetName())
@@ -245,6 +248,8 @@ func answerOf(r *tokenv1.IssueTokenResponse) (core.Issued, time.Time, bool, erro
 		return core.Issued{}, time.Time{}, false, &Error{"the token broker's answer names no header the gateway puts a token in"}
 	case h.GetScheme() != "" && !httpToken(h.GetScheme()):
 		return core.Issued{}, time.Time{}, false, &Error{"the token broker's answer names a scheme that is not an HTTP token"}
+	case !userAgentComment(r.GetUserAgentComment()):
+		return core.Issued{}, time.Time{}, false, &Error{fmt.Sprintf("the token broker's answer names a User-Agent comment that is not visible ASCII and single spaces, with no parenthesis or backslash, of at most %d bytes", MaxUserAgentComment)}
 	}
 	var bound bool
 	switch t := r.GetTokenType(); {
@@ -261,7 +266,19 @@ func answerOf(r *tokenv1.IssueTokenResponse) (core.Issued, time.Time, bool, erro
 		}
 		hosts = append(hosts, core.NewDestination(d.Name(), d.Wildcard(), d.Port()))
 	}
-	return core.Issued{Token: r.GetAccessToken(), Hosts: hosts, Header: name, Scheme: h.GetScheme()}, r.GetExpiresAt().AsTime(), bound, nil
+	return core.Issued{Token: r.GetAccessToken(), Hosts: hosts, Header: name, Scheme: h.GetScheme(), UserAgent: r.GetUserAgentComment()},
+		r.GetExpiresAt().AsTime(), bound, nil
+}
+
+// userAgentComment reports whether c is empty or can be put in a User-Agent as one comment: at most
+// MaxUserAgentComment bytes of visible ASCII with single spaces between them, and no parenthesis or
+// backslash, which would end the comment or quote a character in it (RFC 9110 §5.6.5).
+func userAgentComment(c string) bool {
+	if c == "" {
+		return true
+	}
+	return len(c) <= MaxUserAgentComment && c[0] != ' ' && c[len(c)-1] != ' ' && !strings.Contains(c, "  ") &&
+		!strings.ContainsFunc(c, func(r rune) bool { return r < ' ' || r > '~' || r == '(' || r == ')' || r == '\\' })
 }
 
 // httpToken reports whether s is an HTTP token (RFC 9110 §5.6.2), as a field name and an

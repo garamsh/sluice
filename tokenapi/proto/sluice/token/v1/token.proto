@@ -65,6 +65,11 @@ message IssueTokenResponse {
   repeated string hosts = 3;
   // The header the token is put in.
   Header header = 4;
+  // A comment the gateway appends, in parentheses, to the User-Agent of each request it puts the
+  // token in, such as the bot and the owner the request is made for; empty for none. At most 256
+  // bytes of visible ASCII and single spaces between them, with no parenthesis or backslash; any
+  // other comment is refused, and the request is not sent without the token (sluice ADR 0015).
+  string user_agent_comment = 5;
   // How the token is used, as OAuth's token_type: "DPoP" when the broker bound it to the proof key
   // of the request's proof_jwk (RFC 9449 section 7.1), and "Bearer", or empty, when it did not. For
   // "DPoP" the gateway adds a DPoP proof signed with that key to each request it puts the token in;

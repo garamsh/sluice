@@ -79,7 +79,8 @@ func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws core.Wor
 // its token broker names, whose whole value it replaces, and nowhere else: a request whose
 // placeholder of it is not in that header is refused (sluice ADR 0008); a token the broker bound to
 // a proof key also puts in the DPoP header, a proof made once nothing refuses the request, in place
-// of any the workspace sent (sluice ADR 0014). w takes the interim answer to a request that waits
+// of any the workspace sent (sluice ADR 0014), and a broker's User-Agent comment is appended to
+// the request's User-Agent (sluice ADR 0015). w takes the interim answer to a request that waits
 // for one before it sends its body, when prepare reads the body.
 func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, value func(core.Binding) (putIn, refusal)) ([]string, refusal) {
 	if req.Header.Get("Upgrade") != "" {
@@ -131,6 +132,7 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 	var headers, query, inBody, set []string
 	var put []string
 	var prove func(method, uri string) (string, error)
+	var comments []string
 	for _, b := range bs {
 		inHeader := headerHolds(req.Header, b.Placeholder)
 		inQuery := strings.Contains(req.URL.RawQuery, b.Placeholder)
@@ -164,6 +166,9 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 			if in.proof != nil {
 				prove = in.proof
 			}
+			if in.userAgent != "" && !slices.Contains(comments, in.userAgent) {
+				comments = append(comments, in.userAgent)
+			}
 			continue
 		}
 		v := in.value
@@ -194,6 +199,13 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 			return nil, refusal{http.StatusBadGateway, "the gateway could not sign the proof of its token's key"}
 		}
 		req.Header.Set("DPoP", proof)
+	}
+	if len(comments) != 0 {
+		ua := strings.TrimSpace(req.Header.Get("User-Agent"))
+		for _, c := range comments {
+			ua = strings.TrimPrefix(ua+" ("+c+")", " ")
+		}
+		req.Header.Set("User-Agent", ua)
 	}
 	if len(query) != 0 {
 		req.URL.RawQuery = strings.NewReplacer(query...).Replace(req.URL.RawQuery)
@@ -272,11 +284,13 @@ func targetURI(to destination, path string) string {
 
 // putIn is what is put in for a secret: value in place of each occurrence of its placeholder, or,
 // when header is set, value as the whole of that header, which must hold the placeholder. proof,
-// when set, signs the DPoP proof of a request to a method and URI.
+// when set, signs the DPoP proof of a request to a method and URI, and userAgent, when set, is the
+// comment appended to the request's User-Agent.
 type putIn struct {
-	value  string
-	header string
-	proof  func(method, uri string) (string, error)
+	value     string
+	header    string
+	proof     func(method, uri string) (string, error)
+	userAgent string
 }
 
 // relayAnswer copies the answers to one request from up to w unchanged, and returns the status of
@@ -343,7 +357,7 @@ func (g *Gateway) value(ws core.Workspace, b core.Binding, to destination) (putI
 		}
 		return putIn{}, refusal{status, no.Reason}
 	}
-	in := putIn{value: p.Value, header: p.Header}
+	in := putIn{value: p.Value, header: p.Header, userAgent: p.UserAgent}
 	if p.Proof != nil {
 		now := g.conf.Now()
 		in.proof = func(method, uri string) (string, error) { return p.Proof.Prove(method, uri, now) }

@@ -129,7 +129,7 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 	_ = c.SetReadDeadline(time.Time{})
 	limited.N = math.MaxInt64
 	if a := st.authorities[ws.ID]; a != nil && a.Covers(host, port) {
-		g.intercept(&bufferedConn{Conn: c, r: br}, up, ws, a, rec, false)
+		g.intercept(&bufferedConn{Conn: c, r: br}, up, ws, a, rec, false, &st.Rules)
 		return
 	}
 	if _, err := io.WriteString(c, established); err != nil {
@@ -176,7 +176,7 @@ func (g *Gateway) forward(c net.Conn, req *http.Request, limited *io.LimitedRead
 	}
 	_ = c.SetReadDeadline(time.Time{})
 	limited.N = math.MaxInt64
-	g.relay(c, req, up, ws, to, rec)
+	g.relay(c, req, up, ws, to, rec, func() (net.Conn, refusal) { return g.dialTLS(to.host, to.port, &st.Rules) })
 }
 
 // route returns where an http:// URL goes for the workspace ws, and false when ws may not reach it.

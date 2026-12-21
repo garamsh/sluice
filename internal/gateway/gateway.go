@@ -145,6 +145,8 @@ type Gateway struct {
 	ledger *core.Ledger
 	// metrics counts what the records and log lines hold.
 	metrics core.Metrics
+	// nonces are the latest DPoP-Nonce of each origin, for the proofs of bound tokens.
+	nonces nonces
 
 	mu sync.Mutex // held while a table is set; guards tcp and sockets
 	// tcp are the listeners at the table's address.

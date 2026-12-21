@@ -25,19 +25,21 @@ func newDPoP(key *ecdsa.PrivateKey, jwk, token string) *dpop {
 }
 
 // Prove returns a DPoP proof JWT for a request of method to uri at now: its htm, htu, iat, a jti
-// of 128 random bits and ath, the hash of the token, signed with ES256.
-func (d *dpop) Prove(method, uri string, now time.Time) (string, error) {
+// of 128 random bits, ath, the hash of the token, and nonce when it is not empty, signed with
+// ES256.
+func (d *dpop) Prove(method, uri, nonce string, now time.Time) (string, error) {
 	var jti [16]byte
 	if _, err := rand.Read(jti[:]); err != nil {
 		return "", err
 	}
 	claims, err := json.Marshal(struct {
-		JTI string `json:"jti"`
-		HTM string `json:"htm"`
-		HTU string `json:"htu"`
-		IAT int64  `json:"iat"`
-		ATH string `json:"ath"`
-	}{base64.RawURLEncoding.EncodeToString(jti[:]), method, uri, now.Unix(), d.ath})
+		JTI   string `json:"jti"`
+		HTM   string `json:"htm"`
+		HTU   string `json:"htu"`
+		IAT   int64  `json:"iat"`
+		ATH   string `json:"ath"`
+		Nonce string `json:"nonce,omitempty"`
+	}{base64.RawURLEncoding.EncodeToString(jti[:]), method, uri, now.Unix(), d.ath, nonce})
 	if err != nil {
 		return "", err
 	}

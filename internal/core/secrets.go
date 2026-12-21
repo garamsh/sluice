@@ -59,10 +59,10 @@ type Issued struct {
 }
 
 // Prover signs, with the proof key a broker's token is bound to, a proof of possession of that key
-// for one request the token goes in: its method and its URI with no query or fragment, at now
-// (sluice ADR 0014).
+// for one request the token goes in: its method, its URI with no query or fragment, and the nonce
+// its destination asked for, empty for none, at now (sluice ADR 0014).
 type Prover interface {
-	Prove(method, uri string, now time.Time) (string, error)
+	Prove(method, uri, nonce string, now time.Time) (string, error)
 }
 
 // Allows reports whether one of the answer's destinations matches host and port.

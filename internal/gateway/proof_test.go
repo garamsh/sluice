@@ -384,3 +384,137 @@ func TestGateway_SendsNoProofWithARequestRefusedBeforeTheTokenGoesIn(t *testing.
 	require.Equal(t, http.StatusOK, status, answer)
 	verifyDPoP(t, got.Header.Get("DPoP"), s.Requests()[0].GetProofJwk())
 }
+
+// nonceUpstream is a destination that wants a DPoP nonce: a request whose proof's nonce is not the
+// one it wants is answered with status and that nonce, and use_dpop_nonce in its WWW-Authenticate
+// for a 401; one that holds it is echoed with the next nonce it will want. Each request's proof
+// claims and body are kept.
+type nonceUpstream struct {
+	t      *testing.T
+	status int
+	always bool // ask again whatever the proof holds
+
+	mu     sync.Mutex
+	nonce  int
+	claims []map[string]any
+	bodies []string
+	bound  string
+}
+
+func (u *nonceUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b, _ := io.ReadAll(r.Body)
+	claims := verifyDPoP(u.t, r.Header.Get("DPoP"), u.bound)
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.claims, u.bodies = append(u.claims, claims), append(u.bodies, string(b))
+	if u.always || claims["nonce"] != fmt.Sprintf("n-%d", u.nonce) {
+		w.Header().Set("DPoP-Nonce", fmt.Sprintf("n-%d", u.nonce))
+		if u.status == http.StatusUnauthorized {
+			w.Header().Set("WWW-Authenticate", `DPoP error="use_dpop_nonce", error_description="Resource server requires nonce in DPoP proof"`)
+		}
+		w.WriteHeader(u.status)
+		return
+	}
+	u.nonce++
+	w.Header().Set("DPoP-Nonce", fmt.Sprintf("n-%d", u.nonce))
+	_ = json.NewEncoder(w).Encode(echoed{URI: r.RequestURI, Header: r.Header, Body: string(b)})
+}
+
+func (u *nonceUpstream) seen() ([]map[string]any, []string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return append([]map[string]any(nil), u.claims...), append([]string(nil), u.bodies...)
+}
+
+// nonceFixture is brokerFixture with a broker that binds its tokens and a destination u, which
+// learns the key the broker bound from s.
+func nonceFixture(t *testing.T, u *nonceUpstream) (*fixture, *brokertest.Server) {
+	u.t = t
+	s := &brokertest.Server{Answer: func(n int, req *tokenv1.IssueTokenRequest) (*tokenv1.IssueTokenResponse, error) {
+		u.mu.Lock()
+		u.bound = req.GetProofJwk()
+		u.mu.Unlock()
+		return dpopAnswer(n, req)
+	}}
+	f, _ := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	is := newIssuer(t)
+	f.roots.AddCert(is.cert)
+	f.serveTLSWith(is, "api.github.com", u)
+	return f, s
+}
+
+func TestGateway_SendsARequestAgainOnceWithTheNonceItsDestinationAsksFor(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusBadRequest} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			u := &nonceUpstream{status: status, nonce: 1}
+			f, _ := nonceFixture(t, u)
+			st, got, answer := do(t, f.client(), newRequest(t, http.MethodPost, "https://api.github.com/x", `{"a":1}`, "Authorization", "GH_TOKEN"))
+			require.Equal(t, http.StatusOK, st, "the workspace gets the answer to the request sent again: %s", answer)
+			claims, bodies := u.seen()
+			require.Len(t, claims, 2)
+			assert.Nil(t, claims[0]["nonce"], "the first proof holds no nonce, none being known")
+			assert.Equal(t, "n-1", claims[1]["nonce"], "the second holds the one the destination asked for")
+			assert.NotEqual(t, claims[0]["jti"], claims[1]["jti"])
+			assert.Equal(t, []string{`{"a":1}`, `{"a":1}`}, bodies, "the body is sent whole both times")
+			assert.Equal(t, `{"a":1}`, got.Body)
+
+			st, _, answer = do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/y", "", "Authorization", "GH_TOKEN"))
+			require.Equal(t, http.StatusOK, st, answer)
+			claims, _ = u.seen()
+			require.Len(t, claims, 3, "the latest nonce of the origin is kept, so the next request is sent once")
+			assert.Equal(t, "n-2", claims[2]["nonce"])
+		})
+	}
+}
+
+func TestGateway_SendsARequestAgainOnlyOnceAndOnlyForANonce(t *testing.T) {
+	t.Run("a destination that asks again", func(t *testing.T) {
+		u := &nonceUpstream{status: http.StatusUnauthorized, always: true}
+		f, _ := nonceFixture(t, u)
+		st, _, _ := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+		assert.Equal(t, http.StatusUnauthorized, st, "the second answer reaches the workspace as it is")
+		claims, _ := u.seen()
+		assert.Len(t, claims, 2)
+	})
+	t.Run("a 401 that asks for no nonce", func(t *testing.T) {
+		u := &nonceUpstream{status: http.StatusForbidden, nonce: 1}
+		f, _ := nonceFixture(t, u)
+		st, _, _ := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+		assert.Equal(t, http.StatusForbidden, st)
+		claims, _ := u.seen()
+		assert.Len(t, claims, 1, "a refusal that is not a nonce's is not sent again")
+	})
+}
+
+func TestGateway_RefusesARequestThatCarriesTwoBoundTokens(t *testing.T) {
+	for name, secondBound := range map[string]bool{"two bound tokens": true, "control: one bound, one bearer": false} {
+		t.Run(name, func(t *testing.T) {
+			s := &brokertest.Server{Answer: func(n int, req *tokenv1.IssueTokenRequest) (*tokenv1.IssueTokenResponse, error) {
+				a, _ := dpopAnswer(n, req)
+				if req.GetConnection() == "gitlab" {
+					a.Header.Name = "X-Second"
+					if !secondBound {
+						a.TokenType, a.Header.Scheme = "Bearer", "Bearer"
+					}
+				}
+				return a, nil
+			}}
+			f, hits := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+			tbl := brokerTable([]string{"api.github.com"}, "api.github.com")
+			gitlab := egressapi.SecretRef{Caller: "alice", Name: "gitlab"}
+			tbl.Workspaces[0].Bindings = append(tbl.Workspaces[0].Bindings, egressapi.Binding{Placeholder: "GL_TOKEN", Secret: gitlab})
+			tbl.Secrets = append(tbl.Secrets, egressapi.Secret{SecretRef: gitlab, Hosts: []string{"api.github.com"}, Provider: egressapi.ProviderBroker, Connection: "gitlab"})
+			require.NoError(t, f.gw.SetTable(tbl))
+
+			st, got, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN", "X-Second", "GL_TOKEN"))
+			if !secondBound {
+				require.Equal(t, http.StatusOK, st, answer)
+				verifyDPoP(t, got.Header.Get("DPoP"), s.Requests()[0].GetProofJwk())
+				return
+			}
+			assert.Equal(t, http.StatusBadGateway, st)
+			assert.Contains(t, answer, "two tokens bound to proof keys")
+			assert.Zero(t, hits.Load(), "the request is not sent")
+		})
+	}
+}

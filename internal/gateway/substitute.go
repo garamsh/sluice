@@ -41,16 +41,28 @@ type destination struct {
 // relay carries req to up and the answer back to w, unchanged, putting in each secret the
 // workspace binds where it may be put (mvmd ADR 0081 item 7, mvmd ADR 0083 item 5, sluice ADR 0002). It refuses req instead,
 // and forwards none of it, when req carries a bound placeholder that cannot be put in, and records
-// the request either way.
-func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws core.Workspace, to destination, rec record) {
-	put, r := prepare(w, req, ws.Bindings, to, func(b core.Binding) (putIn, refusal) { return g.value(ws, b, to) })
+// the request either way. A request that carries a DPoP proof is sent by relayProved, which may
+// send it once more over a connection redial opens.
+func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws core.Workspace, to destination, rec record, redial func() (net.Conn, refusal)) {
+	put, proof, r := prepare(w, req, ws.Bindings, to, func(b core.Binding) (putIn, refusal) { return g.value(ws, b, to) })
 	if r.status != 0 {
 		g.refuse(w, rec, r)
 		return
 	}
 	req.Close = true // one request a connection upstream, so the answer ends where the connection does
-	go func() { _ = req.Write(up) }()
-	status, answered, err := relayAnswer(w, bufio.NewReaderSize(up, 64<<10))
+	var status int
+	var answered bool
+	var err error
+	if proof == nil {
+		go func() { _ = req.Write(up) }()
+		status, answered, err = relayAnswer(w, bufio.NewReaderSize(up, 64<<10))
+	} else {
+		status, answered, err, r = g.relayProved(w, req, up, proof, redial)
+		if r.status != 0 {
+			g.refuse(w, rec, r)
+			return
+		}
+	}
 	if !answered {
 		g.refuse(w, rec, refusal{http.StatusBadGateway, "the destination did not answer the request"})
 		return
@@ -77,14 +89,15 @@ func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws core.Wor
 // only for a secret that turned them on; the path is never changed. value gives what is put in
 // for a secret, or the refusal when it cannot be had. A broker secret's token goes in the header
 // its token broker names, whose whole value it replaces, and nowhere else: a request whose
-// placeholder of it is not in that header is refused (sluice ADR 0008); a token the broker bound to
-// a proof key also puts in the DPoP header, a proof made once nothing refuses the request, in place
-// of any the workspace sent (sluice ADR 0014), and a broker's User-Agent comment is appended to
-// the request's User-Agent (sluice ADR 0015). w takes the interim answer to a request that waits
-// for one before it sends its body, when prepare reads the body.
-func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, value func(core.Binding) (putIn, refusal)) ([]string, refusal) {
+// placeholder of it is not in that header is refused (sluice ADR 0008); for a token the broker
+// bound to a proof key prepare returns what proves it, which relay signs the DPoP proof with, and
+// a request with two such tokens is refused, since a request carries one proof (sluice ADR 0014);
+// and a broker's User-Agent comment is appended to the request's User-Agent (sluice ADR 0015). w
+// takes the interim answer to a request that waits for one before it sends its body, when prepare
+// reads the body.
+func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, value func(core.Binding) (putIn, refusal)) ([]string, *proofPlan, refusal) {
 	if req.Header.Get("Upgrade") != "" {
-		return nil, refusal{http.StatusNotImplemented, "the gateway does not carry a request to change protocol"}
+		return nil, nil, refusal{http.StatusNotImplemented, "the gateway does not carry a request to change protocol"}
 	}
 	for _, f := range req.Header.Values("Connection") {
 		for name := range strings.SplitSeq(f, ",") {
@@ -97,10 +110,10 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 	path := rawPath(req.RequestURI)
 	if len(bs) == 0 {
 		keep(req, path)
-		return nil, refusal{}
+		return nil, nil, refusal{}
 	}
 	if len(req.Trailer) != 0 {
-		return nil, refusal{http.StatusNotImplemented, "the gateway does not carry a request with trailers from a workspace that binds a secret"}
+		return nil, nil, refusal{http.StatusNotImplemented, "the gateway does not carry a request with trailers from a workspace that binds a secret"}
 	}
 
 	applies := func(b core.Binding) bool { return to.verified && b.Allows(to.host, to.port) && b.AllowsPath(path) }
@@ -111,27 +124,24 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 	}
 	if readBody && req.Body != nil && req.Body != http.NoBody {
 		if enc := req.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
-			return nil, refusal{http.StatusUnsupportedMediaType, "the gateway does not put a secret in a body with a Content-Encoding"}
+			return nil, nil, refusal{http.StatusUnsupportedMediaType, "the gateway does not put a secret in a body with a Content-Encoding"}
 		}
-		if strings.EqualFold(req.Header.Get("Expect"), "100-continue") {
-			req.Header.Del("Expect")
-			if _, err := io.WriteString(w, "HTTP/1.1 100 Continue\r\n\r\n"); err != nil {
-				return nil, refusal{http.StatusBadRequest, "the request's body could not be read"}
-			}
+		if continueBody(w, req) != nil {
+			return nil, nil, refusal{http.StatusBadRequest, "the request's body could not be read"}
 		}
 		var err error
 		body, err = io.ReadAll(io.LimitReader(req.Body, maxBody+1))
 		switch {
 		case err != nil:
-			return nil, refusal{http.StatusBadRequest, "the request's body could not be read"}
+			return nil, nil, refusal{http.StatusBadRequest, "the request's body could not be read"}
 		case len(body) > maxBody:
-			return nil, refusal{http.StatusRequestEntityTooLarge, fmt.Sprintf("the gateway puts a secret in a body of at most %d bytes", maxBody)}
+			return nil, nil, refusal{http.StatusRequestEntityTooLarge, fmt.Sprintf("the gateway puts a secret in a body of at most %d bytes", maxBody)}
 		}
 	}
 
 	var headers, query, inBody, set []string
 	var put []string
-	var prove func(method, uri string) (string, error)
+	var prover core.Prover
 	var comments []string
 	for _, b := range bs {
 		inHeader := headerHolds(req.Header, b.Placeholder)
@@ -141,11 +151,11 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 		case !found:
 			continue
 		case !b.Allows(to.host, to.port):
-			return nil, refusal{http.StatusForbidden, "the request carries a placeholder whose secret is not allowed for its host"}
+			return nil, nil, refusal{http.StatusForbidden, "the request carries a placeholder whose secret is not allowed for its host"}
 		case !b.AllowsPath(path):
-			return nil, refusal{http.StatusForbidden, "the request carries a placeholder whose secret is not allowed for its path"}
+			return nil, nil, refusal{http.StatusForbidden, "the request carries a placeholder whose secret is not allowed for its path"}
 		case !to.verified:
-			return nil, refusal{http.StatusForbidden, "the request carries a placeholder with no verified TLS to its host"}
+			return nil, nil, refusal{http.StatusForbidden, "the request carries a placeholder with no verified TLS to its host"}
 		}
 		needs := inHeader || b.Query && inQuery || b.Body && bytes.Contains(body, []byte(b.Placeholder))
 		if !needs {
@@ -153,18 +163,21 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 		}
 		in, r := value(b)
 		if r.status != 0 {
-			return nil, r
+			return nil, nil, r
 		}
 		if !slices.Contains(put, b.Secret.String()) {
 			put = append(put, b.Secret.String())
 		}
 		if in.header != "" {
 			if !slices.ContainsFunc(req.Header.Values(in.header), func(v string) bool { return strings.Contains(v, b.Placeholder) }) {
-				return nil, refusal{http.StatusForbidden, "the request carries the placeholder of " + b.Secret.String() + " outside the header " + in.header + ", the one its token broker puts the token in"}
+				return nil, nil, refusal{http.StatusForbidden, "the request carries the placeholder of " + b.Secret.String() + " outside the header " + in.header + ", the one its token broker puts the token in"}
 			}
 			set = append(set, in.header, in.value)
 			if in.proof != nil {
-				prove = in.proof
+				if prover != nil && prover != in.proof {
+					return nil, nil, refusal{http.StatusBadGateway, "the request carries two tokens bound to proof keys, and a request carries one DPoP proof"}
+				}
+				prover = in.proof
 			}
 			if in.userAgent != "" && !slices.Contains(comments, in.userAgent) {
 				comments = append(comments, in.userAgent)
@@ -193,13 +206,6 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 	for i := 0; i+1 < len(set); i += 2 {
 		req.Header.Set(set[i], set[i+1])
 	}
-	if prove != nil {
-		proof, err := prove(req.Method, targetURI(to, path))
-		if err != nil {
-			return nil, refusal{http.StatusBadGateway, "the gateway could not sign the proof of its token's key"}
-		}
-		req.Header.Set("DPoP", proof)
-	}
 	if len(comments) != 0 {
 		ua := strings.TrimSpace(req.Header.Get("User-Agent"))
 		for _, c := range comments {
@@ -218,7 +224,11 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 		req.Header.Del("Content-Length")
 	}
 	keep(req, path)
-	return put, refusal{}
+	if prover == nil {
+		return put, nil, refusal{}
+	}
+	uri, origin := targetURI(to, path)
+	return put, &proofPlan{prover: prover, uri: uri, origin: origin}, refusal{}
 }
 
 // headerHolds reports whether a header name or value of h holds p.
@@ -271,25 +281,37 @@ func rawPath(target string) string {
 }
 
 // targetURI returns the URI of a request to to at path, over the TLS a token is put in on, with no
-// query: the htu of its DPoP proof (RFC 9449 section 4.2).
-func targetURI(to destination, path string) string {
+// query, the htu of its DPoP proof (RFC 9449 section 4.2), and its origin, which a DPoP nonce is
+// kept for.
+func targetURI(to destination, path string) (uri, origin string) {
 	authority := to.host
 	if to.port != 443 {
 		authority = net.JoinHostPort(to.host, strconv.Itoa(int(to.port)))
 	} else if strings.Contains(to.host, ":") {
 		authority = "[" + to.host + "]"
 	}
-	return "https://" + authority + path
+	return "https://" + authority + path, "https://" + authority
+}
+
+// continueBody answers a request that waits for an interim answer before it sends its body with
+// 100 Continue, and drops its Expect, so the gateway can read the body before it sends the request.
+func continueBody(w io.Writer, req *http.Request) error {
+	if !strings.EqualFold(req.Header.Get("Expect"), "100-continue") {
+		return nil
+	}
+	req.Header.Del("Expect")
+	_, err := io.WriteString(w, "HTTP/1.1 100 Continue\r\n\r\n")
+	return err
 }
 
 // putIn is what is put in for a secret: value in place of each occurrence of its placeholder, or,
 // when header is set, value as the whole of that header, which must hold the placeholder. proof,
-// when set, signs the DPoP proof of a request to a method and URI, and userAgent, when set, is the
-// comment appended to the request's User-Agent.
+// when set, signs the DPoP proof of the request, and userAgent, when set, is the comment appended to
+// the request's User-Agent.
 type putIn struct {
 	value     string
 	header    string
-	proof     func(method, uri string) (string, error)
+	proof     core.Prover
 	userAgent string
 }
 
@@ -297,45 +319,60 @@ type putIn struct {
 // the final one, whether any byte of an answer reached w, and an error when the answers could not
 // be read whole. Interim answers (1xx but 101) are copied and passed over.
 func relayAnswer(w io.Writer, up *bufio.Reader) (status int, answered bool, err error) {
+	status, answered, _, err = relayHead(w, up)
+	if err != nil {
+		return status, answered, err
+	}
+	_, err = io.Copy(w, up)
+	return status, answered, err
+}
+
+// relayHead copies from up to w the interim answers to one request and the status line and header
+// of the final one, unchanged, and returns its status and its header fields, whether any byte of an
+// answer reached w, and an error when they could not be read whole.
+func relayHead(w io.Writer, up *bufio.Reader) (status int, answered bool, header http.Header, err error) {
 	read := 0
 	for {
 		line, err := up.ReadSlice('\n')
 		if err != nil {
-			return 0, false, err
+			return 0, answered, nil, err
 		}
 		_, code, ok := strings.Cut(string(line), " ")
 		if !ok || len(code) < 3 {
-			return 0, false, errors.New("the answer's status line is not HTTP")
+			return 0, answered, nil, errors.New("the answer's status line is not HTTP")
 		}
 		status, err = strconv.Atoi(code[:3])
 		if err != nil {
-			return 0, false, errors.New("the answer's status line is not HTTP")
+			return 0, answered, nil, errors.New("the answer's status line is not HTTP")
 		}
 		answered = true
 		if _, err := w.Write(line); err != nil {
-			return status, true, err
+			return status, true, nil, err
 		}
+		header = http.Header{}
 		for {
 			line, err := up.ReadSlice('\n')
 			if err != nil {
-				return status, true, err
+				return status, true, header, err
 			}
 			if read += len(line); read > maxResponseHeader {
-				return status, true, errors.New("the answer's headers are too long")
+				return status, true, header, errors.New("the answer's headers are too long")
 			}
 			if _, err := w.Write(line); err != nil {
-				return status, true, err
+				return status, true, header, err
 			}
-			if len(bytes.TrimRight(line, "\r\n")) == 0 {
+			field := bytes.TrimRight(line, "\r\n")
+			if len(field) == 0 {
 				break
+			}
+			if name, value, ok := strings.Cut(string(field), ":"); ok {
+				header.Add(name, strings.TrimSpace(value))
 			}
 		}
 		if status >= 200 || status == http.StatusSwitchingProtocols {
-			break
+			return status, true, header, nil
 		}
 	}
-	_, err = io.Copy(w, up)
-	return status, true, err
 }
 
 // value returns what is put in for b, which ws binds, in a request to to, as the inside decides it
@@ -357,12 +394,7 @@ func (g *Gateway) value(ws core.Workspace, b core.Binding, to destination) (putI
 		}
 		return putIn{}, refusal{status, no.Reason}
 	}
-	in := putIn{value: p.Value, header: p.Header, userAgent: p.UserAgent}
-	if p.Proof != nil {
-		now := g.conf.Now()
-		in.proof = func(method, uri string) (string, error) { return p.Proof.Prove(method, uri, now) }
-	}
-	return in, refusal{}
+	return putIn{value: p.Value, header: p.Header, proof: p.Proof, userAgent: p.UserAgent}, refusal{}
 }
 
 // secretOf returns the secret of bs that name, a SecretRef's String, names.

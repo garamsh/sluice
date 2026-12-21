@@ -1,5 +1,6 @@
 // Package brokertest is a fake token broker for tests: a sluice.token.v1.TokenBroker served at a
-// Unix socket, or over TLS at a TCP address, that records what it is asked and answers as told.
+// Unix socket, or over TLS at a TCP address, that records what it is asked, and the SPIFFE ID of the
+// client certificate it was asked on, and answers as told.
 package brokertest
 
 import (
@@ -15,6 +16,7 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -25,6 +27,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/garamsh/sluice/tokenapi/tokenv1"
@@ -42,6 +45,7 @@ type Server struct {
 	mu       sync.Mutex
 	requests []*tokenv1.IssueTokenRequest
 	auth     []string
+	devices  []string
 }
 
 // Default issues Marker and n, for api.github.com, in Authorization as a bearer token, expiring
@@ -60,6 +64,7 @@ func (s *Server) IssueToken(ctx context.Context, req *tokenv1.IssueTokenRequest)
 	if len(md.Get("authorization")) == 0 {
 		s.auth = append(s.auth, "")
 	}
+	s.devices = append(s.devices, deviceOf(ctx))
 	n, answer := len(s.requests), s.Answer
 	s.mu.Unlock()
 	if answer != nil {
@@ -73,6 +78,32 @@ func (s *Server) Requests() []*tokenv1.IssueTokenRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]*tokenv1.IssueTokenRequest(nil), s.requests...)
+}
+
+// Devices returns the SPIFFE ID of the client certificate each call came in on, "" for a call
+// with none.
+func (s *Server) Devices() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.devices...)
+}
+
+// deviceOf returns the spiffe:// URI of the client certificate of the call ctx is of, or "".
+func deviceOf(ctx context.Context) string {
+	p, ok := peer.FromContext(ctx)
+	if !ok {
+		return ""
+	}
+	info, ok := p.AuthInfo.(credentials.TLSInfo)
+	if !ok || len(info.State.PeerCertificates) == 0 {
+		return ""
+	}
+	for _, u := range info.State.PeerCertificates[0].URIs {
+		if u.Scheme == "spiffe" {
+			return u.String()
+		}
+	}
+	return ""
 }
 
 // Auth returns the authorization metadata of each call, "" for a call that sent none.
@@ -130,14 +161,26 @@ type RotatingTLS struct {
 // that a root of its own signs.
 func ServeRotatingTLS(t testing.TB, s *Server) *RotatingTLS {
 	t.Helper()
+	return ServeRotatingMTLS(t, s, nil)
+}
+
+// ServeRotatingMTLS is ServeRotatingTLS that, when clients is not nil, refuses a connection whose
+// client certificate does not chain to clients, as a broker that knows its devices by their
+// X.509-SVIDs does.
+func ServeRotatingMTLS(t testing.TB, s *Server, clients *x509.CertPool) *RotatingTLS {
+	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b := &RotatingTLS{Target: "dns:///" + netip.MustParseAddrPort(l.Addr().String()).String()}
 	b.Rotate(t)
-	creds := credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12,
-		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return b.cert.Load(), nil }})
+	conf := &tls.Config{MinVersion: tls.VersionTLS12,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return b.cert.Load(), nil }}
+	if clients != nil {
+		conf.ClientAuth, conf.ClientCAs = tls.RequireAndVerifyClientCert, clients
+	}
+	creds := credentials.NewTLS(conf)
 	serve(t, grpc.NewServer(grpc.Creds(creds)), s, &tracked{Listener: l, b: b})
 	return b
 }
@@ -193,4 +236,69 @@ func serve(t testing.TB, srv *grpc.Server, s *Server, l net.Listener) {
 	tokenv1.RegisterTokenBrokerServer(srv, s)
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(srv.Stop)
+}
+
+// TrustDomain is a SPIFFE trust domain's CA, which signs X.509-SVIDs.
+type TrustDomain struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+}
+
+// NewTrustDomain makes a trust domain's CA.
+func NewTrustDomain(t testing.TB) *TrustDomain {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "trust domain"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &TrustDomain{cert: cert, key: key}
+}
+
+// Pool returns a pool of the CA alone.
+func (d *TrustDomain) Pool() *x509.CertPool {
+	p := x509.NewCertPool()
+	p.AddCert(d.cert)
+	return p
+}
+
+// WriteSVID writes an X.509-SVID of id, a spiffe:// URI, and its key to certFile and keyFile in
+// PEM, replacing what they held.
+func (d *TrustDomain) WriteSVID(t testing.TB, id, certFile, keyFile string) {
+	t.Helper()
+	u, err := url.Parse(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), URIs: []*url.URL{u},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, d.cert, &key.PublicKey, d.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p8, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: p8}), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }

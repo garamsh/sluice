@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -45,6 +47,11 @@ func brokerFixture(t *testing.T, s *brokertest.Server, tcp bool, secretHosts []s
 	}
 	b, err := provider.NewBroker(target, "", ca, discard)
 	require.NoError(t, err)
+	return brokerFixtureOf(t, b, secretHosts, hosts...)
+}
+
+// brokerFixtureOf is brokerFixture whose gateway asks b.
+func brokerFixtureOf(t *testing.T, b *provider.Broker, secretHosts []string, hosts ...string) (*fixture, *atomic.Int32) {
 	t.Cleanup(func() { _ = b.Close() })
 	f := newFixtureIn(t, t.TempDir(), func(c *gateway.Config) { c.Broker = b })
 	is := newIssuer(t)
@@ -321,4 +328,34 @@ func TestGateway_ChangesNoUserAgentForAnAnswerWithNoComment(t *testing.T) {
 	require.Equal(t, http.StatusOK, status, answer)
 	assert.Equal(t, "Bearer "+brokertest.Marker+"1", got.Header.Get("Authorization"), "control: the token was put in")
 	assert.Equal(t, "curl/8.5", got.Header.Get("User-Agent"))
+}
+
+func TestGateway_RefusesTheRequestWhenTheBrokerDoesNotTrustTheDevicesCertificate(t *testing.T) {
+	for name, trusted := range map[string]bool{"a broker of another trust domain": false, "control: the gateway's trust domain": true} {
+		t.Run(name, func(t *testing.T) {
+			s, domain := &brokertest.Server{}, brokertest.NewTrustDomain(t)
+			brokers := brokertest.NewTrustDomain(t)
+			if trusted {
+				brokers = domain
+			}
+			srv := brokertest.ServeRotatingMTLS(t, s, brokers.Pool())
+			dir := t.TempDir()
+			caFile, certFile, keyFile := filepath.Join(dir, "ca.pem"), filepath.Join(dir, "svid.pem"), filepath.Join(dir, "key.pem")
+			require.NoError(t, os.WriteFile(caFile, srv.Root, 0o600))
+			domain.WriteSVID(t, "spiffe://garam.example/cluster/a/sluice", certFile, keyFile)
+			b, err := provider.NewBroker(srv.Target, "", caFile, discard, provider.WithClientCert(certFile, keyFile))
+			require.NoError(t, err)
+			f, hits := brokerFixtureOf(t, b, []string{"api.github.com"}, "api.github.com")
+
+			st, _, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+			if trusted {
+				require.Equal(t, http.StatusOK, st, answer)
+				assert.EqualValues(t, 1, hits.Load())
+				return
+			}
+			assert.Equal(t, http.StatusBadGateway, st)
+			assert.Contains(t, answer, "could not be reached (Unavailable)")
+			assert.Zero(t, hits.Load(), "the request is never sent without the token")
+		})
+	}
 }

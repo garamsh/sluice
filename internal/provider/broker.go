@@ -53,6 +53,8 @@ type Broker struct {
 	client    tokenv1.TokenBrokerClient
 	tokenFile string
 	proofKey  func() (*ecdsa.PrivateKey, error)
+	// certFile and keyFile are the client certificate a dns:/// broker is shown, and its key.
+	certFile, keyFile string
 
 	mu    sync.Mutex
 	slots map[core.BrokerKey]*brokerSlot
@@ -66,6 +68,15 @@ type brokerSlot struct {
 	issued core.Issued
 	proof  *ecdsa.PrivateKey
 	until  time.Time
+}
+
+// WithClientCert shows a dns:/// token broker the client certificate certFile holds in PEM, with
+// the key keyFile holds, such as the X.509-SVID a SPIFFE Workload API helper writes on a cluster:
+// the device's identity, which names no bot (sluice ADR 0016). Both files are read again at each
+// new connection, so a rotated pair is shown on the next one with no restart; a pair that cannot be
+// read fails the connection, and so the calls, and is logged by its files, never its key.
+func WithClientCert(certFile, keyFile string) BrokerOption {
+	return func(b *Broker) { b.certFile, b.keyFile = certFile, keyFile }
 }
 
 // BrokerOption changes a Broker NewBroker makes.
@@ -86,8 +97,17 @@ func WithProofKeys(gen func() (*ecdsa.PrivateKey, error)) BrokerOption {
 // bearer token in the call's authorization metadata, as a projected service account token is on a
 // cluster; when empty, nothing is sent, as on a PC, where the socket's permissions authenticate the
 // gateway. It connects lazily: a broker not yet up refuses the calls made before it is, not
-// NewBroker.
+// NewBroker. It refuses a client certificate without its key, a key without its certificate, and
+// either for a unix:/// broker.
 func NewBroker(target, tokenFile, caFile string, log *slog.Logger, opts ...BrokerOption) (*Broker, error) {
+	b := &Broker{tokenFile: tokenFile, slots: map[core.BrokerKey]*brokerSlot{},
+		proofKey: func() (*ecdsa.PrivateKey, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) }}
+	for _, o := range opts {
+		o(b)
+	}
+	if (b.certFile == "") != (b.keyFile == "") {
+		return nil, errors.New("a token broker's client certificate needs its key, and the key its certificate")
+	}
 	u, err := url.Parse(target)
 	if err != nil || u.Host != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
 		return nil, fmt.Errorf("the token broker %q is not unix:///<path> or dns:///<host>:<port>", target)
@@ -100,6 +120,9 @@ func NewBroker(target, tokenFile, caFile string, log *slog.Logger, opts ...Broke
 		}
 		if caFile != "" {
 			return nil, errors.New("a token broker at a unix socket takes no CA file: it is reached without TLS")
+		}
+		if b.certFile != "" {
+			return nil, errors.New("a token broker at a unix socket takes no client certificate: it is reached without TLS")
 		}
 		creds = insecure.NewCredentials()
 	case "dns":
@@ -115,6 +138,9 @@ func NewBroker(target, tokenFile, caFile string, log *slog.Logger, opts ...Broke
 			}
 			conf = f.ClientConfig(host)
 		}
+		if b.certFile != "" {
+			conf.GetClientCertificate = (&clientPair{certFile: b.certFile, keyFile: b.keyFile, log: log}).certificate
+		}
 		creds = credentials.NewTLS(conf)
 	default:
 		return nil, fmt.Errorf("the token broker %q is not unix:///<path> or dns:///<host>:<port>", target)
@@ -123,11 +149,7 @@ func NewBroker(target, tokenFile, caFile string, log *slog.Logger, opts ...Broke
 	if err != nil {
 		return nil, fmt.Errorf("the token broker %q: %w", target, err)
 	}
-	b := &Broker{conn: conn, client: tokenv1.NewTokenBrokerClient(conn), tokenFile: tokenFile, slots: map[core.BrokerKey]*brokerSlot{},
-		proofKey: func() (*ecdsa.PrivateKey, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) }}
-	for _, o := range opts {
-		o(b)
-	}
+	b.conn, b.client = conn, tokenv1.NewTokenBrokerClient(conn)
 	return b, nil
 }
 

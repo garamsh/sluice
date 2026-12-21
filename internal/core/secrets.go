@@ -16,7 +16,8 @@ type Tokens interface {
 }
 
 // Broker is the port of the caller's token broker, which issues a broker binding's token for a
-// workspace (sluice ADR 0008). Forget drops the tokens of each key keep does not hold.
+// workspace (sluice ADR 0008). Forget drops the tokens of each key keep does not hold, and the
+// proof keys made for them (sluice ADR 0013).
 type Broker interface {
 	Token(ctx context.Context, key BrokerKey, now time.Time) (Issued, error)
 	Forget(keep func(BrokerKey) bool)

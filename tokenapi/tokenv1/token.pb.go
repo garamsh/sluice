@@ -35,7 +35,13 @@ type IssueTokenRequest struct {
 	Workspace *Workspace `protobuf:"bytes,2,opt,name=workspace,proto3" json:"workspace,omitempty"`
 	// The principal the workspace's Sandbox carries, an opaque string its caller set, on a cluster
 	// alone; empty on a PC, where the broker fills it in itself.
-	Principal     string `protobuf:"bytes,3,opt,name=principal,proto3" json:"principal,omitempty"`
+	Principal string `protobuf:"bytes,3,opt,name=principal,proto3" json:"principal,omitempty"`
+	// The public half of the proof key the gateway made for this token, as a JSON Web Key (RFC 7517):
+	// an EC key on P-256 with the members crv, kty, x and y alone. The gateway makes a key for each
+	// token it asks for and holds its private half in memory alone; no key enters the workspace. The
+	// broker may bind the token to it, as cnf.jkt, its RFC 7638 thumbprint (RFC 9449 section 6)
+	// (sluice ADR 0013).
+	ProofJwk      string `protobuf:"bytes,4,opt,name=proof_jwk,json=proofJwk,proto3" json:"proof_jwk,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -87,6 +93,13 @@ func (x *IssueTokenRequest) GetWorkspace() *Workspace {
 func (x *IssueTokenRequest) GetPrincipal() string {
 	if x != nil {
 		return x.Principal
+	}
+	return ""
+}
+
+func (x *IssueTokenRequest) GetProofJwk() string {
+	if x != nil {
+		return x.ProofJwk
 	}
 	return ""
 }
@@ -342,13 +355,14 @@ var File_sluice_token_v1_token_proto protoreflect.FileDescriptor
 
 const file_sluice_token_v1_token_proto_rawDesc = "" +
 	"\n" +
-	"\x1bsluice/token/v1/token.proto\x12\x0fsluice.token.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x8b\x01\n" +
+	"\x1bsluice/token/v1/token.proto\x12\x0fsluice.token.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa8\x01\n" +
 	"\x11IssueTokenRequest\x12\x1e\n" +
 	"\n" +
 	"connection\x18\x01 \x01(\tR\n" +
 	"connection\x128\n" +
 	"\tworkspace\x18\x02 \x01(\v2\x1a.sluice.token.v1.WorkspaceR\tworkspace\x12\x1c\n" +
-	"\tprincipal\x18\x03 \x01(\tR\tprincipal\"O\n" +
+	"\tprincipal\x18\x03 \x01(\tR\tprincipal\x12\x1b\n" +
+	"\tproof_jwk\x18\x04 \x01(\tR\bproofJwk\"O\n" +
 	"\tWorkspace\x122\n" +
 	"\asandbox\x18\x01 \x01(\v2\x18.sluice.token.v1.SandboxR\asandbox\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\"M\n" +

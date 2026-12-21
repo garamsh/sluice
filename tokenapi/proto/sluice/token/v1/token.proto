@@ -28,6 +28,12 @@ message IssueTokenRequest {
   // The principal the workspace's Sandbox carries, an opaque string its caller set, on a cluster
   // alone; empty on a PC, where the broker fills it in itself.
   string principal = 3;
+  // The public half of the proof key the gateway made for this token, as a JSON Web Key (RFC 7517):
+  // an EC key on P-256 with the members crv, kty, x and y alone. The gateway makes a key for each
+  // token it asks for and holds its private half in memory alone; no key enters the workspace. The
+  // broker may bind the token to it, as cnf.jkt, its RFC 7638 thumbprint (RFC 9449 section 6)
+  // (sluice ADR 0013).
+  string proof_jwk = 4;
 }
 
 // Workspace is the workspace a token is asked for.

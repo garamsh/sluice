@@ -2,7 +2,11 @@ package provider
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -45,17 +49,29 @@ type Broker struct {
 	conn      *grpc.ClientConn
 	client    tokenv1.TokenBrokerClient
 	tokenFile string
+	proofKey  func() (*ecdsa.PrivateKey, error)
 
 	mu    sync.Mutex
 	slots map[core.BrokerKey]*brokerSlot
 }
 
-// brokerSlot is one key's token. mu is held while it is asked for, so concurrent requests for the
-// key wait for one answer instead of each asking.
+// brokerSlot is one key's token and the proof key made for it, which lives and goes with it. mu is
+// held while it is asked for, so concurrent requests for the key wait for one answer instead of
+// each asking.
 type brokerSlot struct {
 	mu     sync.Mutex
 	issued core.Issued
+	proof  *ecdsa.PrivateKey
 	until  time.Time
+}
+
+// BrokerOption changes a Broker NewBroker makes.
+type BrokerOption func(*Broker)
+
+// WithProofKeys makes each proof key with gen in place of a new ECDSA P-256 key, so a test can see
+// the private keys it must find nowhere.
+func WithProofKeys(gen func() (*ecdsa.PrivateKey, error)) BrokerOption {
+	return func(b *Broker) { b.proofKey = gen }
 }
 
 // NewBroker returns a Broker that asks the token broker at target: "unix:///<path>", a Unix socket,
@@ -68,7 +84,7 @@ type brokerSlot struct {
 // cluster; when empty, nothing is sent, as on a PC, where the socket's permissions authenticate the
 // gateway. It connects lazily: a broker not yet up refuses the calls made before it is, not
 // NewBroker.
-func NewBroker(target, tokenFile, caFile string, log *slog.Logger) (*Broker, error) {
+func NewBroker(target, tokenFile, caFile string, log *slog.Logger, opts ...BrokerOption) (*Broker, error) {
 	u, err := url.Parse(target)
 	if err != nil || u.Host != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
 		return nil, fmt.Errorf("the token broker %q is not unix:///<path> or dns:///<host>:<port>", target)
@@ -104,14 +120,20 @@ func NewBroker(target, tokenFile, caFile string, log *slog.Logger) (*Broker, err
 	if err != nil {
 		return nil, fmt.Errorf("the token broker %q: %w", target, err)
 	}
-	return &Broker{conn: conn, client: tokenv1.NewTokenBrokerClient(conn), tokenFile: tokenFile, slots: map[core.BrokerKey]*brokerSlot{}}, nil
+	b := &Broker{conn: conn, client: tokenv1.NewTokenBrokerClient(conn), tokenFile: tokenFile, slots: map[core.BrokerKey]*brokerSlot{},
+		proofKey: func() (*ecdsa.PrivateKey, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) }}
+	for _, o := range opts {
+		o(b)
+	}
+	return b, nil
 }
 
 // Close closes the connection to the token broker.
 func (b *Broker) Close() error { return b.conn.Close() }
 
 // Token returns the token for key at now: the one it holds while now is before the earlier of its
-// expiry and BrokerReuse after it was asked for, else one it asks the token broker for. The error
+// expiry and BrokerReuse after it was asked for, else one it asks the token broker for, sending the
+// public half of a proof key it makes for that token alone and holds in memory with it. The error
 // is an *Error, whose reason names the refusal's gRPC code but never what the broker wrote, the
 // gateway's own token or an access token.
 func (b *Broker) Token(ctx context.Context, key core.BrokerKey, now time.Time) (core.Issued, error) {
@@ -128,7 +150,7 @@ func (b *Broker) Token(ctx context.Context, key core.BrokerKey, now time.Time) (
 	if s.issued.Token != "" && now.Before(s.until) {
 		return s.issued, nil
 	}
-	s.issued, s.until = core.Issued{}, time.Time{}
+	s.issued, s.proof, s.until = core.Issued{}, nil, time.Time{}
 	if b.tokenFile != "" {
 		raw, err := os.ReadFile(b.tokenFile)
 		tok := strings.TrimSpace(string(raw))
@@ -138,7 +160,15 @@ func (b *Broker) Token(ctx context.Context, key core.BrokerKey, now time.Time) (
 		}
 		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok)
 	}
-	req := &tokenv1.IssueTokenRequest{Connection: key.Connection, Principal: key.Principal, Workspace: &tokenv1.Workspace{Id: key.Workspace}}
+	proof, err := b.proofKey()
+	if err != nil {
+		return core.Issued{}, &Error{"the gateway could not make a proof key"}
+	}
+	jwk, err := jwkOf(&proof.PublicKey)
+	if err != nil {
+		return core.Issued{}, &Error{"the gateway could not make a proof key"}
+	}
+	req := &tokenv1.IssueTokenRequest{Connection: key.Connection, Principal: key.Principal, Workspace: &tokenv1.Workspace{Id: key.Workspace}, ProofJwk: jwk}
 	if key.Sandbox != (core.Sandbox{}) {
 		req.Workspace.Sandbox = &tokenv1.Sandbox{Namespace: key.Sandbox.Namespace, Name: key.Sandbox.Name, Uid: key.Sandbox.UID}
 	}
@@ -153,15 +183,15 @@ func (b *Broker) Token(ctx context.Context, key core.BrokerKey, now time.Time) (
 	if !now.Before(expires) {
 		return core.Issued{}, &Error{"the token broker's token has already expired"}
 	}
-	s.issued, s.until = issued, now.Add(BrokerReuse)
+	s.issued, s.proof, s.until = issued, proof, now.Add(BrokerReuse)
 	if expires.Before(s.until) {
 		s.until = expires
 	}
 	return issued, nil
 }
 
-// Forget drops the tokens of every key keep does not hold, so a workspace or a connection a table
-// no longer names leaves no token behind.
+// Forget drops the tokens, and the proof keys made for them, of every key keep does not hold, so a
+// workspace, a Sandbox or a connection a table no longer names leaves no token and no key behind.
 func (b *Broker) Forget(keep func(core.BrokerKey) bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -229,4 +259,15 @@ func httpToken(s string) bool {
 	return s != "" && !strings.ContainsFunc(s, func(c rune) bool {
 		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", c))
 	})
+}
+
+// jwkOf returns pub, a P-256 key, as a JSON Web Key (RFC 7517) holding crv, kty, x and y alone, in
+// that order and with no space: the form RFC 7638 hashes for the key's thumbprint.
+func jwkOf(pub *ecdsa.PublicKey) (string, error) {
+	b, err := pub.Bytes()
+	if err != nil || len(b) != 65 {
+		return "", errors.New("not an uncompressed P-256 point")
+	}
+	enc := base64.RawURLEncoding
+	return `{"crv":"P-256","kty":"EC","x":"` + enc.EncodeToString(b[1:33]) + `","y":"` + enc.EncodeToString(b[33:]) + `"}`, nil
 }

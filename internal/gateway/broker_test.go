@@ -202,11 +202,13 @@ var discard = slog.New(slog.DiscardHandler)
 // socketBrokerFixture is a fixture whose gateway asks s, at a Unix socket, for a broker secret's
 // token, with a table of the socket workspaces a and b, as two desktop bots are, each reaching
 // api.github.com and binding GH_TOKEN to the one broker secret of the connection github.
-func socketBrokerFixture(t *testing.T, s *brokertest.Server) (f *fixture, a, b egressapi.Workspace) {
-	bk, err := provider.NewBroker(brokertest.ServeUnix(t, s), "", "", discard)
+// Its gateway keeps its state in state, its broker client takes opts and each of with changes its
+// Config.
+func socketBrokerFixture(t *testing.T, s *brokertest.Server, state string, opts []provider.BrokerOption, with ...func(*gateway.Config)) (f *fixture, a, b egressapi.Workspace) {
+	bk, err := provider.NewBroker(brokertest.ServeUnix(t, s), "", "", discard, opts...)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = bk.Close() })
-	f = newFixtureIn(t, t.TempDir(), func(c *gateway.Config) { c.Broker = bk })
+	f = newFixtureIn(t, state, append(with, func(c *gateway.Config) { c.Broker = bk })...)
 	is := newIssuer(t)
 	f.roots.AddCert(is.cert)
 	f.names["api.github.com"] = []netip.Addr{publicAddr}
@@ -223,7 +225,7 @@ func socketBrokerFixture(t *testing.T, s *brokertest.Server) (f *fixture, a, b e
 
 func TestGateway_NamesEachSocketWorkspaceToTheBrokerByItsOwnID(t *testing.T) {
 	s := &brokertest.Server{}
-	_, a, b := socketBrokerFixture(t, s)
+	_, a, b := socketBrokerFixture(t, s, t.TempDir(), nil)
 	for _, w := range []egressapi.Workspace{a, b} {
 		status, _, answer := do(t, proxyOn(w.Socket), newRequest(t, http.MethodGet, "http://api.github.com/x", "", "Authorization", "GH_TOKEN"))
 		require.Equal(t, http.StatusOK, status, "%s: %s", w.ID, answer)
@@ -238,7 +240,7 @@ func TestGateway_NamesEachSocketWorkspaceToTheBrokerByItsOwnID(t *testing.T) {
 
 func TestGateway_NamesTheSocketsWorkspaceWhateverTheRequestSays(t *testing.T) {
 	s := &brokertest.Server{}
-	_, a, b := socketBrokerFixture(t, s)
+	_, a, b := socketBrokerFixture(t, s, t.TempDir(), nil)
 	req := newRequest(t, http.MethodGet, "http://api.github.com/x", "", "Authorization", "GH_TOKEN",
 		"X-Workspace", wsA, "X-Sluice-Workspace", wsA, "Forwarded", "for=\"unix:"+a.Socket+"\"")
 	status, _, answer := do(t, proxyOn(b.Socket), req)
@@ -250,7 +252,7 @@ func TestGateway_NamesTheSocketsWorkspaceWhateverTheRequestSays(t *testing.T) {
 
 func TestGateway_RefusesATableWhoseTwoBrokerWorkspacesShareASocket(t *testing.T) {
 	s := &brokertest.Server{}
-	f, a, b := socketBrokerFixture(t, s)
+	f, a, b := socketBrokerFixture(t, s, t.TempDir(), nil)
 	shared := b
 	shared.Socket = a.Socket
 	tbl := socketTable(a, shared)

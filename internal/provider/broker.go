@@ -138,7 +138,7 @@ func (b *Broker) Token(ctx context.Context, key core.BrokerKey, now time.Time) (
 		}
 		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok)
 	}
-	req := &tokenv1.IssueTokenRequest{Connection: key.Connection, Principal: key.Principal, Workspace: &tokenv1.Workspace{}}
+	req := &tokenv1.IssueTokenRequest{Connection: key.Connection, Principal: key.Principal, Workspace: &tokenv1.Workspace{Id: key.Workspace}}
 	if key.Sandbox != (core.Sandbox{}) {
 		req.Workspace.Sandbox = &tokenv1.Sandbox{Namespace: key.Sandbox.Namespace, Name: key.Sandbox.Name, Uid: key.Sandbox.UID}
 	}

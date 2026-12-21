@@ -31,8 +31,7 @@ type IssueTokenRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The name of the app connection, as the gateway's broker secret names it.
 	Connection string `protobuf:"bytes,1,opt,name=connection,proto3" json:"connection,omitempty"`
-	// The workspace the token is for. On a cluster it names the workspace's Sandbox; on a PC it is
-	// empty, and the broker knows the workspace by the socket the request came in on.
+	// The workspace the token is for: its ID on a cluster and on a PC, and its Sandbox on a cluster.
 	Workspace *Workspace `protobuf:"bytes,2,opt,name=workspace,proto3" json:"workspace,omitempty"`
 	// The principal the workspace's Sandbox carries, an opaque string its caller set, on a cluster
 	// alone; empty on a PC, where the broker fills it in itself.
@@ -96,7 +95,11 @@ func (x *IssueTokenRequest) GetPrincipal() string {
 type Workspace struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The Sandbox that owns the workspace on a cluster, absent on a PC.
-	Sandbox       *Sandbox `protobuf:"bytes,1,opt,name=sandbox,proto3" json:"sandbox,omitempty"`
+	Sandbox *Sandbox `protobuf:"bytes,1,opt,name=sandbox,proto3" json:"sandbox,omitempty"`
+	// The workspace's ID in the gateway's table. The gateway takes it from the workspace the
+	// request's source address or socket belongs to, never from what the request says; on a PC each
+	// bot has a socket pair of its own, so the ID tells one bot from another (sluice ADR 0012).
+	Id            string `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -136,6 +139,13 @@ func (x *Workspace) GetSandbox() *Sandbox {
 		return x.Sandbox
 	}
 	return nil
+}
+
+func (x *Workspace) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
 }
 
 // Sandbox is a Kubernetes agent-sandbox Sandbox, by its namespace, name and uid.
@@ -338,9 +348,10 @@ const file_sluice_token_v1_token_proto_rawDesc = "" +
 	"connection\x18\x01 \x01(\tR\n" +
 	"connection\x128\n" +
 	"\tworkspace\x18\x02 \x01(\v2\x1a.sluice.token.v1.WorkspaceR\tworkspace\x12\x1c\n" +
-	"\tprincipal\x18\x03 \x01(\tR\tprincipal\"?\n" +
+	"\tprincipal\x18\x03 \x01(\tR\tprincipal\"O\n" +
 	"\tWorkspace\x122\n" +
-	"\asandbox\x18\x01 \x01(\v2\x18.sluice.token.v1.SandboxR\asandbox\"M\n" +
+	"\asandbox\x18\x01 \x01(\v2\x18.sluice.token.v1.SandboxR\asandbox\x12\x0e\n" +
+	"\x02id\x18\x02 \x01(\tR\x02id\"M\n" +
 	"\aSandbox\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x10\n" +

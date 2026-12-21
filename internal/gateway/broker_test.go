@@ -198,3 +198,78 @@ func TestGateway_ShowsNoBrokersTokenOnItsControlAPI(t *testing.T) {
 
 // discard drops what the code under test logs.
 var discard = slog.New(slog.DiscardHandler)
+
+// socketBrokerFixture is a fixture whose gateway asks s, at a Unix socket, for a broker secret's
+// token, with a table of the socket workspaces a and b, as two desktop bots are, each reaching
+// api.github.com and binding GH_TOKEN to the one broker secret of the connection github.
+func socketBrokerFixture(t *testing.T, s *brokertest.Server) (f *fixture, a, b egressapi.Workspace) {
+	bk, err := provider.NewBroker(brokertest.ServeUnix(t, s), "", "", discard)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = bk.Close() })
+	f = newFixtureIn(t, t.TempDir(), func(c *gateway.Config) { c.Broker = bk })
+	is := newIssuer(t)
+	f.roots.AddCert(is.cert)
+	f.names["api.github.com"] = []netip.Addr{publicAddr}
+	f.serveEchoTLS(is, "api.github.com")
+	dir := socketDir(t)
+	a, b = socketWorkspace(dir, wsA, "api.github.com"), socketWorkspace(dir, wsB, "api.github.com")
+	a.Bindings = []egressapi.Binding{{Placeholder: "GH_TOKEN", Secret: github}}
+	b.Bindings = a.Bindings
+	tbl := socketTable(a, b)
+	tbl.Secrets = []egressapi.Secret{{SecretRef: github, Hosts: []string{"api.github.com"}, Provider: egressapi.ProviderBroker, Connection: "github"}}
+	require.NoError(t, f.gw.SetTable(tbl))
+	return f, a, b
+}
+
+func TestGateway_NamesEachSocketWorkspaceToTheBrokerByItsOwnID(t *testing.T) {
+	s := &brokertest.Server{}
+	_, a, b := socketBrokerFixture(t, s)
+	for _, w := range []egressapi.Workspace{a, b} {
+		status, _, answer := do(t, proxyOn(w.Socket), newRequest(t, http.MethodGet, "http://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+		require.Equal(t, http.StatusOK, status, "%s: %s", w.ID, answer)
+	}
+	reqs := s.Requests()
+	require.Len(t, reqs, 2, "the two bots share no token")
+	assert.Equal(t, wsA, reqs[0].GetWorkspace().GetId())
+	assert.Equal(t, wsB, reqs[1].GetWorkspace().GetId())
+	assert.Nil(t, reqs[0].GetWorkspace().GetSandbox(), "a workspace on a PC names no Sandbox")
+	assert.Empty(t, reqs[0].GetPrincipal())
+}
+
+func TestGateway_NamesTheSocketsWorkspaceWhateverTheRequestSays(t *testing.T) {
+	s := &brokertest.Server{}
+	_, a, b := socketBrokerFixture(t, s)
+	req := newRequest(t, http.MethodGet, "http://api.github.com/x", "", "Authorization", "GH_TOKEN",
+		"X-Workspace", wsA, "X-Sluice-Workspace", wsA, "Forwarded", "for=\"unix:"+a.Socket+"\"")
+	status, _, answer := do(t, proxyOn(b.Socket), req)
+	require.Equal(t, http.StatusOK, status, answer)
+	reqs := s.Requests()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, wsB, reqs[0].GetWorkspace().GetId(), "the ID of the socket's own workspace, not the one the request names")
+}
+
+func TestGateway_RefusesATableWhoseTwoBrokerWorkspacesShareASocket(t *testing.T) {
+	s := &brokertest.Server{}
+	f, a, b := socketBrokerFixture(t, s)
+	shared := b
+	shared.Socket = a.Socket
+	tbl := socketTable(a, shared)
+	tbl.Secrets = []egressapi.Secret{{SecretRef: github, Hosts: []string{"api.github.com"}, Provider: egressapi.ProviderBroker, Connection: "github"}}
+	require.ErrorIs(t, f.gw.SetTable(tbl), gateway.ErrInvalid)
+
+	tbl.Workspaces[1] = b
+	require.NoError(t, f.gw.SetTable(tbl), "control: the same table with b on its own sockets")
+}
+
+func TestGateway_StillNamesAClusterWorkspacesSandboxAndPrincipalWithItsID(t *testing.T) {
+	s := &brokertest.Server{}
+	f, _ := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	status, _, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+	require.Equal(t, http.StatusOK, status, answer)
+	reqs := s.Requests()
+	require.Len(t, reqs, 1)
+	assert.Equal(t, workspaceID, reqs[0].GetWorkspace().GetId())
+	assert.Equal(t, "bot:alice", reqs[0].GetPrincipal())
+	sb := reqs[0].GetWorkspace().GetSandbox()
+	assert.Equal(t, []string{"team-a", "bot-1", "uid-1"}, []string{sb.GetNamespace(), sb.GetName(), sb.GetUid()})
+}

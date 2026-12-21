@@ -23,8 +23,7 @@ service TokenBroker {
 message IssueTokenRequest {
   // The name of the app connection, as the gateway's broker secret names it.
   string connection = 1;
-  // The workspace the token is for. On a cluster it names the workspace's Sandbox; on a PC it is
-  // empty, and the broker knows the workspace by the socket the request came in on.
+  // The workspace the token is for: its ID on a cluster and on a PC, and its Sandbox on a cluster.
   Workspace workspace = 2;
   // The principal the workspace's Sandbox carries, an opaque string its caller set, on a cluster
   // alone; empty on a PC, where the broker fills it in itself.
@@ -35,6 +34,10 @@ message IssueTokenRequest {
 message Workspace {
   // The Sandbox that owns the workspace on a cluster, absent on a PC.
   Sandbox sandbox = 1;
+  // The workspace's ID in the gateway's table. The gateway takes it from the workspace the
+  // request's source address or socket belongs to, never from what the request says; on a PC each
+  // bot has a socket pair of its own, so the ID tells one bot from another (sluice ADR 0012).
+  string id = 2;
 }
 
 // Sandbox is a Kubernetes agent-sandbox Sandbox, by its namespace, name and uid.

@@ -244,6 +244,8 @@ type IssueTokenResponse struct {
 	// of the request's proof_jwk (RFC 9449 section 7.1), and "Bearer", or empty, when it did not. For
 	// "DPoP" the gateway adds a DPoP proof signed with that key to each request it puts the token in;
 	// any other value is refused, and the request is not sent without the token (sluice ADR 0014).
+	// The type is compared without case. The gateway puts the token in with the scheme of header and
+	// does not check it against the type: a broker that binds a token names "DPoP" as the scheme.
 	TokenType     string `protobuf:"bytes,6,opt,name=token_type,json=tokenType,proto3" json:"token_type,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

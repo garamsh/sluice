@@ -212,4 +212,6 @@ On a cluster the gateway can prove to a `dns:///` token broker that it runs on t
    The two go together, and only with a `dns:///` broker. The gateway reads them again at each new connection, so a rotated SVID needs no restart.
 3. A pair that cannot be read refuses each request that needs a broker's token with 502, and the log holds `the token broker's client certificate and key cannot be used` with the two paths. Fix the files; the next connection takes them.
 
+   The broker decides whether it asks for a certificate. One that does not ask never reads the pair, so a pair that cannot be read shows only at a broker that requires one.
+
 A JWT-SVID needs neither flag: name its file with `--token-broker-token-file`, which is read before each call.

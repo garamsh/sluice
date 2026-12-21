@@ -6,6 +6,19 @@ This guide came from garamsh/mvmd (`docs/operations/egress-gateway.md`) with the
 
 Checked by reading garamsh/mvmd at commit 11342c2d6d5e33e6627001ea1cb349ca23b7ac3b with the changes of the pull request for garamsh/mvmd#1026. The fleet scenarios in `tooling/qemu/fleet/egress_test.go` run these steps on Debian 13 package hosts, one on a single host and one under orch, but no run is recorded yet (garamsh/mvmd#945, garamsh/mvmd#1026).
 
+## Contents
+- What the host needs
+- The gateway key
+- Put a secret and bind it
+- Seal again after the labels changed
+- What hostd puts in the Machine
+- Clients
+- Call a model API with an API key
+- Run the gateway on its own
+- Read what the gateway did
+- Take ports 80 and 443 without the proxy
+- Show the token broker the cluster's SVID
+
 ## What the host needs
 
 - **The gateway's package and unit.** `sluice` is installed with `mvm-hostd`, which depends on it ([install.md](https://github.com/garamsh/mvmd/blob/dev/docs/operations/install.md), step 2). `mvm-hostd.service` wants `sluice.service`, so starting hostd starts it, and `systemctl is-active sluice` prints `active`.
@@ -182,3 +195,23 @@ With the gateway stopped, a Machine reaches nothing but its direct exceptions. O
 A program that ignores `HTTPS_PROXY` leaves through the gateway when the host's firewall sends the workspace's TCP 80 and 443 to it (garamsh/mvmd#1146 does this on an mvmd host). Start the gateway with `--transparent-http-port 8080 --transparent-tls-port 8443` (any ports above 1024 the firewall sends to), and it takes them at the table's listen address: port 80 by the request's `Host`, port 443 by the TLS server name, each only to the workspace's hosts. A host a bound secret goes to is intercepted on 443 as through the proxy, so the workspace trusts its CA there as before.
 
 A program that asks a resolver of its own gets an answer from the gateway when the firewall also sends the workspace's UDP and TCP 53 to it. Add `--transparent-dns-port 5353` (any port above 1024), and the gateway answers there only the names the workspace's hosts permit, with the addresses it would connect to itself; any other name is answered `REFUSED` and never looked up ([ADR 0007](../architecture/adr/0007-the-gateway-answers-a-workspaces-dns-only-for-the-names-its-hosts-permit-with-the-addresses-the-address-check-admits.md)). From the workspace, `dig example.com` answers the addresses of a permitted `example.com`, and `dig example.org` answers `status: REFUSED` when the workspace's hosts do not name it.
+
+## Show the token broker the cluster's SVID
+
+On a cluster the gateway can prove to a `dns:///` token broker that it runs on that cluster with the cluster's X.509-SVID ([ADR 0016](../architecture/adr/0016-on-a-cluster-the-gateway-shows-a-dns-broker-the-clusters-x509-svid-as-its-client-certificate-read-from-files-and-names-the-bot-in-the-request-amending-adr-0008-item-5.md)).
+
+1. Have a SPIFFE Workload API helper or a CSI driver write the gateway's SVID and its key in PEM to two files the gateway can read, and replace them as the SVID rotates.
+2. Start the gateway with both files named:
+
+   ```
+   sluice --token-broker dns:///token-broker.example:8443 \
+     --token-broker-ca-file /run/token-broker/ca.pem \
+     --token-broker-cert-file /run/spiffe/svid.pem --token-broker-key-file /run/spiffe/svid-key.pem
+   ```
+
+   The two go together, and only with a `dns:///` broker. The gateway reads them again at each new connection, so a rotated SVID needs no restart.
+3. A pair that cannot be read refuses each request that needs a broker's token with 502, and the log holds `the token broker's client certificate and key cannot be used` with the two paths. Fix the files; the next connection takes them.
+
+   The broker decides whether it asks for a certificate. One that does not ask never reads the pair, so a pair that cannot be read shows only at a broker that requires one.
+
+A JWT-SVID needs neither flag: name its file with `--token-broker-token-file`, which is read before each call.

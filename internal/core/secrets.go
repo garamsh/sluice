@@ -16,7 +16,8 @@ type Tokens interface {
 }
 
 // Broker is the port of the caller's token broker, which issues a broker binding's token for a
-// workspace (sluice ADR 0008). Forget drops the tokens of each key keep does not hold.
+// workspace (sluice ADR 0008). Forget drops the tokens of each key keep does not hold, and the
+// proof keys made for them (sluice ADR 0013).
 type Broker interface {
 	Token(ctx context.Context, key BrokerKey, now time.Time) (Issued, error)
 	Forget(keep func(BrokerKey) bool)
@@ -45,12 +46,23 @@ func KeyOf(w Workspace, b Binding) BrokerKey {
 }
 
 // Issued is what the token broker answered: the token, the destinations it may go to, the header
-// it goes in, canonical, and the scheme before it, empty for none.
+// it goes in, canonical, and the scheme before it, empty for none. Proof proves the key the broker
+// bound the token to, and is nil for a token bound to none. UserAgent is the comment each request
+// the token goes in carries in its User-Agent, empty for none.
 type Issued struct {
-	Token  string
-	Hosts  []Destination
-	Header string
-	Scheme string
+	Token     string
+	Hosts     []Destination
+	Header    string
+	Scheme    string
+	Proof     Prover
+	UserAgent string
+}
+
+// Prover signs, with the proof key a broker's token is bound to, a proof of possession of that key
+// for one request the token goes in: its method, its URI with no query or fragment, and the nonce
+// its destination asked for, empty for none, at now (sluice ADR 0014).
+type Prover interface {
+	Prove(method, uri, nonce string, now time.Time) (string, error)
 }
 
 // Allows reports whether one of the answer's destinations matches host and port.
@@ -68,10 +80,14 @@ func (i Issued) HeaderValue() string {
 }
 
 // PutIn is what is put in for a binding: Value in place of each occurrence of its placeholder, or,
-// when Header is set, Value as the whole of that header, which must hold the placeholder.
+// when Header is set, Value as the whole of that header, which must hold the placeholder. Proof,
+// when set, signs the proof the request carries beside a token bound to a key, and UserAgent, when
+// set, is the comment appended to the request's User-Agent.
 type PutIn struct {
-	Value  string
-	Header string
+	Value     string
+	Header    string
+	Proof     Prover
+	UserAgent string
 }
 
 // Problem is why nothing can be put in for a binding.
@@ -146,7 +162,7 @@ func (s *Secrets) brokerToken(ctx context.Context, w Workspace, b Binding, host 
 	if !issued.Allows(host, port) || !w.Permits(host, port) {
 		return PutIn{}, &NotPutIn{NotForHost, "the token broker's token for " + b.Secret.String() + " is not for the request's host"}
 	}
-	return PutIn{Value: issued.HeaderValue(), Header: issued.Header}, nil
+	return PutIn{Value: issued.HeaderValue(), Header: issued.Header, Proof: issued.Proof, UserAgent: issued.UserAgent}, nil
 }
 
 // reasonOf returns the reason of an issuer's Refusal, and otherwise, since an error's text may

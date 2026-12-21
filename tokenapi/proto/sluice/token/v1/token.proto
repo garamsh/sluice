@@ -23,18 +23,27 @@ service TokenBroker {
 message IssueTokenRequest {
   // The name of the app connection, as the gateway's broker secret names it.
   string connection = 1;
-  // The workspace the token is for. On a cluster it names the workspace's Sandbox; on a PC it is
-  // empty, and the broker knows the workspace by the socket the request came in on.
+  // The workspace the token is for: its ID on a cluster and on a PC, and its Sandbox on a cluster.
   Workspace workspace = 2;
   // The principal the workspace's Sandbox carries, an opaque string its caller set, on a cluster
   // alone; empty on a PC, where the broker fills it in itself.
   string principal = 3;
+  // The public half of the proof key the gateway made for this token, as a JSON Web Key (RFC 7517):
+  // an EC key on P-256 with the members crv, kty, x and y alone. The gateway makes a key for each
+  // token it asks for and holds its private half in memory alone; no key enters the workspace. The
+  // broker may bind the token to it, as cnf.jkt, its RFC 7638 thumbprint (RFC 9449 section 6)
+  // (sluice ADR 0013).
+  string proof_jwk = 4;
 }
 
 // Workspace is the workspace a token is asked for.
 message Workspace {
   // The Sandbox that owns the workspace on a cluster, absent on a PC.
   Sandbox sandbox = 1;
+  // The workspace's ID in the gateway's table. The gateway takes it from the workspace the
+  // request's source address or socket belongs to, never from what the request says; on a PC each
+  // bot has a socket pair of its own, so the ID tells one bot from another (sluice ADR 0012).
+  string id = 2;
 }
 
 // Sandbox is a Kubernetes agent-sandbox Sandbox, by its namespace, name and uid.
@@ -56,6 +65,18 @@ message IssueTokenResponse {
   repeated string hosts = 3;
   // The header the token is put in.
   Header header = 4;
+  // A comment the gateway appends, in parentheses, to the User-Agent of each request it puts the
+  // token in, such as the bot and the owner the request is made for; empty for none. At most 256
+  // bytes of visible ASCII and single spaces between them, with no parenthesis or backslash; any
+  // other comment is refused, and the request is not sent without the token (sluice ADR 0015).
+  string user_agent_comment = 5;
+  // How the token is used, as OAuth's token_type: "DPoP" when the broker bound it to the proof key
+  // of the request's proof_jwk (RFC 9449 section 7.1), and "Bearer", or empty, when it did not. For
+  // "DPoP" the gateway adds a DPoP proof signed with that key to each request it puts the token in;
+  // any other value is refused, and the request is not sent without the token (sluice ADR 0014).
+  // The type is compared without case. The gateway puts the token in with the scheme of header and
+  // does not check it against the type: a broker that binds a token names "DPoP" as the scheme.
+  string token_type = 6;
 }
 
 // Header is where the token goes: the header's name, such as "Authorization", and the scheme put

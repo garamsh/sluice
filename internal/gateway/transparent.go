@@ -143,7 +143,7 @@ func (g *Gateway) serveTLS(c net.Conn) {
 	_ = c.SetReadDeadline(time.Time{})
 	from := io.MultiReader(bytes.NewReader(hello), c)
 	if a := st.authorities[ws.ID]; a != nil && a.Covers(host, 443) {
-		g.intercept(&bufferedConn{Conn: c, r: from}, up, ws, a, rec, true)
+		g.intercept(&bufferedConn{Conn: c, r: from}, up, ws, a, rec, true, &st.Rules)
 		return
 	}
 	sent, received := tunnel(c, from, up)

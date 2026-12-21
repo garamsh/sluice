@@ -62,13 +62,15 @@ func run() error {
 	brokerAt := flag.String("token-broker", "", "the token broker a broker secret's token is asked for (sluice ADR 0008): unix:///<path>, a Unix socket, or dns:///<host>:<port>, over TLS; empty asks none, and a request that needs one is refused")
 	brokerToken := flag.String("token-broker-token-file", "", "a file holding the token sent as a bearer token in the authorization metadata of each call to --token-broker, read again before each call, such as a projected service account token; empty sends none")
 	brokerCA := flag.String("token-broker-ca-file", "", "a PEM file of the roots a dns:/// --token-broker's certificate must chain to, read again at each new connection; empty trusts the host's roots")
+	brokerCert := flag.String("token-broker-cert-file", "", "a PEM file of the client certificate shown to a dns:/// --token-broker, such as the cluster's X.509-SVID (sluice ADR 0016), read again at each new connection; needs --token-broker-key-file")
+	brokerKey := flag.String("token-broker-key-file", "", "a PEM file of the key of --token-broker-cert-file, read again at each new connection; needs --token-broker-cert-file")
 	flag.Parse()
 	log := slog.Default()
 	eventsConf, err := eventsConfig(*eventsSink, *eventsToken, *eventsCA, *eventsSource, log)
 	if err != nil {
 		return err
 	}
-	broker, err := tokenBroker(*brokerAt, *brokerToken, *brokerCA, log)
+	broker, err := tokenBroker(*brokerAt, *brokerToken, *brokerCA, *brokerCert, *brokerKey, log)
 	if err != nil {
 		return err
 	}
@@ -212,15 +214,19 @@ func eventsConfig(sink, tokenFile, caFile, source string, log *slog.Logger) (eve
 }
 
 // tokenBroker returns the Broker of the token broker flags, or nil when --token-broker is empty, or
-// refuses a token file or a CA file without a broker.
-func tokenBroker(target, tokenFile, caFile string, log *slog.Logger) (*provider.Broker, error) {
+// refuses a token file, a CA file or a client certificate or key without a broker.
+func tokenBroker(target, tokenFile, caFile, certFile, keyFile string, log *slog.Logger) (*provider.Broker, error) {
 	if target == "" {
-		if tokenFile != "" || caFile != "" {
-			return nil, errors.New("--token-broker-token-file and --token-broker-ca-file need --token-broker")
+		if tokenFile != "" || caFile != "" || certFile != "" || keyFile != "" {
+			return nil, errors.New("--token-broker-token-file, --token-broker-ca-file, --token-broker-cert-file and --token-broker-key-file need --token-broker")
 		}
 		return nil, nil
 	}
-	b, err := provider.NewBroker(target, tokenFile, caFile, log)
+	var opts []provider.BrokerOption
+	if certFile != "" || keyFile != "" {
+		opts = append(opts, provider.WithClientCert(certFile, keyFile))
+	}
+	b, err := provider.NewBroker(target, tokenFile, caFile, log, opts...)
 	if err != nil {
 		return nil, fmt.Errorf("--token-broker: %w", err)
 	}

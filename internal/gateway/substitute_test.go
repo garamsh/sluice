@@ -126,6 +126,14 @@ func echoHandler(hits *atomic.Int32) http.Handler {
 // serveEchoTLS starts an echo destination over TLS whose certificate the issuer signs for name,
 // and points the fixture's dialer at it.
 func (f *fixture) serveEchoTLS(is issuer, name string) *atomic.Int32 {
+	hits := &atomic.Int32{}
+	f.serveTLSWith(is, name, echoHandler(hits))
+	return hits
+}
+
+// serveTLSWith starts a destination that h answers, over TLS whose certificate the issuer signs for
+// name, and points the fixture's dialer at it.
+func (f *fixture) serveTLSWith(is issuer, name string, h http.Handler) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(f.t, err)
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name},
@@ -133,15 +141,13 @@ func (f *fixture) serveEchoTLS(is issuer, name string) *atomic.Int32 {
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, is.cert, &key.PublicKey, is.key)
 	require.NoError(f.t, err)
-	hits := &atomic.Int32{}
-	srv := httptest.NewUnstartedServer(echoHandler(hits))
+	srv := httptest.NewUnstartedServer(h)
 	srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
 	srv.StartTLS()
 	f.t.Cleanup(srv.Close)
 	f.mu.Lock()
 	f.target = srv.Listener.Addr().String()
 	f.mu.Unlock()
-	return hits
 }
 
 // serveEchoPlain starts an echo destination over plain HTTP and points the fixture's dialer at it.

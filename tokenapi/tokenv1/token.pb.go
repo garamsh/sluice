@@ -31,12 +31,17 @@ type IssueTokenRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The name of the app connection, as the gateway's broker secret names it.
 	Connection string `protobuf:"bytes,1,opt,name=connection,proto3" json:"connection,omitempty"`
-	// The workspace the token is for. On a cluster it names the workspace's Sandbox; on a PC it is
-	// empty, and the broker knows the workspace by the socket the request came in on.
+	// The workspace the token is for: its ID on a cluster and on a PC, and its Sandbox on a cluster.
 	Workspace *Workspace `protobuf:"bytes,2,opt,name=workspace,proto3" json:"workspace,omitempty"`
 	// The principal the workspace's Sandbox carries, an opaque string its caller set, on a cluster
 	// alone; empty on a PC, where the broker fills it in itself.
-	Principal     string `protobuf:"bytes,3,opt,name=principal,proto3" json:"principal,omitempty"`
+	Principal string `protobuf:"bytes,3,opt,name=principal,proto3" json:"principal,omitempty"`
+	// The public half of the proof key the gateway made for this token, as a JSON Web Key (RFC 7517):
+	// an EC key on P-256 with the members crv, kty, x and y alone. The gateway makes a key for each
+	// token it asks for and holds its private half in memory alone; no key enters the workspace. The
+	// broker may bind the token to it, as cnf.jkt, its RFC 7638 thumbprint (RFC 9449 section 6)
+	// (sluice ADR 0013).
+	ProofJwk      string `protobuf:"bytes,4,opt,name=proof_jwk,json=proofJwk,proto3" json:"proof_jwk,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -92,11 +97,22 @@ func (x *IssueTokenRequest) GetPrincipal() string {
 	return ""
 }
 
+func (x *IssueTokenRequest) GetProofJwk() string {
+	if x != nil {
+		return x.ProofJwk
+	}
+	return ""
+}
+
 // Workspace is the workspace a token is asked for.
 type Workspace struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The Sandbox that owns the workspace on a cluster, absent on a PC.
-	Sandbox       *Sandbox `protobuf:"bytes,1,opt,name=sandbox,proto3" json:"sandbox,omitempty"`
+	Sandbox *Sandbox `protobuf:"bytes,1,opt,name=sandbox,proto3" json:"sandbox,omitempty"`
+	// The workspace's ID in the gateway's table. The gateway takes it from the workspace the
+	// request's source address or socket belongs to, never from what the request says; on a PC each
+	// bot has a socket pair of its own, so the ID tells one bot from another (sluice ADR 0012).
+	Id            string `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -136,6 +152,13 @@ func (x *Workspace) GetSandbox() *Sandbox {
 		return x.Sandbox
 	}
 	return nil
+}
+
+func (x *Workspace) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
 }
 
 // Sandbox is a Kubernetes agent-sandbox Sandbox, by its namespace, name and uid.
@@ -211,7 +234,19 @@ type IssueTokenResponse struct {
 	// a destination both these and the workspace's own hosts allow.
 	Hosts []string `protobuf:"bytes,3,rep,name=hosts,proto3" json:"hosts,omitempty"`
 	// The header the token is put in.
-	Header        *Header `protobuf:"bytes,4,opt,name=header,proto3" json:"header,omitempty"`
+	Header *Header `protobuf:"bytes,4,opt,name=header,proto3" json:"header,omitempty"`
+	// A comment the gateway appends, in parentheses, to the User-Agent of each request it puts the
+	// token in, such as the bot and the owner the request is made for; empty for none. At most 256
+	// bytes of visible ASCII and single spaces between them, with no parenthesis or backslash; any
+	// other comment is refused, and the request is not sent without the token (sluice ADR 0015).
+	UserAgentComment string `protobuf:"bytes,5,opt,name=user_agent_comment,json=userAgentComment,proto3" json:"user_agent_comment,omitempty"`
+	// How the token is used, as OAuth's token_type: "DPoP" when the broker bound it to the proof key
+	// of the request's proof_jwk (RFC 9449 section 7.1), and "Bearer", or empty, when it did not. For
+	// "DPoP" the gateway adds a DPoP proof signed with that key to each request it puts the token in;
+	// any other value is refused, and the request is not sent without the token (sluice ADR 0014).
+	// The type is compared without case. The gateway puts the token in with the scheme of header and
+	// does not check it against the type: a broker that binds a token names "DPoP" as the scheme.
+	TokenType     string `protobuf:"bytes,6,opt,name=token_type,json=tokenType,proto3" json:"token_type,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -274,6 +309,20 @@ func (x *IssueTokenResponse) GetHeader() *Header {
 	return nil
 }
 
+func (x *IssueTokenResponse) GetUserAgentComment() string {
+	if x != nil {
+		return x.UserAgentComment
+	}
+	return ""
+}
+
+func (x *IssueTokenResponse) GetTokenType() string {
+	if x != nil {
+		return x.TokenType
+	}
+	return ""
+}
+
 // Header is where the token goes: the header's name, such as "Authorization", and the scheme put
 // before the token and a space, such as "Bearer", or none, which puts the token in alone.
 type Header struct {
@@ -332,25 +381,30 @@ var File_sluice_token_v1_token_proto protoreflect.FileDescriptor
 
 const file_sluice_token_v1_token_proto_rawDesc = "" +
 	"\n" +
-	"\x1bsluice/token/v1/token.proto\x12\x0fsluice.token.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x8b\x01\n" +
+	"\x1bsluice/token/v1/token.proto\x12\x0fsluice.token.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xa8\x01\n" +
 	"\x11IssueTokenRequest\x12\x1e\n" +
 	"\n" +
 	"connection\x18\x01 \x01(\tR\n" +
 	"connection\x128\n" +
 	"\tworkspace\x18\x02 \x01(\v2\x1a.sluice.token.v1.WorkspaceR\tworkspace\x12\x1c\n" +
-	"\tprincipal\x18\x03 \x01(\tR\tprincipal\"?\n" +
+	"\tprincipal\x18\x03 \x01(\tR\tprincipal\x12\x1b\n" +
+	"\tproof_jwk\x18\x04 \x01(\tR\bproofJwk\"O\n" +
 	"\tWorkspace\x122\n" +
-	"\asandbox\x18\x01 \x01(\v2\x18.sluice.token.v1.SandboxR\asandbox\"M\n" +
+	"\asandbox\x18\x01 \x01(\v2\x18.sluice.token.v1.SandboxR\asandbox\x12\x0e\n" +
+	"\x02id\x18\x02 \x01(\tR\x02id\"M\n" +
 	"\aSandbox\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x10\n" +
-	"\x03uid\x18\x03 \x01(\tR\x03uid\"\xb9\x01\n" +
+	"\x03uid\x18\x03 \x01(\tR\x03uid\"\x86\x02\n" +
 	"\x12IssueTokenResponse\x12!\n" +
 	"\faccess_token\x18\x01 \x01(\tR\vaccessToken\x129\n" +
 	"\n" +
 	"expires_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x14\n" +
 	"\x05hosts\x18\x03 \x03(\tR\x05hosts\x12/\n" +
-	"\x06header\x18\x04 \x01(\v2\x17.sluice.token.v1.HeaderR\x06header\"4\n" +
+	"\x06header\x18\x04 \x01(\v2\x17.sluice.token.v1.HeaderR\x06header\x12,\n" +
+	"\x12user_agent_comment\x18\x05 \x01(\tR\x10userAgentComment\x12\x1d\n" +
+	"\n" +
+	"token_type\x18\x06 \x01(\tR\ttokenType\"4\n" +
 	"\x06Header\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06scheme\x18\x02 \x01(\tR\x06scheme2d\n" +

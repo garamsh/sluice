@@ -95,26 +95,36 @@ func TestEventsConfig_TakesAnHTTPSinkAndRefusesTheRestAndFlagsWithoutOne(t *test
 }
 
 func TestTokenBroker_TakesABrokerAndRefusesItsFilesWithoutOne(t *testing.T) {
-	none, err := tokenBroker("", "", "", discard)
+	none, err := tokenBroker("", "", "", "", "", discard)
 	require.NoError(t, err)
 	assert.Nil(t, none, "no --token-broker asks none")
 
-	b, err := tokenBroker("unix:///run/garam/token-broker.sock", "", "", discard)
+	b, err := tokenBroker("unix:///run/garam/token-broker.sock", "", "", "", "", discard)
 	require.NoError(t, err)
 	require.NoError(t, b.Close())
 
 	ca := filepath.Join(t.TempDir(), "ca.pem")
 	require.NoError(t, os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: selfSigned(t)}), 0o600))
-	b, err = tokenBroker("dns:///token-broker.garam.svc:8443", "/var/run/secrets/tokens/token-broker", ca, discard)
+	b, err = tokenBroker("dns:///token-broker.garam.svc:8443", "/var/run/secrets/tokens/token-broker", ca, "", "", discard)
 	require.NoError(t, err)
 	require.NoError(t, b.Close())
 
-	_, err = tokenBroker("", "/var/run/secrets/tokens/token-broker", "", discard)
+	_, err = tokenBroker("", "/var/run/secrets/tokens/token-broker", "", "", "", discard)
 	assert.ErrorContains(t, err, "need --token-broker")
-	_, err = tokenBroker("", "", ca, discard)
+	_, err = tokenBroker("", "", ca, "", "", discard)
 	assert.ErrorContains(t, err, "need --token-broker")
-	_, err = tokenBroker("http://token-broker:8443", "", "", discard)
+	_, err = tokenBroker("http://token-broker:8443", "", "", "", "", discard)
 	assert.ErrorContains(t, err, "--token-broker")
+
+	b, err = tokenBroker("dns:///token-broker.garam.svc:8443", "", ca, "/run/spiffe/svid.pem", "/run/spiffe/svid-key.pem", discard)
+	require.NoError(t, err, "a dns broker with a client certificate and its key")
+	require.NoError(t, b.Close())
+	_, err = tokenBroker("", "", "", "/run/spiffe/svid.pem", "/run/spiffe/svid-key.pem", discard)
+	assert.ErrorContains(t, err, "need --token-broker")
+	_, err = tokenBroker("dns:///token-broker.garam.svc:8443", "", ca, "/run/spiffe/svid.pem", "", discard)
+	assert.ErrorContains(t, err, "needs its key")
+	_, err = tokenBroker("unix:///run/garam/token-broker.sock", "", "", "/run/spiffe/svid.pem", "/run/spiffe/svid-key.pem", discard)
+	assert.ErrorContains(t, err, "takes no client certificate")
 }
 
 // discard drops what the code under test logs.

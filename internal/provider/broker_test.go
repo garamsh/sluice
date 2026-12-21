@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -212,6 +213,15 @@ func TestBroker_RefusesAnAnswerThatIsNotOfItsForm(t *testing.T) {
 		{"a header with a space", func(a *tokenv1.IssueTokenResponse) { a.Header.Name = "X Token" }},
 		{"the Host header", func(a *tokenv1.IssueTokenResponse) { a.Header.Name = "host" }},
 		{"a scheme with a space", func(a *tokenv1.IssueTokenResponse) { a.Header.Scheme = "Bearer x" }},
+		{"a token type of neither Bearer nor DPoP", func(a *tokenv1.IssueTokenResponse) { a.TokenType = "MAC" }},
+		{"a User-Agent comment with a parenthesis", func(a *tokenv1.IssueTokenResponse) { a.UserAgentComment = "bot) (x" }},
+		{"a User-Agent comment with a backslash", func(a *tokenv1.IssueTokenResponse) { a.UserAgentComment = `bot\)` }},
+		{"a User-Agent comment with a line break", func(a *tokenv1.IssueTokenResponse) { a.UserAgentComment = "bot\r\nX-Evil: 1" }},
+		{"a User-Agent comment not of ASCII", func(a *tokenv1.IssueTokenResponse) { a.UserAgentComment = "bot é" }},
+		{"a User-Agent comment that ends in a space", func(a *tokenv1.IssueTokenResponse) { a.UserAgentComment = "bot " }},
+		{"a User-Agent comment that is too long", func(a *tokenv1.IssueTokenResponse) {
+			a.UserAgentComment = strings.Repeat("b", provider.MaxUserAgentComment+1)
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

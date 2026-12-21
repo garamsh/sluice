@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,6 +32,7 @@ import (
 	"github.com/garamsh/sluice/internal/gateway"
 	"github.com/garamsh/sluice/internal/provider"
 	"github.com/garamsh/sluice/internal/provider/brokertest"
+	"github.com/garamsh/sluice/tokenapi/tokenv1"
 )
 
 // getOn sends a request that carries GH_TOKEN in Authorization to api.github.com on the proxy
@@ -241,4 +245,142 @@ func TestGateway_DropsTheProofKeyWhenTheSandboxChangesItsUIDOrGoes(t *testing.T)
 	assert.NotEqual(t, reqs[0].GetProofJwk(), reqs[1].GetProofJwk(), "the new uid gets a new key")
 	assert.NotEqual(t, reqs[1].GetProofJwk(), reqs[2].GetProofJwk(), "and so does the workspace with no Sandbox")
 	assert.NotEqual(t, reqs[0].GetProofJwk(), reqs[2].GetProofJwk())
+}
+
+// dpopAnswer answers as brokertest.Default, with the token bound to the request's proof key.
+func dpopAnswer(n int, _ *tokenv1.IssueTokenRequest) (*tokenv1.IssueTokenResponse, error) {
+	a := brokertest.Default(n)
+	a.TokenType, a.Header.Scheme = "DPoP", "DPoP"
+	return a, nil
+}
+
+// thumbprint returns the RFC 7638 thumbprint of an EC JWK's members.
+func thumbprint(jwk map[string]any) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, `{"crv":%q,"kty":%q,"x":%q,"y":%q}`, jwk["crv"], jwk["kty"], jwk["x"], jwk["y"]))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// verifyDPoP verifies proof as a destination does (RFC 9449 section 4.3): a JWT of type dpop+jwt,
+// signed with ES256 by the key of its jwk, whose thumbprint is the one of boundJWK, the key the
+// broker bound the token to. It returns the proof's claims.
+func verifyDPoP(t *testing.T, proof, boundJWK string) map[string]any {
+	t.Helper()
+	parts := strings.Split(proof, ".")
+	require.Len(t, parts, 3, proof)
+	var header struct {
+		Typ string         `json:"typ"`
+		Alg string         `json:"alg"`
+		JWK map[string]any `json:"jwk"`
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &header))
+	assert.Equal(t, "dpop+jwt", header.Typ)
+	assert.Equal(t, "ES256", header.Alg)
+	assert.NotContains(t, header.JWK, "d", "the proof carries the public key alone")
+	var bound map[string]any
+	require.NoError(t, json.Unmarshal([]byte(boundJWK), &bound))
+	require.Equal(t, thumbprint(bound), thumbprint(header.JWK), "the proof's key is the one the broker bound the token to")
+
+	x, err := base64.RawURLEncoding.DecodeString(header.JWK["x"].(string))
+	require.NoError(t, err)
+	y, err := base64.RawURLEncoding.DecodeString(header.JWK["y"].(string))
+	require.NoError(t, err)
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, x...), y...))
+	require.NoError(t, err)
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	require.NoError(t, err)
+	require.Len(t, sig, 64)
+	sum := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	require.True(t, ecdsa.Verify(pub, sum[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])), "the signature verifies")
+
+	var claims map[string]any
+	raw, err = base64.RawURLEncoding.DecodeString(parts[1])
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, &claims))
+	return claims
+}
+
+// ath returns the ath claim of a proof for token: the base64url of its SHA-256.
+func ath(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func TestGateway_AddsADPoPProofToARequestWhoseTokenTheBrokerBound(t *testing.T) {
+	s := &brokertest.Server{Answer: dpopAnswer}
+	f, hits := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	before := time.Now().Unix()
+	status, got, answer := do(t, f.client(), newRequest(t, http.MethodPost, "https://api.github.com/repos/x?page=2", "{}",
+		"Authorization", "GH_TOKEN", "DPoP", "a proof the workspace made"))
+	require.Equal(t, http.StatusOK, status, answer)
+	require.EqualValues(t, 1, hits.Load())
+	token := brokertest.Marker + "1"
+	assert.Equal(t, "DPoP "+token, got.Header.Get("Authorization"), "the scheme the broker named")
+	require.Len(t, got.Header.Values("DPoP"), 1, "the workspace's DPoP header is replaced, not kept beside")
+	bound := s.Requests()[0].GetProofJwk()
+	claims := verifyDPoP(t, got.Header.Get("DPoP"), bound)
+	assert.Equal(t, http.MethodPost, claims["htm"])
+	assert.Equal(t, "https://api.github.com/repos/x", claims["htu"], "the URI with no query")
+	assert.Equal(t, ath(token), claims["ath"])
+	assert.InDelta(t, before, claims["iat"], 5)
+	assert.NotEmpty(t, claims["jti"])
+
+	status, again, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+	require.Equal(t, http.StatusOK, status, answer)
+	second := verifyDPoP(t, again.Header.Get("DPoP"), bound)
+	assert.Equal(t, http.MethodGet, second["htm"])
+	assert.NotEqual(t, claims["jti"], second["jti"], "each request has a proof of its own")
+	assert.Len(t, s.Requests(), 1, "with the token and key reused")
+}
+
+func TestGateway_ProvesAnHTTPURLsTokenForTheTLSItGoesOverFromASocket(t *testing.T) {
+	s := &brokertest.Server{Answer: dpopAnswer}
+	_, a, _ := socketBrokerFixture(t, s, t.TempDir(), nil)
+	got := getOn(t, a.Socket)
+	claims := verifyDPoP(t, got.Header.Get("DPoP"), s.Requests()[0].GetProofJwk())
+	assert.Equal(t, "https://api.github.com/x", claims["htu"])
+}
+
+func TestGateway_AddsNoDPoPProofForATokenTheBrokerDidNotBind(t *testing.T) {
+	for _, tokenType := range []string{"", "Bearer"} {
+		t.Run("type "+tokenType, func(t *testing.T) {
+			s := &brokertest.Server{Answer: func(n int, _ *tokenv1.IssueTokenRequest) (*tokenv1.IssueTokenResponse, error) {
+				a := brokertest.Default(n)
+				a.TokenType = tokenType
+				return a, nil
+			}}
+			f, _ := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+			status, got, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+			require.Equal(t, http.StatusOK, status, answer)
+			assert.Equal(t, "Bearer "+brokertest.Marker+"1", got.Header.Get("Authorization"), "control: the token was put in")
+			assert.NotContains(t, got.Header, "Dpop")
+		})
+	}
+}
+
+func TestGateway_RefusesAnAnswerOfATokenTypeItDoesNotKnow(t *testing.T) {
+	s := &brokertest.Server{Answer: func(n int, _ *tokenv1.IssueTokenRequest) (*tokenv1.IssueTokenResponse, error) {
+		a := brokertest.Default(n)
+		a.TokenType = "MAC"
+		return a, nil
+	}}
+	f, hits := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	status, _, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+	assert.Equal(t, http.StatusBadGateway, status)
+	assert.Contains(t, answer, "neither Bearer nor DPoP")
+	assert.Zero(t, hits.Load(), "the request is never sent without the token")
+}
+
+func TestGateway_SendsNoProofWithARequestRefusedBeforeTheTokenGoesIn(t *testing.T) {
+	s := &brokertest.Server{Answer: dpopAnswer}
+	f, hits := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	status, _, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "X-Token", "GH_TOKEN", "DPoP", "mine"))
+	assert.Equal(t, http.StatusForbidden, status, answer)
+	assert.Zero(t, hits.Load(), "nothing of the request, its proof among it, is sent")
+	assert.NotContains(t, answer, "eyJ", "nor does the refusal carry a JWT")
+
+	status, got, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+	require.Equal(t, http.StatusOK, status, answer)
+	verifyDPoP(t, got.Header.Get("DPoP"), s.Requests()[0].GetProofJwk())
 }

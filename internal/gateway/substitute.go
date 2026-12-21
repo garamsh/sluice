@@ -77,8 +77,10 @@ func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws core.Wor
 // only for a secret that turned them on; the path is never changed. value gives what is put in
 // for a secret, or the refusal when it cannot be had. A broker secret's token goes in the header
 // its token broker names, whose whole value it replaces, and nowhere else: a request whose
-// placeholder of it is not in that header is refused (sluice ADR 0008). w takes the interim answer
-// to a request that waits for one before it sends its body, when prepare reads the body.
+// placeholder of it is not in that header is refused (sluice ADR 0008); a token the broker bound to
+// a proof key also puts in the DPoP header, a proof made once nothing refuses the request, in place
+// of any the workspace sent (sluice ADR 0014). w takes the interim answer to a request that waits
+// for one before it sends its body, when prepare reads the body.
 func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, value func(core.Binding) (putIn, refusal)) ([]string, refusal) {
 	if req.Header.Get("Upgrade") != "" {
 		return nil, refusal{http.StatusNotImplemented, "the gateway does not carry a request to change protocol"}
@@ -128,6 +130,7 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 
 	var headers, query, inBody, set []string
 	var put []string
+	var prove func(method, uri string) (string, error)
 	for _, b := range bs {
 		inHeader := headerHolds(req.Header, b.Placeholder)
 		inQuery := strings.Contains(req.URL.RawQuery, b.Placeholder)
@@ -158,6 +161,9 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 				return nil, refusal{http.StatusForbidden, "the request carries the placeholder of " + b.Secret.String() + " outside the header " + in.header + ", the one its token broker puts the token in"}
 			}
 			set = append(set, in.header, in.value)
+			if in.proof != nil {
+				prove = in.proof
+			}
 			continue
 		}
 		v := in.value
@@ -181,6 +187,13 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 	}
 	for i := 0; i+1 < len(set); i += 2 {
 		req.Header.Set(set[i], set[i+1])
+	}
+	if prove != nil {
+		proof, err := prove(req.Method, targetURI(to, path))
+		if err != nil {
+			return nil, refusal{http.StatusBadGateway, "the gateway could not sign the proof of its token's key"}
+		}
+		req.Header.Set("DPoP", proof)
 	}
 	if len(query) != 0 {
 		req.URL.RawQuery = strings.NewReplacer(query...).Replace(req.URL.RawQuery)
@@ -245,11 +258,25 @@ func rawPath(target string) string {
 	return p
 }
 
+// targetURI returns the URI of a request to to at path, over the TLS a token is put in on, with no
+// query: the htu of its DPoP proof (RFC 9449 section 4.2).
+func targetURI(to destination, path string) string {
+	authority := to.host
+	if to.port != 443 {
+		authority = net.JoinHostPort(to.host, strconv.Itoa(int(to.port)))
+	} else if strings.Contains(to.host, ":") {
+		authority = "[" + to.host + "]"
+	}
+	return "https://" + authority + path
+}
+
 // putIn is what is put in for a secret: value in place of each occurrence of its placeholder, or,
-// when header is set, value as the whole of that header, which must hold the placeholder.
+// when header is set, value as the whole of that header, which must hold the placeholder. proof,
+// when set, signs the DPoP proof of a request to a method and URI.
 type putIn struct {
 	value  string
 	header string
+	proof  func(method, uri string) (string, error)
 }
 
 // relayAnswer copies the answers to one request from up to w unchanged, and returns the status of
@@ -316,7 +343,12 @@ func (g *Gateway) value(ws core.Workspace, b core.Binding, to destination) (putI
 		}
 		return putIn{}, refusal{status, no.Reason}
 	}
-	return putIn{value: p.Value, header: p.Header}, refusal{}
+	in := putIn{value: p.Value, header: p.Header}
+	if p.Proof != nil {
+		now := g.conf.Now()
+		in.proof = func(method, uri string) (string, error) { return p.Proof.Prove(method, uri, now) }
+	}
+	return in, refusal{}
 }
 
 // secretOf returns the secret of bs that name, a SecretRef's String, names.

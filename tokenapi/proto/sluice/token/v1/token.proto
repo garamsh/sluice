@@ -65,6 +65,11 @@ message IssueTokenResponse {
   repeated string hosts = 3;
   // The header the token is put in.
   Header header = 4;
+  // How the token is used, as OAuth's token_type: "DPoP" when the broker bound it to the proof key
+  // of the request's proof_jwk (RFC 9449 section 7.1), and "Bearer", or empty, when it did not. For
+  // "DPoP" the gateway adds a DPoP proof signed with that key to each request it puts the token in;
+  // any other value is refused, and the request is not sent without the token (sluice ADR 0014).
+  string token_type = 6;
 }
 
 // Header is where the token goes: the header's name, such as "Authorization", and the scheme put

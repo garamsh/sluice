@@ -234,7 +234,12 @@ type IssueTokenResponse struct {
 	// a destination both these and the workspace's own hosts allow.
 	Hosts []string `protobuf:"bytes,3,rep,name=hosts,proto3" json:"hosts,omitempty"`
 	// The header the token is put in.
-	Header        *Header `protobuf:"bytes,4,opt,name=header,proto3" json:"header,omitempty"`
+	Header *Header `protobuf:"bytes,4,opt,name=header,proto3" json:"header,omitempty"`
+	// How the token is used, as OAuth's token_type: "DPoP" when the broker bound it to the proof key
+	// of the request's proof_jwk (RFC 9449 section 7.1), and "Bearer", or empty, when it did not. For
+	// "DPoP" the gateway adds a DPoP proof signed with that key to each request it puts the token in;
+	// any other value is refused, and the request is not sent without the token (sluice ADR 0014).
+	TokenType     string `protobuf:"bytes,6,opt,name=token_type,json=tokenType,proto3" json:"token_type,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -295,6 +300,13 @@ func (x *IssueTokenResponse) GetHeader() *Header {
 		return x.Header
 	}
 	return nil
+}
+
+func (x *IssueTokenResponse) GetTokenType() string {
+	if x != nil {
+		return x.TokenType
+	}
+	return ""
 }
 
 // Header is where the token goes: the header's name, such as "Authorization", and the scheme put
@@ -369,13 +381,15 @@ const file_sluice_token_v1_token_proto_rawDesc = "" +
 	"\aSandbox\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x10\n" +
-	"\x03uid\x18\x03 \x01(\tR\x03uid\"\xb9\x01\n" +
+	"\x03uid\x18\x03 \x01(\tR\x03uid\"\xd8\x01\n" +
 	"\x12IssueTokenResponse\x12!\n" +
 	"\faccess_token\x18\x01 \x01(\tR\vaccessToken\x129\n" +
 	"\n" +
 	"expires_at\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\texpiresAt\x12\x14\n" +
 	"\x05hosts\x18\x03 \x03(\tR\x05hosts\x12/\n" +
-	"\x06header\x18\x04 \x01(\v2\x17.sluice.token.v1.HeaderR\x06header\"4\n" +
+	"\x06header\x18\x04 \x01(\v2\x17.sluice.token.v1.HeaderR\x06header\x12\x1d\n" +
+	"\n" +
+	"token_type\x18\x06 \x01(\tR\ttokenType\"4\n" +
 	"\x06Header\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
 	"\x06scheme\x18\x02 \x01(\tR\x06scheme2d\n" +

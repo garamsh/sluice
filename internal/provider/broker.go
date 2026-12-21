@@ -176,9 +176,12 @@ func (b *Broker) Token(ctx context.Context, key core.BrokerKey, now time.Time) (
 	if err != nil {
 		return core.Issued{}, &Error{refusalOf(err)}
 	}
-	issued, expires, err := answerOf(resp)
+	issued, expires, bound, err := answerOf(resp)
 	if err != nil {
 		return core.Issued{}, err
+	}
+	if bound {
+		issued.Proof = newDPoP(proof, jwk, issued.Token)
 	}
 	if !now.Before(expires) {
 		return core.Issued{}, &Error{"the token broker's token has already expired"}
@@ -223,34 +226,42 @@ func refusalOf(err error) string {
 	}
 }
 
-// answerOf returns the answer as a core.Issued and its expiry, or refuses one whose token is not a run
-// of visible ASCII, that has no expiry, whose hosts are not 1 to egressapi.MaxHosts destinations,
-// whose header is not an HTTP field name or is one the gateway writes itself, or whose scheme is
-// not empty or an HTTP token.
-func answerOf(r *tokenv1.IssueTokenResponse) (core.Issued, time.Time, error) {
+// answerOf returns the answer as a core.Issued, its expiry and whether the broker bound the token
+// to the proof key, or refuses one whose token is not a run of visible ASCII, that has no expiry,
+// whose hosts are not 1 to egressapi.MaxHosts destinations, whose header is not an HTTP field name
+// or is one the gateway writes itself, whose scheme is not empty or an HTTP token, or whose token
+// type is not empty, Bearer or DPoP.
+func answerOf(r *tokenv1.IssueTokenResponse) (core.Issued, time.Time, bool, error) {
 	h := r.GetHeader()
 	name := http.CanonicalHeaderKey(h.GetName())
 	switch {
 	case !headerSafe(r.GetAccessToken()):
-		return core.Issued{}, time.Time{}, &Error{"the token broker's answer holds no token"}
+		return core.Issued{}, time.Time{}, false, &Error{"the token broker's answer holds no token"}
 	case r.GetExpiresAt() == nil || r.GetExpiresAt().CheckValid() != nil:
-		return core.Issued{}, time.Time{}, &Error{"the token broker's answer has no expiry"}
+		return core.Issued{}, time.Time{}, false, &Error{"the token broker's answer has no expiry"}
 	case len(r.GetHosts()) == 0 || len(r.GetHosts()) > egressapi.MaxHosts:
-		return core.Issued{}, time.Time{}, &Error{fmt.Sprintf("the token broker's answer names no host or more than %d", egressapi.MaxHosts)}
+		return core.Issued{}, time.Time{}, false, &Error{fmt.Sprintf("the token broker's answer names no host or more than %d", egressapi.MaxHosts)}
 	case !httpToken(name) || slices.ContainsFunc(forbiddenHeaders, func(f string) bool { return strings.EqualFold(f, name) }):
-		return core.Issued{}, time.Time{}, &Error{"the token broker's answer names no header the gateway puts a token in"}
+		return core.Issued{}, time.Time{}, false, &Error{"the token broker's answer names no header the gateway puts a token in"}
 	case h.GetScheme() != "" && !httpToken(h.GetScheme()):
-		return core.Issued{}, time.Time{}, &Error{"the token broker's answer names a scheme that is not an HTTP token"}
+		return core.Issued{}, time.Time{}, false, &Error{"the token broker's answer names a scheme that is not an HTTP token"}
+	}
+	var bound bool
+	switch t := r.GetTokenType(); {
+	case strings.EqualFold(t, "DPoP"):
+		bound = true
+	case t != "" && !strings.EqualFold(t, "Bearer"):
+		return core.Issued{}, time.Time{}, false, &Error{"the token broker's answer names a token type that is neither Bearer nor DPoP"}
 	}
 	hosts := make([]core.Destination, 0, len(r.GetHosts()))
 	for _, s := range r.GetHosts() {
 		d, err := egressapi.ParseDestination(s)
 		if err != nil {
-			return core.Issued{}, time.Time{}, &Error{"the token broker's answer names a host that is not a destination"}
+			return core.Issued{}, time.Time{}, false, &Error{"the token broker's answer names a host that is not a destination"}
 		}
 		hosts = append(hosts, core.NewDestination(d.Name(), d.Wildcard(), d.Port()))
 	}
-	return core.Issued{Token: r.GetAccessToken(), Hosts: hosts, Header: name, Scheme: h.GetScheme()}, r.GetExpiresAt().AsTime(), nil
+	return core.Issued{Token: r.GetAccessToken(), Hosts: hosts, Header: name, Scheme: h.GetScheme()}, r.GetExpiresAt().AsTime(), bound, nil
 }
 
 // httpToken reports whether s is an HTTP token (RFC 9110 §5.6.2), as a field name and an

@@ -46,12 +46,21 @@ func KeyOf(w Workspace, b Binding) BrokerKey {
 }
 
 // Issued is what the token broker answered: the token, the destinations it may go to, the header
-// it goes in, canonical, and the scheme before it, empty for none.
+// it goes in, canonical, and the scheme before it, empty for none. Proof proves the key the broker
+// bound the token to, and is nil for a token bound to none.
 type Issued struct {
 	Token  string
 	Hosts  []Destination
 	Header string
 	Scheme string
+	Proof  Prover
+}
+
+// Prover signs, with the proof key a broker's token is bound to, a proof of possession of that key
+// for one request the token goes in: its method and its URI with no query or fragment, at now
+// (sluice ADR 0014).
+type Prover interface {
+	Prove(method, uri string, now time.Time) (string, error)
 }
 
 // Allows reports whether one of the answer's destinations matches host and port.
@@ -69,10 +78,12 @@ func (i Issued) HeaderValue() string {
 }
 
 // PutIn is what is put in for a binding: Value in place of each occurrence of its placeholder, or,
-// when Header is set, Value as the whole of that header, which must hold the placeholder.
+// when Header is set, Value as the whole of that header, which must hold the placeholder. Proof,
+// when set, signs the proof the request carries beside a token bound to a key.
 type PutIn struct {
 	Value  string
 	Header string
+	Proof  Prover
 }
 
 // Problem is why nothing can be put in for a binding.
@@ -147,7 +158,7 @@ func (s *Secrets) brokerToken(ctx context.Context, w Workspace, b Binding, host 
 	if !issued.Allows(host, port) || !w.Permits(host, port) {
 		return PutIn{}, &NotPutIn{NotForHost, "the token broker's token for " + b.Secret.String() + " is not for the request's host"}
 	}
-	return PutIn{Value: issued.HeaderValue(), Header: issued.Header}, nil
+	return PutIn{Value: issued.HeaderValue(), Header: issued.Header, Proof: issued.Proof}, nil
 }
 
 // reasonOf returns the reason of an issuer's Refusal, and otherwise, since an error's text may

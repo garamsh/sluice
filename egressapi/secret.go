@@ -113,6 +113,14 @@ const (
 	LLMOpenAI = "openai"
 )
 
+// The headers an LLM secret's key may go in.
+const (
+	// KeyHeaderXAPIKey takes the key as it is.
+	KeyHeaderXAPIKey = "x-api-key"
+	// KeyHeaderAuthorization takes it as a bearer token.
+	KeyHeaderAuthorization = "authorization"
+)
+
 // The bounds of an LLM secret, as the Machine API's.
 const (
 	// MaxAllowedModels is the most models an LLM secret allows.
@@ -124,8 +132,15 @@ const (
 // LLM is a ProviderLLM secret's model API, LLMAnthropic or LLMOpenAI; the models a request may
 // name; and the most requests a minute and tokens a day (UTC) one workspace's requests through it
 // may take, 0 for no limit.
+//
+// BasePath is the path on the secret's host below which the model API is, as IsBasePath takes it:
+// a workspace's /v1/messages goes to BasePath + "/v1/messages"; empty, to /v1/messages. KeyHeader is
+// the header the key goes in, KeyHeaderXAPIKey or KeyHeaderAuthorization; empty, the provider's own
+// (sluice ADR 0017).
 type LLM struct {
 	Provider      string    `json:"provider"`
+	BasePath      string    `json:"basePath,omitempty"`
+	KeyHeader     string    `json:"keyHeader,omitempty"`
 	AllowedModels []string  `json:"allowedModels"`
 	Limits        LLMLimits `json:"limits,omitzero"`
 }
@@ -252,6 +267,10 @@ func IsPathPrefix(p string) bool {
 	c, ok := cleanPath(p)
 	return ok && c == p
 }
+
+// IsBasePath reports whether p is a base path an LLM secret may name: a path prefix, as IsPathPrefix
+// takes it, with no "/" at its end.
+func IsBasePath(p string) bool { return IsPathPrefix(p) && !strings.HasSuffix(p, "/") }
 
 // cleanPath returns path, a request's path as it is sent, made clean as AllowsPath has it, or
 // false for a path a destination could read as another one.
@@ -434,7 +453,7 @@ func checkBroker(s Secret) error {
 
 // checkLLM returns the LLM of a ProviderLLM secret, and nil for another, or refuses one that names
 // no llm, other than one host or a host led by "*.", the body or query opt-in, a model API that is
-// neither of the two, models that are not 1 to MaxAllowedModels distinct names IsModel takes, or a
+// neither of the two, a base path IsBasePath refuses, a key header that is neither of the two, models that are not 1 to MaxAllowedModels distinct names IsModel takes, or a
 // limit below 0: the Machine API's checks, stated again as checkBindings states its own. A path
 // prefix, which checkBindings has already checked, it takes: the LLM listener puts the key in only
 // for a path under it (sluice ADR 0002).
@@ -452,6 +471,10 @@ func checkLLM(s Secret) (*LLM, error) {
 		return nil, fmt.Errorf("a %s secret is put in a body or a query", ProviderLLM)
 	case l.Provider != LLMAnthropic && l.Provider != LLMOpenAI:
 		return nil, fmt.Errorf("the llm's provider %q is neither %s nor %s", l.Provider, LLMAnthropic, LLMOpenAI)
+	case l.BasePath != "" && !IsBasePath(l.BasePath):
+		return nil, fmt.Errorf("the llm's basePath is not 2 to %d visible ASCII characters beginning with \"/\" and not ending with it, in clean form, with no %%, ?, # or \\", MaxPathPrefix)
+	case l.KeyHeader != "" && l.KeyHeader != KeyHeaderXAPIKey && l.KeyHeader != KeyHeaderAuthorization:
+		return nil, fmt.Errorf("the llm's keyHeader %q is neither %s nor %s", l.KeyHeader, KeyHeaderXAPIKey, KeyHeaderAuthorization)
 	case len(l.AllowedModels) == 0 || len(l.AllowedModels) > MaxAllowedModels:
 		return nil, fmt.Errorf("the llm allows no model or more than %d", MaxAllowedModels)
 	case l.Limits.RequestsPerMinute < 0 || l.Limits.TokensPerDay < 0:
@@ -548,7 +571,7 @@ func (s Secret) Fields() sealed.Fields {
 		f.OAuthRefresh = &sealed.OAuthRefresh{TokenURL: o.TokenURL, ClientID: o.ClientID, ClientAuth: o.ClientAuth, Scope: o.Scope}
 	}
 	if l := s.LLM; l != nil {
-		f.LLM = &sealed.LLM{Provider: l.Provider, AllowedModels: slices.Clone(l.AllowedModels),
+		f.LLM = &sealed.LLM{Provider: l.Provider, BasePath: l.BasePath, KeyHeader: l.KeyHeader, AllowedModels: slices.Clone(l.AllowedModels),
 			RequestsPerMinute: l.Limits.RequestsPerMinute, TokensPerDay: l.Limits.TokensPerDay}
 	}
 	return f

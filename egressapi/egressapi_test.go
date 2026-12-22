@@ -2,6 +2,7 @@ package egressapi_test
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/netip"
 	"strings"
@@ -471,4 +472,52 @@ func TestTable_CheckRefusesAnLLMSecretTheGatewayCannotServe(t *testing.T) {
 		_, err := tb.Check()
 		assert.Error(t, err, what)
 	}
+}
+
+func TestTable_CheckCarriesAnLLMSecretsBasePathAndKeyHeaderAndRefusesOnesNotOfTheirForm(t *testing.T) {
+	claude := egressapi.SecretRef{Caller: "alice", Name: "claude"}
+	with := func(basePath, keyHeader string) egressapi.Table {
+		return egressapi.Table{
+			Listen: netip.MustParseAddr("10.88.0.1"),
+			Workspaces: []egressapi.Workspace{{ID: "bound", Source: netip.MustParseAddr("10.88.0.2"), Hosts: []string{"models.example"},
+				Bindings: []egressapi.Binding{{Placeholder: "LLM_TOKEN", Secret: claude}}}},
+			Secrets: []egressapi.Secret{{SecretRef: claude, Hosts: []string{"models.example"}, Sealed: sealedForm, KeyID: keyID,
+				Provider: egressapi.ProviderLLM, LLM: &egressapi.LLM{Provider: egressapi.LLMAnthropic, BasePath: basePath, KeyHeader: keyHeader,
+					AllowedModels: []string{"m-a"}}}},
+		}
+	}
+	for _, c := range []struct{ basePath, keyHeader string }{
+		{"", ""}, {"/api", ""}, {"/api/v2", egressapi.KeyHeaderAuthorization}, {"", egressapi.KeyHeaderXAPIKey},
+	} {
+		tb := with(c.basePath, c.keyHeader)
+		r, err := tb.Check()
+		require.NoError(t, err, "%+v", c)
+		a, _ := r.Lookup(netip.MustParseAddr("10.88.0.2"))
+		b, ok := a.LLMBinding("claude")
+		require.True(t, ok)
+		assert.Equal(t, c.basePath, b.LLM.BasePath)
+		assert.Equal(t, c.keyHeader, b.LLM.KeyHeader)
+		f := tb.Secrets[0].Fields()
+		assert.Equal(t, c.basePath, f.LLM.BasePath, "the seal binds the base path")
+		assert.Equal(t, c.keyHeader, f.LLM.KeyHeader, "the seal binds the key header")
+	}
+	for _, p := range []string{"/", "/api/", "api", "/api/../v2", "/api//v2", "/%61pi", "/api?x", "/a\\b", "https://models.example/api"} {
+		tb := with(p, "")
+		_, err := tb.Check()
+		assert.ErrorContains(t, err, "basePath", p)
+	}
+	for _, h := range []string{"X-Api-Key", "Authorization", "bearer", "cookie"} {
+		tb := with("", h)
+		_, err := tb.Check()
+		assert.ErrorContains(t, err, "keyHeader", h)
+	}
+}
+
+func TestLLM_EncodesNoBasePathOrKeyHeaderItDoesNotState(t *testing.T) {
+	js, err := json.Marshal(egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m-a"}})
+	require.NoError(t, err)
+	assert.Equal(t, `{"provider":"anthropic","allowedModels":["m-a"]}`, string(js))
+	js, err = json.Marshal(egressapi.LLM{Provider: egressapi.LLMAnthropic, BasePath: "/api", KeyHeader: egressapi.KeyHeaderAuthorization, AllowedModels: []string{"m-a"}})
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"provider":"anthropic","basePath":"/api","keyHeader":"authorization","allowedModels":["m-a"]}`, string(js))
 }

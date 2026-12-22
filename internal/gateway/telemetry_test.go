@@ -138,6 +138,7 @@ func TestLLM_CountsRequestsTokensAndLimitsAsOpenTelemetryMetrics(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode, body(t, resp))
 	resp = f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
 	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
+	f.waitLine("egress llm") // written once the answer has ended and its tokens are counted
 
 	got := counts(t, reader)
 	at := "model=m-a,secret=alice/claude,workspace=" + workspaceID

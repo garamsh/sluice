@@ -96,8 +96,8 @@ func holdBody(w io.Writer, req *http.Request) ([]byte, bool, refusal) {
 // for a nonce is not copied: the request is sent once more, over a connection redial opens, with a
 // proof that holds it, when its body could be held (sluice ADR 0014). It keeps the nonce of every
 // answer. It returns what relayAnswer does, or the refusal of a request it could not send.
-func (g *Gateway) relayProved(w io.Writer, req *http.Request, up net.Conn, p *proofPlan, redial func() (net.Conn, refusal)) (int, bool, error, refusal) {
-	body, replayable, r := holdBody(w, req)
+func (g *Gateway) relayProved(w *answerWriter, req *http.Request, up net.Conn, p *proofPlan, redial func() (net.Conn, refusal)) (int, bool, error, refusal) {
+	body, replayable, r := holdBody(w.w, req) // the gateway's own interim answer is none of the destination's
 	if r.status != 0 {
 		return 0, false, nil, r
 	}

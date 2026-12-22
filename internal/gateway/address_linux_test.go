@@ -13,20 +13,20 @@ import (
 	"github.com/garamsh/sluice/internal/gateway"
 )
 
-// freePort returns a TCP port no listener holds now.
-func freePort(t *testing.T) uint16 {
+// heldPort returns a TCP port that the test holds at 127.0.0.1 until it ends, so that no other
+// socket can take it at every address, and a listener at another address still can.
+func heldPort(t *testing.T) uint16 {
 	t.Helper()
 	l, err := net.Listen("tcp4", "127.0.0.1:0")
 	require.NoError(t, err)
-	p := netip.MustParseAddrPort(l.Addr().String()).Port()
-	require.NoError(t, l.Close())
-	return p
+	t.Cleanup(func() { _ = l.Close() })
+	return netip.MustParseAddrPort(l.Addr().String()).Port()
 }
 
 // With no Listen and ListenLLM of its own, the gateway opens its two listeners at the table's
 // address on the ports the caller gives, with IP_FREEBIND, so the address need not be the host's.
 func TestNew_ListensOnTheCallersPortsAtTheTablesAddress(t *testing.T) {
-	proxy, llm := freePort(t), freePort(t)
+	proxy, llm := heldPort(t), heldPort(t)
 	g := gateway.New(wired(gateway.Config{Authorities: ca.NewStore(t.TempDir()), ProxyPort: proxy, LLMPort: llm}))
 	t.Cleanup(func() { _ = g.Close() })
 

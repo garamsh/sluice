@@ -73,7 +73,7 @@ func bindingOf(b egressapi.Bound) core.Binding {
 			ClientSecret: core.Value(o.ClientSecret), Scope: o.Scope}
 	}
 	if l := b.LLM; l != nil {
-		out.LLM = &core.LLM{Provider: l.Provider, AllowedModels: l.AllowedModels,
+		out.LLM = &core.LLM{Provider: l.Provider, BasePath: l.BasePath, KeyHeader: l.KeyHeader, AllowedModels: l.AllowedModels,
 			Limits: core.Limits{RequestsPerMinute: l.Limits.RequestsPerMinute, TokensPerDay: l.Limits.TokensPerDay}}
 	}
 	return out

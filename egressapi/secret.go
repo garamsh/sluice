@@ -453,10 +453,11 @@ func checkBroker(s Secret) error {
 
 // checkLLM returns the LLM of a ProviderLLM secret, and nil for another, or refuses one that names
 // no llm, other than one host or a host led by "*.", the body or query opt-in, a model API that is
-// neither of the two, a base path IsBasePath refuses, a key header that is neither of the two, models that are not 1 to MaxAllowedModels distinct names IsModel takes, or a
-// limit below 0: the Machine API's checks, stated again as checkBindings states its own. A path
-// prefix, which checkBindings has already checked, it takes: the LLM listener puts the key in only
-// for a path under it (sluice ADR 0002).
+// neither of the two, a base path IsBasePath refuses, a key header that is neither of the two,
+// models that are not 1 to MaxAllowedModels distinct names IsModel takes, or a limit below 0: the
+// Machine API's checks, stated again as checkBindings states its own. A path prefix, which
+// checkBindings has already checked, it takes: the LLM listener puts the key in only for a path
+// under it (sluice ADR 0002).
 func checkLLM(s Secret) (*LLM, error) {
 	if s.Provider != ProviderLLM {
 		return nil, nil

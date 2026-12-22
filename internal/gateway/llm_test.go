@@ -489,3 +489,175 @@ func TestLLM_ACONNECTToTheModelAPIsHostTunnelsUntouched(t *testing.T) {
 		})
 	}
 }
+
+// routeTable is llmTable for an llm secret whose model API is described by l, with the path prefix
+// pathPrefix.
+func routeTable(l egressapi.LLM, pathPrefix string) egressapi.Table {
+	t := llmTable(l.Provider, egressapi.LLMLimits{})
+	l.AllowedModels = []string{"m-a", "m-b"}
+	t.Secrets = []egressapi.Secret{secret{Value: llmKey, Provider: egressapi.ProviderLLM, PathPrefix: pathPrefix, LLM: &l}.seal(claude, "api.anthropic.com")}
+	return t
+}
+
+func TestLLM_PutsTheKeyInTheHeaderTheSecretStatesOrItsProvidersOwn(t *testing.T) {
+	for _, c := range []struct {
+		provider, keyHeader    string
+		xAPIKey, authorization string
+	}{
+		{egressapi.LLMAnthropic, "", llmKey, ""},
+		{egressapi.LLMAnthropic, egressapi.KeyHeaderXAPIKey, llmKey, ""},
+		{egressapi.LLMAnthropic, egressapi.KeyHeaderAuthorization, "", "Bearer " + llmKey},
+		{egressapi.LLMOpenAI, "", "", "Bearer " + llmKey},
+		{egressapi.LLMOpenAI, egressapi.KeyHeaderAuthorization, "", "Bearer " + llmKey},
+		{egressapi.LLMOpenAI, egressapi.KeyHeaderXAPIKey, llmKey, ""},
+	} {
+		t.Run(c.provider+" "+c.keyHeader, func(t *testing.T) {
+			f := newFixture(t)
+			u := &upstream{answer: jsonAnswer(`{}`)}
+			f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
+			require.NoError(t, f.gw.SetTable(routeTable(egressapi.LLM{Provider: c.provider, KeyHeader: c.keyHeader}, "")))
+
+			for header, token := range map[string]string{"X-Api-Key": llmPlaceholder, "Authorization": "Bearer " + llmPlaceholder} {
+				resp := f.llmRequest(loopback, "claude", header, token, "m-a")
+				require.Equal(t, http.StatusOK, resp.StatusCode, body(t, resp))
+				sent := u.sent()
+				last := sent[len(sent)-1]
+				assert.Equal(t, c.xAPIKey, last.Header.Get("X-Api-Key"), "the placeholder in %s", header)
+				assert.Equal(t, c.authorization, last.Header.Get("Authorization"), "the placeholder in %s", header)
+				assert.Equal(t, "/v1/messages", last.URL.Path, "with no base path the path is the workspace's")
+			}
+		})
+	}
+}
+
+func TestLLM_CarriesAndCountsAStreamFromAModelAPIBelowABasePath(t *testing.T) {
+	f := newFixture(t)
+	u := &upstream{answer: func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":20,\"output_tokens\":1}}}\n\n")
+		w.(http.Flusher).Flush()
+		_, _ = io.WriteString(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":9}}\n\n")
+	}}
+	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
+	require.NoError(t, f.gw.SetTable(routeTable(egressapi.LLM{Provider: egressapi.LLMAnthropic, BasePath: "/api", KeyHeader: egressapi.KeyHeaderAuthorization}, "")))
+
+	resp := f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
+	got := body(t, resp)
+	require.Equal(t, http.StatusOK, resp.StatusCode, got)
+	assert.Contains(t, got, "message_start")
+	assert.Contains(t, got, "message_delta", "the stream comes back whole")
+	sent := u.sent()
+	require.Len(t, sent, 1)
+	assert.Equal(t, "/api/v1/messages", sent[0].URL.Path)
+	assert.Equal(t, "beta=true", sent[0].URL.RawQuery)
+	assert.Equal(t, "Bearer "+llmKey, sent[0].Header.Get("Authorization"))
+	f.setNow(time.Now().Add(time.Minute))
+	l := f.usageLine("m-a")
+	assert.EqualValues(t, 20, l["inputTokens"])
+	assert.EqualValues(t, 9, l["outputTokens"])
+}
+
+func TestLLM_RefusesAPathThatLeavesTheBasePathOrCouldReadAsAnother(t *testing.T) {
+	const refused = "the request's path is not under the secret's base path"
+	f := newFixture(t)
+	u := &upstream{answer: jsonAnswer(`{}`)}
+	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
+	req := `{"model":"m-a"}`
+	send := func(path string) *http.Response {
+		return f.llmSendTo(loopback, "claude", path, "X-Api-Key", llmPlaceholder, http.MethodPost, req)
+	}
+
+	require.NoError(t, f.gw.SetTable(routeTable(egressapi.LLM{Provider: egressapi.LLMAnthropic, BasePath: "/api"}, "")))
+	require.Equal(t, http.StatusOK, send("/v1/messages").StatusCode, "control: a path below the base path")
+	outside := map[string]string{
+		"a dot-dot out of it":        "/../admin",
+		"a deeper dot-dot out of it": "/v1/../../admin",
+		"an encoded dot-dot":         "/%2e%2e/admin",
+		"a sibling with its letters": "/../api2/x",
+		"a dot-dot above the root":   "/../../x",
+		"an encoded slash":           "/v1%2f..%2f..%2fadmin",
+		"an encoded backslash":       "/..%5cadmin",
+		"a dot-dot encoded twice":    "/%252e%252e/admin",
+		"a dot-dot with a parameter": "/..;/admin",
+		"an empty segment":           "//v1/messages",
+	}
+	for what, path := range outside {
+		resp := send(path)
+		assert.Equal(t, http.StatusForbidden, resp.StatusCode, what)
+		assert.Contains(t, body(t, resp), refused, what)
+	}
+	assert.Len(t, u.sent(), 1, "no refused path reached the upstream")
+
+	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})))
+	for what, path := range outside {
+		assert.Equal(t, http.StatusOK, send(path).StatusCode, "control: with no base path nothing judges the path: %s", what)
+	}
+}
+
+func TestLLM_JudgesThePathPrefixOnThePathTheHostGets(t *testing.T) {
+	f := newFixture(t)
+	u := &upstream{answer: jsonAnswer(`{}`)}
+	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
+	for _, c := range []struct {
+		pathPrefix, path string
+		status           int
+	}{
+		{"/api/v1/", "/v1/messages", http.StatusOK},
+		{"/api/v1/", "/v2/messages", http.StatusForbidden},
+		{"/v1/", "/v1/messages", http.StatusForbidden},
+	} {
+		require.NoError(t, f.gw.SetTable(routeTable(egressapi.LLM{Provider: egressapi.LLMAnthropic, BasePath: "/api"}, c.pathPrefix)))
+		resp := f.llmSendTo(loopback, "claude", c.path, "X-Api-Key", llmPlaceholder, http.MethodPost, `{"model":"m-a"}`)
+		assert.Equal(t, c.status, resp.StatusCode, "%s under %s: %s", c.path, c.pathPrefix, body(t, resp))
+	}
+}
+
+// A gateway of many models runs a fallback model, or a stored preset's, in place of the one at
+// "model", so each must be one the secret allows, or the body is refused.
+func TestLLM_RefusesABodyWhoseFallbacksOrPresetCouldRunAModelTheSecretDoesNotAllow(t *testing.T) {
+	f := newFixture(t)
+	u := &upstream{answer: jsonAnswer(`{}`)}
+	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
+	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})))
+
+	const ambiguous, form = "more than once or under another case", "is not a list of model names"
+	allowed := 0
+	for _, c := range []struct {
+		members string
+		status  int
+		reason  string
+	}{
+		{`"models":["m-b","m-a"]`, http.StatusOK, ""},
+		{`"models":[],"fallbacks":null`, http.StatusOK, ""},
+		{`"fallbacks":[{"model":"m-b","max_tokens":5},"m-a"]`, http.StatusOK, ""},
+		{`"metadata":{"models":["m-c"],"preset":"p"}`, http.StatusOK, ""},
+		{`"models":["m-b","m-c"]`, http.StatusForbidden, "a fallback model the secret does not allow"},
+		{`"fallbacks":["m-c"]`, http.StatusForbidden, "a fallback model the secret does not allow"},
+		{`"fallbacks":[{"model":"m-c"}]`, http.StatusForbidden, "a fallback model the secret does not allow"},
+		{`"models":["m-a"],"fallbacks":["m-c"]`, http.StatusForbidden, "a fallback model the secret does not allow"},
+		{`"models":"m-a"`, http.StatusBadRequest, form},
+		{`"models":{"model":"m-a"}`, http.StatusBadRequest, form},
+		{`"models":[["m-a"]]`, http.StatusBadRequest, form},
+		{`"models":[null]`, http.StatusBadRequest, form},
+		{`"fallbacks":[{"name":"m-a"}]`, http.StatusBadRequest, form},
+		{`"fallbacks":[{"model":1}]`, http.StatusBadRequest, form},
+		{`"fallbacks":[{"model":"m-c","model":"m-a"}]`, http.StatusBadRequest, ambiguous},
+		{`"fallbacks":[{"MODEL":"m-c","model":"m-a"}]`, http.StatusBadRequest, ambiguous},
+		{`"models":["m-c"],"models":["m-a"]`, http.StatusBadRequest, ambiguous},
+		{`"Models":["m-a"]`, http.StatusBadRequest, ambiguous},
+		{`"FALLBACKS":["m-a"]`, http.StatusBadRequest, ambiguous},
+		{`"preset":"p"`, http.StatusBadRequest, "names a preset"},
+		{`"preset":null`, http.StatusBadRequest, "names a preset"},
+		{`"Preset":"p"`, http.StatusBadRequest, ambiguous},
+	} {
+		resp := f.llmSend(loopback, "claude", "X-Api-Key", llmPlaceholder, http.MethodPost, `{"model":"m-a",`+c.members+`}`)
+		got := body(t, resp)
+		assert.Equal(t, c.status, resp.StatusCode, "%s: %s", c.members, got)
+		if c.status == http.StatusOK {
+			allowed++
+		} else {
+			assert.Contains(t, got, c.reason, c.members)
+		}
+	}
+	assert.Len(t, u.sent(), allowed, "no refused body reached the upstream")
+}

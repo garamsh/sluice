@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,9 +29,9 @@ var llmHeaders = []string{"X-Api-Key", "Authorization"}
 
 // serveLLM answers a request at the LLM listener (mvmd ADR 0111): /llm/<secret>/<path> from a workspace
 // that binds its caller's LLM secret of that name, with the binding's placeholder in place of the
-// key, goes to the secret's one host at <path>, over TLS that verifies the host, with the key put
-// in, for a path under the secret's path prefix (sluice ADR 0002) and a model the secret allows,
-// within its limits; its answer comes back as it is, and its usage is counted. Its record, like
+// key, goes to the secret's one host at <path> below the secret's base path (sluice ADR 0017), over
+// TLS that verifies the host, with the key put in, for a path under the secret's path prefix (sluice
+// ADR 0002) and models the secret allows, within its limits; its answer comes back as it is, and its usage is counted. Its record, like
 // every record of the gateway, holds no path, header value, prompt or answer.
 func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	now := g.conf.Now()
@@ -81,7 +82,13 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the secret's host is not one of the workspace's hosts"})
 		return
 	}
-	if !b.AllowsPath("/" + path) {
+	// The path as the host gets it: a prefix and a base path are judged on it.
+	path = b.LLM.BasePath + "/" + path
+	if !b.LLM.HoldsPath(path) {
+		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the request's path is not under the secret's base path"})
+		return
+	}
+	if !b.AllowsPath(path) {
 		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the request's path is not under the secret's path prefix"})
 		return
 	}
@@ -95,7 +102,8 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mu := core.Use{Workspace: ws.ID, Secret: b.Secret}
-	rec.model, err = modelOf(body)
+	var fallbacks []string
+	rec.model, fallbacks, err = modelsOf(body)
 	if err != nil {
 		g.meter.Refuse(mu, "", now)
 		g.refuseLLM(w, rec, refusal{http.StatusBadRequest, err.Error()})
@@ -104,6 +112,11 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	if !b.LLM.Allows(rec.model) {
 		g.meter.Refuse(mu, rec.model, now)
 		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the request names no model the secret allows"})
+		return
+	}
+	if slices.ContainsFunc(fallbacks, func(m string) bool { return !b.LLM.Allows(m) }) {
+		g.meter.Refuse(mu, rec.model, now)
+		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the request names a fallback model the secret does not allow"})
 		return
 	}
 	if l, until := g.meter.Admit(mu, rec.model, b.LLM.Limits, now); l != "" {
@@ -121,7 +134,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	if to.Port() != 443 {
 		authority += ":" + strconv.Itoa(int(to.Port()))
 	}
-	target := "https://" + authority + "/" + path
+	target := "https://" + authority + path
 	if r.URL.RawQuery != "" {
 		target += "?" + r.URL.RawQuery
 	}
@@ -141,7 +154,11 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	// An answer the gateway can read the usage of is not compressed.
 	req.Header.Set("Accept-Encoding", "identity")
-	if b.LLM.Provider == egressapi.LLMOpenAI {
+	keyHeader := b.LLM.KeyHeader
+	if keyHeader == "" && b.LLM.Provider == egressapi.LLMOpenAI {
+		keyHeader = egressapi.KeyHeaderAuthorization
+	}
+	if keyHeader == egressapi.KeyHeaderAuthorization {
 		req.Header.Set("Authorization", "Bearer "+string(b.Value))
 	} else {
 		req.Header.Set("X-Api-Key", string(b.Value))
@@ -212,48 +229,104 @@ func placeholderOf(r *http.Request, placeholder string) bool {
 	return false
 }
 
-// errAmbiguousModel is a body whose model an upstream could read otherwise than the gateway: one
-// that holds a top-level key twice, or a key other than "model" that is "model" under case folding.
-// encoding/json matches a field's name without case and takes the last match, while a model API
-// reads the exact key, so such a body would pass the check with one model and run another.
-var errAmbiguousModel = errors.New("the body names its model more than once or under another case")
+// The bodies refused because an upstream could run another model than the one the gateway checks.
+var (
+	// errAmbiguousModel is a body, or an entry of its fallback models, that holds a key twice, or a
+	// key that is one of those that name a model under case folding alone. encoding/json matches a
+	// field's name without case and takes the last match, while a model API reads the exact key, so
+	// such a body would pass the check with one model and run another.
+	errAmbiguousModel = errors.New("the body names its model more than once or under another case")
+	// errPreset is a body that names a preset, which the upstream stores and which can set the model.
+	errPreset = errors.New("the body names a preset, whose model the gateway cannot check")
+	// errFallbacks is a body whose fallback models are in a form the gateway cannot read.
+	errFallbacks = errors.New("the body's models or fallbacks is not a list of model names or of objects that name a model")
+)
 
-// modelOf returns the model a request's JSON body names at its exact top-level key "model", or ""
+// modelsOf returns the model a request's JSON body names at its exact top-level key "model", and
+// the fallback models it names at "models" and "fallbacks", none for null, as they are written. The model is ""
 // for a body that is not one JSON object, names none, or names what is not a model's name, so that
-// no record holds what a workspace put there. A body the upstream could read another model from is
-// errAmbiguousModel.
-func modelOf(body []byte) (string, error) {
-	dec := json.NewDecoder(bytes.NewReader(body))
-	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return "", nil
+// no record holds what a workspace put there. A body the upstream could run another model from is
+// errAmbiguousModel, errPreset or errFallbacks.
+func modelsOf(body []byte) (model string, fallbacks []string, err error) {
+	o, err := objectOf(body, "model", "models", "fallbacks", "preset")
+	if err != nil || o == nil {
+		return "", nil, err
 	}
-	var model string
-	seen := map[string]bool{}
+	if _, ok := o["preset"]; ok {
+		return "", nil, errPreset
+	}
+	for _, key := range []string{"models", "fallbacks"} {
+		v, ok := o[key]
+		if !ok {
+			continue
+		}
+		var entries []json.RawMessage
+		if json.Unmarshal(v, &entries) != nil {
+			return "", nil, errFallbacks
+		}
+		for _, e := range entries {
+			if e[0] == '{' {
+				entry, err := objectOf(e, "model")
+				if err != nil {
+					return "", nil, err
+				}
+				e = entry["model"]
+			}
+			name, ok := stringOf(e)
+			if !ok {
+				return "", nil, errFallbacks
+			}
+			fallbacks = append(fallbacks, name)
+		}
+	}
+	model, _ = stringOf(o["model"])
+	if !egressapi.IsModel(model) {
+		return "", fallbacks, nil
+	}
+	return model, fallbacks, nil
+}
+
+// stringOf returns the JSON string v is, and false for any other value, null and none included.
+func stringOf(v json.RawMessage) (string, bool) {
+	var s *string
+	if json.Unmarshal(v, &s) != nil || s == nil {
+		return "", false
+	}
+	return *s, true
+}
+
+// objectOf returns the members of the one JSON object b is, or nil when it is not one. An object
+// that holds a key twice, or a key that is one of exact under case folding and not as it is
+// written, is errAmbiguousModel.
+func objectOf(b []byte, exact ...string) (map[string]json.RawMessage, error) {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return nil, nil
+	}
+	o := map[string]json.RawMessage{}
 	for dec.More() {
 		t, err := dec.Token()
 		if err != nil {
-			return "", nil
+			return nil, nil
 		}
 		key, _ := t.(string)
-		if seen[key] || (key != "model" && strings.EqualFold(key, "model")) {
-			return "", errAmbiguousModel
+		_, twice := o[key]
+		if twice || slices.ContainsFunc(exact, func(k string) bool { return key != k && strings.EqualFold(key, k) }) {
+			return nil, errAmbiguousModel
 		}
-		seen[key] = true
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
-			return "", nil
+			return nil, nil
 		}
-		if key == "model" && json.Unmarshal(v, &model) != nil {
-			model = ""
-		}
+		o[key] = v
 	}
 	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
-		return "", nil
+		return nil, nil
 	}
-	if _, err := dec.Token(); err != io.EOF || !egressapi.IsModel(model) {
-		return "", nil
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, nil
 	}
-	return model, nil
+	return o, nil
 }
 
 // connectionHeaders returns the hop-by-hop headers of h, with those its Connection header names.

@@ -117,10 +117,19 @@ An `llm` secret holds a model API's key, which the gateway puts in at its LLM li
    ```
 
    `llm.provider` is `anthropic`, whose key goes in `x-api-key`, or `openai`, whose key goes in `Authorization: Bearer`. A limit absent or 0 is none. The secret may also name `pathPrefix`, such as `"pathPrefix":"/v1/"`, so that the key goes only to the model API's paths under it; the seal binds it, and the listener refuses another path with 403 before it reads the body ([ADR 0002](../architecture/adr/0002-a-secret-is-put-in-only-for-its-hosts-and-the-paths-under-its-path-prefix-which-the-seal-binds-only-when-the-secret-names-one.md)).
+
+   A gateway of many models that speaks one of the two protocols under a path of its own takes two more fields, which the seal binds when they are stated ([ADR 0017](../architecture/adr/0017-an-llm-secret-may-name-the-base-path-its-model-api-is-below-and-the-header-its-key-goes-in-which-the-seal-binds-only-when-stated.md)): `llm.basePath`, the path its API is below, with no `/` at the end, and `llm.keyHeader`, `x-api-key` or `authorization`, when the key goes in another header than the provider's. For OpenRouter's Anthropic Messages endpoint, `https://openrouter.ai/api/v1/messages`:
+
+   ```
+   {"sealed":"...","keyId":"...","hosts":["openrouter.ai"],"pathPrefix":"/api/v1/messages","provider":"llm",
+    "llm":{"provider":"anthropic","basePath":"/api","keyHeader":"authorization","allowedModels":["anthropic/claude-sonnet-4.5"]}}
+   ```
+
+   Update every gateway first: one that does not know the two fields refuses the whole table that holds them. The Machine calls `/llm/<secret>/v1/messages` as for any other. A `pathPrefix` is compared with the path the host gets, so it includes the base path. `allowedModels` holds the exact names the Machine may send, a name's suffix included; a name for which the gateway picks the model itself, such as a router's or a preset's, allows whatever it picks.
 2. **Bind it,** with a placeholder drawn at random for the Machine, and list the secret's host in `gatewayHosts`.
 3. **Point the client at the gateway.** Its base URL is `http://<machine gateway>:8090/llm/<secret>/`, and its API key is the placeholder. hostd sets `NO_PROXY` and `no_proxy` to the gateway's address, so a client that reads the proxy variables reaches the listener directly.
 
-The listener answers 401 for another token, 404 for a secret the Machine does not bind, 400 for a body that holds a top-level key twice or `model` in another case, 403 for a path outside the secret's `pathPrefix`, a model the secret does not allow or a request with no model (such as `GET /v1/models`, so models cannot be listed through the listener), 429 with `Retry-After` past a limit, and 503 when the gateway cannot open the key. The limits are counted per Machine and per host's gateway, in memory: a restart of `sluice` starts them again.
+The listener answers 401 for another token, 404 for a secret the Machine does not bind, 400 for a body that holds a top-level key twice, `model`, `models`, `fallbacks` or `preset` in another case, a `preset`, or fallback models in a form it cannot read, 403 for a path outside the secret's `llm.basePath` or `pathPrefix`, a model or fallback model the secret does not allow or a request with no model (such as `GET /v1/models`, so models cannot be listed through the listener), 429 with `Retry-After` past a limit, and 503 when the gateway cannot open the key. The limits are counted per Machine and per host's gateway, in memory: a restart of `sluice` starts them again.
 
 
 ## Run the gateway on its own
@@ -167,7 +176,7 @@ On a PC there is no hostd: garam starts `sluice` as the user's process and sets 
    EOF
    ```
 
-   A secret may also name `pathPrefix`, such as `"pathPrefix":"/repos/u/"`, to be put in only for the requests on its hosts whose path is under it; the seal binds it ([egress.md](../architecture/egress.md) §Where a secret is put in, [ADR 0002](../architecture/adr/0002-a-secret-is-put-in-only-for-its-hosts-and-the-paths-under-its-path-prefix-which-the-seal-binds-only-when-the-secret-names-one.md)). An `llm` secret may name one too, which the LLM listener applies to the path after `/llm/<secret>`.
+   A secret may also name `pathPrefix`, such as `"pathPrefix":"/repos/u/"`, to be put in only for the requests on its hosts whose path is under it; the seal binds it ([egress.md](../architecture/egress.md) §Where a secret is put in, [ADR 0002](../architecture/adr/0002-a-secret-is-put-in-only-for-its-hosts-and-the-paths-under-its-path-prefix-which-the-seal-binds-only-when-the-secret-names-one.md)). An `llm` secret may name one too, which the LLM listener applies to the path it sends: the one after `/llm/<secret>`, below the secret's `llm.basePath` when it states one.
 
    It answers 204 once it has made each new socket, mode 0600, and closed the sockets of bots the table no longer holds; 400 for a table that does not check, such as a workspace with both a source and a socket or one socket alone, or a socket path the table before gave another bot; and 503 when a socket cannot be made, keeping the table it had. `forbidden` lists the prefixes no destination may resolve into, such as the PC's LAN; loopback and the PC's own addresses are refused anyway.
 6. **Give each bot its CA and its sockets.** `GET /v1/workspaces/{id}/ca` answers, in PEM, the CA of a bot that binds a secret, which the bot trusts for the hosts the gateway opens TLS for:

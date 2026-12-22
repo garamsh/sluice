@@ -57,9 +57,12 @@ type OAuthRefresh struct {
 	Scope      string
 }
 
-// LLM is an llm secret's model API, allowed models and limits, as the seal binds them.
+// LLM is an llm secret's model API, allowed models and limits, as the seal binds them. BasePath and
+// KeyHeader are the ones the secret states, "" for none (sluice ADR 0017).
 type LLM struct {
 	Provider          string
+	BasePath          string
+	KeyHeader         string
 	AllowedModels     []string
 	RequestsPerMinute int64
 	TokensPerDay      int64
@@ -74,9 +77,10 @@ type LLM struct {
 // with none has the info it had before the member was added (sluice ADR 0002), whose provider is "fixed" when f states none, whose githubApp
 // ({"api", "appId", "installationId"}) is present only for a githubApp secret, whose
 // oauthRefresh ({"clientAuth", "clientId", "scope", "tokenUrl"}) only for an oauthRefresh one,
-// and whose llm ({"allowedModels", "limits": {"requestsPerMinute", "tokensPerDay"}, "provider"},
-// the models sorted and a limit of 0 written as 0) only for an llm one; an api or a scope that is
-// empty is absent. A field that is not well-formed UTF-8, a lone
+// and whose llm ({"allowedModels", "basePath", "keyHeader", "limits": {"requestsPerMinute",
+// "tokensPerDay"}, "provider"}, the models sorted and a limit of 0 written as 0) only for an llm
+// one; an api, a scope, a basePath or a keyHeader that is empty is absent, so that an llm secret
+// with neither of the last two has the info it had before they were added (sluice ADR 0017). A field that is not well-formed UTF-8, a lone
 // surrogate's encoding among them, is refused with ErrNotUTF8 naming it: RFC 8785 has no form for
 // it, and writing it as U+FFFD would give two secrets one info.
 func (f Fields) Info(label string) ([]byte, error) {
@@ -110,11 +114,18 @@ func (f Fields) Info(label string) ([]byte, error) {
 		o["oauthRefresh"] = r
 	}
 	if provider == "llm" && f.LLM != nil {
-		o["llm"] = object{
+		l := object{
 			"allowedModels": slices.Sorted(slices.Values(f.LLM.AllowedModels)),
 			"limits":        object{"requestsPerMinute": f.LLM.RequestsPerMinute, "tokensPerDay": f.LLM.TokensPerDay},
 			"provider":      f.LLM.Provider,
 		}
+		if f.LLM.BasePath != "" {
+			l["basePath"] = f.LLM.BasePath
+		}
+		if f.LLM.KeyHeader != "" {
+			l["keyHeader"] = f.LLM.KeyHeader
+		}
+		o["llm"] = l
 	}
 	var b strings.Builder
 	b.WriteString(label)

@@ -77,9 +77,12 @@ type OAuthRefresh struct {
 }
 
 // LLM is an LLM secret's model API, the models a request may name, and its limits on one
-// workspace's use of it.
+// workspace's use of it. BasePath is the path on the secret's host below which the model API is,
+// and KeyHeader the header the key goes in, each empty when the secret states none.
 type LLM struct {
 	Provider      string
+	BasePath      string
+	KeyHeader     string
 	AllowedModels []string
 	Limits        Limits
 }
@@ -93,6 +96,10 @@ type Limits struct {
 
 // Allows reports whether model is one l allows.
 func (l *LLM) Allows(model string) bool { return slices.Contains(l.AllowedModels, model) }
+
+// HoldsPath reports whether path, a request's path as the host gets it, is l's base path or below
+// it once made clean, as Binding.AllowsPath makes it: always for one with no base path.
+func (l *LLM) HoldsPath(path string) bool { return l.BasePath == "" || under(path, l.BasePath) }
 
 // Allows reports whether one of b's secret's destinations matches host and port.
 func (b Binding) Allows(host string, port uint16) bool {
@@ -114,14 +121,15 @@ func (b Binding) Allows(host string, port uint16) bool {
 // one that does not, itself and the paths below it, so "/repos/a" holds "/repos/a/b" and not
 // "/repos/ab" (sluice ADR 0002).
 func (b Binding) AllowsPath(path string) bool {
-	if b.PathPrefix == "" {
-		return true
-	}
+	return b.PathPrefix == "" || under(path, b.PathPrefix)
+}
+
+// under reports whether path, made clean, is the prefix pre or below it, as AllowsPath has it.
+func under(path, pre string) bool {
 	p, ok := cleanPath(path)
 	if !ok {
 		return false
 	}
-	pre := b.PathPrefix
 	return p == pre || strings.HasPrefix(p, pre) && (strings.HasSuffix(pre, "/") || p[len(pre)] == '/')
 }
 

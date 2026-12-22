@@ -49,15 +49,23 @@ func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws core.Wor
 		g.refuse(w, rec, r)
 		return
 	}
+	answer := &answerWriter{w: w, first: func() {
+		for _, name := range put {
+			u := core.Use{Workspace: ws.ID, Secret: secretOf(ws.Bindings, name)}
+			g.ledger.Use(u, to.host, g.conf.Now())
+			g.metrics.SecretUse(u, to.host)
+		}
+		g.metrics.Connection(rec.workspace, rec.via, "forwarded")
+	}}
 	req.Close = true // one request a connection upstream, so the answer ends where the connection does
 	var status int
 	var answered bool
 	var err error
 	if proof == nil {
 		go func() { _ = req.Write(up) }()
-		status, answered, err = relayAnswer(w, bufio.NewReaderSize(up, 64<<10))
+		status, answered, err = relayAnswer(answer, bufio.NewReaderSize(up, 64<<10))
 	} else {
-		status, answered, err, r = g.relayProved(w, req, up, proof, redial)
+		status, answered, err, r = g.relayProved(answer, req, up, proof, redial)
 		if r.status != 0 {
 			g.refuse(w, rec, r)
 			return
@@ -67,18 +75,28 @@ func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws core.Wor
 		g.refuse(w, rec, refusal{http.StatusBadGateway, "the destination did not answer the request"})
 		return
 	}
-	for _, name := range put {
-		u := core.Use{Workspace: ws.ID, Secret: secretOf(ws.Bindings, name)}
-		g.ledger.Use(u, to.host, g.conf.Now())
-		g.metrics.SecretUse(u, to.host)
-	}
-	g.metrics.Connection(rec.workspace, rec.via, "forwarded")
 	attrs := append(rec.attrs(), "outcome", "forwarded", "status", status, "secrets", put)
 	if err != nil {
 		g.conf.Log.Warn("egress request", append(attrs, "reason", "the answer ended early")...)
 		return
 	}
 	g.conf.Log.Info("egress request", attrs...)
+}
+
+// answerWriter carries the answers to one request to the workspace, and calls first before the
+// first byte of them: a request is counted by the time the workspace reads its answer, however long
+// the destination then keeps its connection open.
+type answerWriter struct {
+	w     io.Writer
+	first func()
+}
+
+func (a *answerWriter) Write(p []byte) (int, error) {
+	if a.first != nil && len(p) != 0 {
+		a.first()
+		a.first = nil
+	}
+	return a.w.Write(p)
 }
 
 // prepare puts in req each secret of bs it may, and returns the secrets it put in, by name, or the

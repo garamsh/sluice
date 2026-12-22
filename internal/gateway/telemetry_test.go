@@ -1,7 +1,10 @@
 package gateway_test
 
 import (
+	"bufio"
 	"context"
+	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -86,6 +89,40 @@ func TestGateway_CountsATransparentListenersConnectionsByTheListener(t *testing.
 
 	got := counts(t, reader)
 	assert.Equal(t, map[string]int64{"outcome=forwarded,via=http,workspace=" + workspaceID: 1}, got["sluice.connections"])
+}
+
+// A destination may keep its connection open after its answer, though the gateway asks it to close.
+func TestGateway_CountsAForwardedRequestByTheTimeItsAnswerIsRead(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("sluice")
+	tr := newTransparent(t, func(c *gateway.Config) { c.Metrics = metrics.New(meter) })
+	tr.names["plain.example.net"] = []netip.Addr{publicAddr2}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = l.Close() })
+	read := make(chan struct{})
+	t.Cleanup(func() { close(read) })
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.Close() }()
+		if _, err := http.ReadRequest(bufio.NewReader(c)); err != nil {
+			return
+		}
+		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+		<-read
+	}()
+	tr.mu.Lock()
+	tr.target = l.Addr().String()
+	tr.mu.Unlock()
+	require.NoError(t, tr.gw.SetTable(table("plain.example.net:80")))
+
+	status, _, _ := do(t, tr.client(nil), newRequest(t, http.MethodGet, "http://plain.example.net/x", ""))
+	require.Equal(t, http.StatusOK, status)
+	assert.Equal(t, map[string]int64{"outcome=forwarded,via=http,workspace=" + workspaceID: 1}, counts(t, reader)["sluice.connections"])
+	assert.NotContains(t, tr.log.String(), "egress request", "the destination's connection is still open, so the relay has not ended")
 }
 
 func TestLLM_CountsRequestsTokensAndLimitsAsOpenTelemetryMetrics(t *testing.T) {

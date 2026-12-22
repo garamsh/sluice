@@ -121,6 +121,15 @@ const (
 	KeyHeaderAuthorization = "authorization"
 )
 
+// Whether a request through an LLM secret may ask the model API to run something itself.
+const (
+	// RemoteToolsAllow lets it.
+	RemoteToolsAllow = "allow"
+	// RemoteToolsDeny refuses it: a tool the client does not run, an MCP server, a plugin or a file
+	// the model API fetches carries the prompt past the workspace's own egress policy.
+	RemoteToolsDeny = "deny"
+)
+
 // The bounds of an LLM secret, as the Machine API's.
 const (
 	// MaxAllowedModels is the most models an LLM secret allows.
@@ -136,11 +145,13 @@ const (
 // BasePath is the path on the secret's host below which the model API is, as IsBasePath takes it:
 // a workspace's /v1/messages goes to BasePath + "/v1/messages"; empty, to /v1/messages. KeyHeader is
 // the header the key goes in, KeyHeaderXAPIKey or KeyHeaderAuthorization; empty, the provider's own
-// (sluice ADR 0017).
+// (sluice ADR 0017). RemoteTools is RemoteToolsAllow or RemoteToolsDeny; empty, RemoteToolsAllow
+// (sluice ADR 0018).
 type LLM struct {
 	Provider      string    `json:"provider"`
 	BasePath      string    `json:"basePath,omitempty"`
 	KeyHeader     string    `json:"keyHeader,omitempty"`
+	RemoteTools   string    `json:"remoteTools,omitempty"`
 	AllowedModels []string  `json:"allowedModels"`
 	Limits        LLMLimits `json:"limits,omitzero"`
 }
@@ -453,11 +464,11 @@ func checkBroker(s Secret) error {
 
 // checkLLM returns the LLM of a ProviderLLM secret, and nil for another, or refuses one that names
 // no llm, other than one host or a host led by "*.", the body or query opt-in, a model API that is
-// neither of the two, a base path IsBasePath refuses, a key header that is neither of the two,
-// models that are not 1 to MaxAllowedModels distinct names IsModel takes, or a limit below 0: the
-// Machine API's checks, stated again as checkBindings states its own. A path prefix, which
-// checkBindings has already checked, it takes: the LLM listener puts the key in only for a path
-// under it (sluice ADR 0002).
+// neither of the two, a base path IsBasePath refuses, a key header or a remoteTools
+// that is neither of its two, models that are not 1 to MaxAllowedModels distinct names IsModel
+// takes, or a limit below 0: the Machine API's checks, stated again as checkBindings states its own.
+// A path prefix, which checkBindings has already checked, it takes: the LLM listener puts the key in
+// only for a path under it (sluice ADR 0002).
 func checkLLM(s Secret) (*LLM, error) {
 	if s.Provider != ProviderLLM {
 		return nil, nil
@@ -476,6 +487,8 @@ func checkLLM(s Secret) (*LLM, error) {
 		return nil, fmt.Errorf("the llm's basePath is not 2 to %d visible ASCII characters beginning with \"/\" and not ending with it, in clean form, with no %%, ?, # or \\", MaxPathPrefix)
 	case l.KeyHeader != "" && l.KeyHeader != KeyHeaderXAPIKey && l.KeyHeader != KeyHeaderAuthorization:
 		return nil, fmt.Errorf("the llm's keyHeader %q is neither %s nor %s", l.KeyHeader, KeyHeaderXAPIKey, KeyHeaderAuthorization)
+	case l.RemoteTools != "" && l.RemoteTools != RemoteToolsAllow && l.RemoteTools != RemoteToolsDeny:
+		return nil, fmt.Errorf("the llm's remoteTools %q is neither %s nor %s", l.RemoteTools, RemoteToolsAllow, RemoteToolsDeny)
 	case len(l.AllowedModels) == 0 || len(l.AllowedModels) > MaxAllowedModels:
 		return nil, fmt.Errorf("the llm allows no model or more than %d", MaxAllowedModels)
 	case l.Limits.RequestsPerMinute < 0 || l.Limits.TokensPerDay < 0:
@@ -572,7 +585,7 @@ func (s Secret) Fields() sealed.Fields {
 		f.OAuthRefresh = &sealed.OAuthRefresh{TokenURL: o.TokenURL, ClientID: o.ClientID, ClientAuth: o.ClientAuth, Scope: o.Scope}
 	}
 	if l := s.LLM; l != nil {
-		f.LLM = &sealed.LLM{Provider: l.Provider, BasePath: l.BasePath, KeyHeader: l.KeyHeader, AllowedModels: slices.Clone(l.AllowedModels),
+		f.LLM = &sealed.LLM{Provider: l.Provider, BasePath: l.BasePath, KeyHeader: l.KeyHeader, RemoteTools: l.RemoteTools, AllowedModels: slices.Clone(l.AllowedModels),
 			RequestsPerMinute: l.Limits.RequestsPerMinute, TokensPerDay: l.Limits.TokensPerDay}
 	}
 	return f

@@ -119,6 +119,19 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the request names a fallback model the secret does not allow"})
 		return
 	}
+	if b.LLM.DeniesRemoteTools {
+		field, err := remoteToolIn(body)
+		if err != nil {
+			g.meter.Refuse(mu, rec.model, now)
+			g.refuseLLM(w, rec, refusal{http.StatusBadRequest, err.Error()})
+			return
+		}
+		if field != "" {
+			g.meter.Refuse(mu, rec.model, now)
+			g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the request's " + field + " asks the model API to run, fetch or store something itself, which the secret denies"})
+			return
+		}
+	}
 	if l, until := g.meter.Admit(mu, rec.model, b.LLM.Limits, now); l != "" {
 		limit := limitOf(l)
 		g.conf.Log.Warn("egress llm limit", "workspace", ws.ID, "secret", rec.secret, "model", rec.model,
@@ -231,11 +244,11 @@ func placeholderOf(r *http.Request, placeholder string) bool {
 
 // The bodies refused because an upstream could run another model than the one the gateway checks.
 var (
-	// errAmbiguousModel is a body, or an entry of its fallback models, that holds a key twice, or a
-	// key that is one of those that name a model under case folding alone. encoding/json matches a
+	// errAmbiguous is a body, or an object in it the gateway reads, that holds a key twice, or a key
+	// that is one of those the gateway reads under case folding alone. encoding/json matches a
 	// field's name without case and takes the last match, while a model API reads the exact key, so
 	// such a body would pass the check with one model and run another.
-	errAmbiguousModel = errors.New("the body names its model more than once or under another case")
+	errAmbiguous = errors.New("the body holds a key the gateway reads more than once or under another case")
 	// errPreset is a body that names a preset, which the upstream stores and which can set the model.
 	errPreset = errors.New("the body names a preset, whose model the gateway cannot check")
 	// errFallbacks is a body whose fallback models are in a form the gateway cannot read.
@@ -246,7 +259,7 @@ var (
 // the fallback models it names at "models" and "fallbacks", none for null, as they are written. The model is ""
 // for a body that is not one JSON object, names none, or names what is not a model's name, so that
 // no record holds what a workspace put there. A body the upstream could run another model from is
-// errAmbiguousModel, errPreset or errFallbacks.
+// errAmbiguous, errPreset or errFallbacks.
 func modelsOf(body []byte) (model string, fallbacks []string, err error) {
 	o, err := objectOf(body, "model", "models", "fallbacks", "preset")
 	if err != nil || o == nil {
@@ -297,7 +310,7 @@ func stringOf(v json.RawMessage) (string, bool) {
 
 // objectOf returns the members of the one JSON object b is, or nil when it is not one. An object
 // that holds a key twice, or a key that is one of exact under case folding and not as it is
-// written, is errAmbiguousModel.
+// written, is errAmbiguous.
 func objectOf(b []byte, exact ...string) (map[string]json.RawMessage, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
@@ -311,8 +324,8 @@ func objectOf(b []byte, exact ...string) (map[string]json.RawMessage, error) {
 		}
 		key, _ := t.(string)
 		_, twice := o[key]
-		if twice || slices.ContainsFunc(exact, func(k string) bool { return key != k && strings.EqualFold(key, k) }) {
-			return nil, errAmbiguousModel
+		if twice || foldsTo(key, exact) {
+			return nil, errAmbiguous
 		}
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
@@ -327,6 +340,11 @@ func objectOf(b []byte, exact ...string) (map[string]json.RawMessage, error) {
 		return nil, nil
 	}
 	return o, nil
+}
+
+// foldsTo reports whether key is one of exact under case folding and not as it is written.
+func foldsTo(key string, exact []string) bool {
+	return slices.ContainsFunc(exact, func(k string) bool { return key != k && strings.EqualFold(key, k) })
 }
 
 // connectionHeaders returns the hop-by-hop headers of h, with those its Connection header names.

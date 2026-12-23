@@ -1,6 +1,6 @@
 go 1.26.0
 
-// The one statement of the Go toolchain: the Makefile and CI read this line.
+// The one statement of the product's Go toolchain: the Makefile and CI read this line.
 toolchain go1.26.12
 
 use (

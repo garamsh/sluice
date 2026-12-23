@@ -40,10 +40,10 @@ The code came from [garamsh/mvmd](https://github.com/garamsh/mvmd)
 
 ## Build and release
 
-`make ci` runs every check (lint, format, test, and the macOS cross-builds);
-the toolchain is the `toolchain` line of `go.work`. A tag `vX` with
-`egressapi/vX`, `sealed/vX` and `tokenapi/vX` on the same commit releases the binaries for
-Linux and macOS, the Linux packages and the container image
+`make ci` runs every check (lint, format, test, and the macOS cross-builds); the toolchain is the
+`toolchain` line of `go.work`, and nfpm, which builds the Linux packages, is built with the `go`
+line of `tooling/nfpm/go.mod`. A tag `vX` with `egressapi/vX`, `sealed/vX` and `tokenapi/vX` on the
+same commit releases the binaries for Linux and macOS, the Linux packages and the container image
 (`.github/workflows/release.yml`). The `.rpm` and Arch packages and SHA256SUMS
 are signed with the project's OpenPGP key, `sluice.asc` in the release, whose
 fingerprint garam.sh shows (`make sign-release`).

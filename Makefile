@@ -1,6 +1,7 @@
 .PHONY: lint format format-apply test build ci notice release sign-release gen
 
-# The one statement of the Go toolchain is the toolchain line of go.work.
+# The one statement of the product's Go toolchain is the toolchain line of go.work. nfpm, a tool
+# outside go.work, is built with the go line of tooling/nfpm/go.mod (also in packaging/build.sh).
 export GOTOOLCHAIN := $(shell sed -n 's/^toolchain //p' go.work)
 
 # The modules every check covers: the ones go.work lists, so a new module joins by adding its use
@@ -57,7 +58,7 @@ notice:
 # module.
 lint: notice
 	$(call each_module, (cd "$$dir" && go mod tidy -diff))
-	cd tooling/nfpm && GOWORK=off go mod tidy -diff
+	cd tooling/nfpm && GOWORK=off GOTOOLCHAIN=go$$(sed -n 's/^go //p' go.mod) go mod tidy -diff
 	$(call each_module, $(count_packages); (cd "$$dir" && go vet ./... && GOOS=darwin go vet ./... && \
 	  { fix=$$(go fix -diff ./... 2>&1) || { echo "$$fix" >&2; echo "$@: $$dir: go fix would change the files above; run go fix" >&2; exit 1; }; } && \
 	  echo "$@: $$dir: go fix -diff over the $$p package(s) of ./... found nothing to change"))

@@ -25,12 +25,6 @@ updates:
       - /tooling/nfpm
     schedule:
       interval: weekly
-    ignore:
-      # nfpm 2.49.0 and later require Go 1.27, above go.work's toolchain, which builds the packages.
-      # Remove this entry in the change that moves the toolchain to Go 1.27.
-      - dependency-name: github.com/goreleaser/nfpm/v2
-        versions:
-          - ">= 2.49.0"
   - package-ecosystem: docker
     directories:
       - /packaging/image

@@ -47,7 +47,8 @@ arch_pkgver=${plain/-/}
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-(cd "$root/tooling/nfpm" && GOWORK=off go build -o "$work/nfpm" github.com/goreleaser/nfpm/v2/cmd/nfpm)
+# nfpm may need a later Go than sluice: the go line of its go.mod names the toolchain it is built with.
+(cd "$root/tooling/nfpm" && GOWORK=off GOTOOLCHAIN=go$(sed -n 's/^go //p' go.mod) go build -o "$work/nfpm" github.com/goreleaser/nfpm/v2/cmd/nfpm)
 
 # nfpm takes the mode and the time of each file and directory of a tree from the disk, not from
 # SOURCE_DATE_EPOCH, and the disk has them from when and under which umask the checkout was made. So

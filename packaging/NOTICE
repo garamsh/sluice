@@ -31,7 +31,7 @@ grpc-go's its NOTICE.txt.
     google.golang.org/genproto/googleapis/rpc, google.golang.org/grpc
   MIT: github.com/beorn7/perks, github.com/cespare/xxhash/v2,
     github.com/danieljoos/wincred, github.com/json-iterator/go,
-    github.com/zalando/go-keyring
+    github.com/pandatix/go-abnf, github.com/zalando/go-keyring
   BSD-2-Clause: github.com/godbus/dbus/v5
   BSD-3-Clause: github.com/google/uuid, github.com/miekg/dns,
     github.com/munnerz/goautoneg, golang.org/x/net, golang.org/x/sys,

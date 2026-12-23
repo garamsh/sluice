@@ -6,13 +6,31 @@ updates:
     schedule:
       interval: weekly
   - package-ecosystem: gomod
+    # The modules of go.work. The root requires the other three by directory, so a dependency raised
+    # in one of them alone leaves the root's go.mod untidy and fails `make lint`: every update of all
+    # four comes as one pull request, OpenTelemetry's modules among them.
     directories:
       - /
       - /egressapi
       - /sealed
+      - /tokenapi
+    schedule:
+      interval: weekly
+    groups:
+      go:
+        patterns:
+          - "*"
+  - package-ecosystem: gomod
+    directories:
       - /tooling/nfpm
     schedule:
       interval: weekly
+    ignore:
+      # nfpm 2.49.0 and later require Go 1.27, above go.work's toolchain, which builds the packages.
+      # Remove this entry in the change that moves the toolchain to Go 1.27.
+      - dependency-name: github.com/goreleaser/nfpm/v2
+        versions:
+          - ">= 2.49.0"
   - package-ecosystem: docker
     directories:
       - /packaging/image

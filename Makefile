@@ -131,7 +131,7 @@ release: notice
 	if [ -e build ]; then echo "$@: build/ exists; release builds into a fresh build/, so move the old one away" >&2; exit 1; fi; \
 	mkdir -p build/release build/stage build/image; \
 	epoch=$$(git log -1 --format=%ct); \
-	for os in linux darwin; do for arch in amd64 arm64; do \
+	for p in $(PLATFORMS); do os=$${p%/*}; arch=$${p#*/}; \
 	  name=sluice-$(VERSION)-$$os-$$arch; mkdir -p build/stage/$$name; \
 	  CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -buildvcs=false -o build/stage/$$name/sluice ./cmd/sluice; \
 	  cp packaging/NOTICE build/stage/$$name/NOTICE; cp "$$(go env GOROOT)/LICENSE" build/stage/$$name/LICENSE-go; \
@@ -141,7 +141,7 @@ release: notice
 	    mkdir -p build/image/$$arch; cp build/stage/$$name/sluice build/stage/$$name/LICENSE-go build/image/$$arch/; \
 	    SOURCE_DATE_EPOCH=$$epoch packaging/build.sh "$(VERSION)" $$arch build/stage/$$name build/release; \
 	  fi; \
-	done; done; \
+	done; \
 	(cd build/release && export LC_ALL=C && sha256sum -- * >../SHA256SUMS && mv ../SHA256SUMS SHA256SUMS); \
 	n=$$(wc -l <build/release/SHA256SUMS); \
 	echo "$@: $$n asset(s) for $(VERSION), selected by listing build/release after the build"; \

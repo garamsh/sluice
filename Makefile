@@ -1,4 +1,4 @@
-.PHONY: lint format format-apply test build ci release sign-release gen
+.PHONY: lint format format-apply test build ci notice release sign-release gen
 
 # The one statement of the Go toolchain is the toolchain line of go.work.
 export GOTOOLCHAIN := $(shell sed -n 's/^toolchain //p' go.work)
@@ -27,12 +27,35 @@ endef
 # reads the vulnerability database, so lint needs the network.
 GOVULNCHECK := golang.org/x/vuln/cmd/govulncheck@v1.9.0
 
-# lint is go mod tidy -diff over every module and tooling/nfpm (it fails, and changes nothing, when
-# go.mod or go.sum is not tidy); go vet and go fix -diff over every module, and go vet again with
+# The platforms a release carries sluice for.
+PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64
+
+# notice fails unless packaging/NOTICE names, and packaging/licenses/<module path>/ holds the licence
+# of, every module other than this repository's that sluice links on a platform of PLATFORMS. go list reads the modules from the packages a build would take, so it builds nothing.
+# It is a script, and no licence tool, because NOTICE is written by hand.
+notice:
+	@set -e; \
+	all=; \
+	for p in $(PLATFORMS); do \
+	  mods=$$(CGO_ENABLED=0 GOOS=$${p%/*} GOARCH=$${p#*/} go list -deps -f '{{with .Module}}{{.Path}}{{end}}' ./cmd/sluice); \
+	  all="$$all $$mods"; \
+	done; \
+	deps=$$(printf '%s\n' $$all | LC_ALL=C sort -u | grep -vE '^github\.com/garamsh/sluice(/|$$)'); \
+	n=0; bad=0; \
+	for dep in $$deps; do n=$$((n+1)); \
+	  if ! find packaging/licenses/$$dep -maxdepth 1 -type f 2>/dev/null | grep -q . || ! grep -qE "(^|[ :])$$dep(,|$$)" packaging/NOTICE; then \
+	    echo "$@: sluice links $$dep, which packaging/NOTICE does not name or packaging/licenses/$$dep does not hold the licence of" >&2; bad=1; fi; \
+	done; \
+	if [ "$$n" -eq 0 ]; then echo "$@: go list names no linked module" >&2; exit 1; fi; \
+	if [ "$$bad" -ne 0 ]; then exit 1; fi; \
+	echo "$@: covered $$n module(s) selected by go list -deps ./cmd/sluice over $(PLATFORMS)"
+
+# lint is notice; go mod tidy -diff over every module and tooling/nfpm (it fails, and changes
+# nothing, when go.mod or go.sum is not tidy); go vet and go fix -diff over every module, and go vet again with
 # GOOS=darwin, where the files that build on Linux alone are left out; shellcheck over the scripts of
 # packaging/ (it must be installed; the GitHub-hosted runner has it); and govulncheck over every
 # module.
-lint:
+lint: notice
 	$(call each_module, (cd "$$dir" && go mod tidy -diff))
 	cd tooling/nfpm && GOWORK=off go mod tidy -diff
 	$(call each_module, $(count_packages); (cd "$$dir" && go vet ./... && GOOS=darwin go vet ./... && \
@@ -93,9 +116,8 @@ ci: lint format test build
 
 # release builds the assets of a release into build/release: a tarball of sluice for each of linux
 # and darwin on amd64 and arm64, holding the binary, packaging/NOTICE and Go's licence in a directory
-# of the tarball's name, staged in build/stage (it fails if the binary holds a module other than
-# this repository's, which the notice would not name), and the .deb, .rpm and .pkg.tar.zst of sluice
-# for linux on amd64 and arm64 (packaging/build.sh). It also leaves each linux binary and Go's
+# of the tarball's name, staged in build/stage (notice runs first), and the .deb, .rpm and
+# .pkg.tar.zst of sluice for linux on amd64 and arm64 (packaging/build.sh). It also leaves each linux binary and Go's
 # licence in build/image/<arch>/, which packaging/image/Dockerfile copies into the container image.
 # SHA256SUMS lists every asset. Go builds with -trimpath and -buildvcs=false and without cgo, so the
 # binaries do not depend on the checkout's path, its history or the host's libc, and every file is
@@ -103,7 +125,7 @@ ci: lint format test build
 # of one commit give the same SHA256SUMS (packaging/build-test.sh checks the packages). VERSION is
 # the tag the release is cut for and has no default. It refuses to run over an earlier build: build/
 # must not exist, as in a fresh checkout.
-release:
+release: notice
 	@set -e; \
 	if [ -z "$(VERSION)" ]; then echo "$@: VERSION is not set; it is the tag the release is cut for" >&2; exit 1; fi; \
 	if [ -e build ]; then echo "$@: build/ exists; release builds into a fresh build/, so move the old one away" >&2; exit 1; fi; \
@@ -112,10 +134,6 @@ release:
 	for os in linux darwin; do for arch in amd64 arm64; do \
 	  name=sluice-$(VERSION)-$$os-$$arch; mkdir -p build/stage/$$name; \
 	  CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -buildvcs=false -o build/stage/$$name/sluice ./cmd/sluice; \
-	  for dep in $$(go version -m build/stage/$$name/sluice | awk '$$1 == "dep" && $$2 !~ /^github.com\/garamsh\/sluice(\/|$$)/ {print $$2}'); do \
-	    if [ ! -d packaging/licenses/$$dep ] || ! grep -qE "(^|[ :])$$dep(,|$$)" packaging/NOTICE; then \
-	      echo "$@: sluice holds $$dep, which packaging/NOTICE does not name or packaging/licenses/$$dep does not hold the licence of" >&2; exit 1; fi; \
-	  done; \
 	  cp packaging/NOTICE build/stage/$$name/NOTICE; cp "$$(go env GOROOT)/LICENSE" build/stage/$$name/LICENSE-go; \
 	  cp -R packaging/licenses build/stage/$$name/licenses; \
 	  tar --sort=name --owner=0 --group=0 --numeric-owner --mode=u+w,go-w --mtime=@$$epoch -C build/stage -cf - $$name | gzip -n >build/release/$$name.tar.gz; \

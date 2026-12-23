@@ -57,12 +57,14 @@ type OAuthRefresh struct {
 	Scope      string
 }
 
-// LLM is an llm secret's model API, allowed models and limits, as the seal binds them. BasePath and
-// KeyHeader are the ones the secret states, "" for none (sluice ADR 0017).
+// LLM is an llm secret's model API, allowed models and limits, as the seal binds them. BasePath,
+// KeyHeader and RemoteTools are the ones the secret states, "" for none (sluice ADR 0017, sluice ADR
+// 0018).
 type LLM struct {
 	Provider          string
 	BasePath          string
 	KeyHeader         string
+	RemoteTools       string
 	AllowedModels     []string
 	RequestsPerMinute int64
 	TokensPerDay      int64
@@ -78,9 +80,10 @@ type LLM struct {
 // ({"api", "appId", "installationId"}) is present only for a githubApp secret, whose
 // oauthRefresh ({"clientAuth", "clientId", "scope", "tokenUrl"}) only for an oauthRefresh one,
 // and whose llm ({"allowedModels", "basePath", "keyHeader", "limits": {"requestsPerMinute",
-// "tokensPerDay"}, "provider"}, the models sorted and a limit of 0 written as 0) only for an llm
-// one; an api, a scope, a basePath or a keyHeader that is empty is absent, so that an llm secret
-// with neither of the last two has the info it had before they were added (sluice ADR 0017). A field that is not well-formed UTF-8, a lone
+// "tokensPerDay"}, "provider", "remoteTools"}, the models sorted and a limit of 0 written as 0) only
+// for an llm one; an api, a scope, a basePath, a keyHeader or a remoteTools that is empty is absent,
+// so that an llm secret with none of the last three has the info it had before they were added
+// (sluice ADR 0017, sluice ADR 0018). A field that is not well-formed UTF-8, a lone
 // surrogate's encoding among them, is refused with ErrNotUTF8 naming it: RFC 8785 has no form for
 // it, and writing it as U+FFFD would give two secrets one info.
 func (f Fields) Info(label string) ([]byte, error) {
@@ -124,6 +127,9 @@ func (f Fields) Info(label string) ([]byte, error) {
 		}
 		if f.LLM.KeyHeader != "" {
 			l["keyHeader"] = f.LLM.KeyHeader
+		}
+		if f.LLM.RemoteTools != "" {
+			l["remoteTools"] = f.LLM.RemoteTools
 		}
 		o["llm"] = l
 	}

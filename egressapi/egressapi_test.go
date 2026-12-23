@@ -513,11 +513,34 @@ func TestTable_CheckCarriesAnLLMSecretsBasePathAndKeyHeaderAndRefusesOnesNotOfTh
 	}
 }
 
-func TestLLM_EncodesNoBasePathOrKeyHeaderItDoesNotState(t *testing.T) {
+func TestTable_CheckCarriesAnLLMSecretsRemoteToolsAndRefusesAnotherWord(t *testing.T) {
+	with := func(remoteTools string) egressapi.Table {
+		tb := validTable()
+		tb.Secrets[0].Sealed, tb.Secrets[0].KeyID, tb.Secrets[0].Provider = sealedForm, keyID, egressapi.ProviderLLM
+		tb.Secrets[0].LLM = &egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m-a"}, RemoteTools: remoteTools}
+		return tb
+	}
+	for _, v := range []string{"", egressapi.RemoteToolsAllow, egressapi.RemoteToolsDeny} {
+		tb := with(v)
+		r, err := tb.Check()
+		require.NoError(t, err, v)
+		a, _ := r.Lookup(netip.MustParseAddr("10.88.0.2"))
+		require.Len(t, a.LLM, 1)
+		assert.Equal(t, v, a.LLM[0].LLM.RemoteTools)
+		assert.Equal(t, v, tb.Secrets[0].Fields().LLM.RemoteTools, "the seal binds it")
+	}
+	for _, v := range []string{"Deny", "none", "true"} {
+		tb := with(v)
+		_, err := tb.Check()
+		assert.ErrorContains(t, err, "remoteTools", v)
+	}
+}
+
+func TestLLM_EncodesNoBasePathKeyHeaderOrRemoteToolsItDoesNotState(t *testing.T) {
 	js, err := json.Marshal(egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m-a"}})
 	require.NoError(t, err)
 	assert.Equal(t, `{"provider":"anthropic","allowedModels":["m-a"]}`, string(js))
-	js, err = json.Marshal(egressapi.LLM{Provider: egressapi.LLMAnthropic, BasePath: "/api", KeyHeader: egressapi.KeyHeaderAuthorization, AllowedModels: []string{"m-a"}})
+	js, err = json.Marshal(egressapi.LLM{Provider: egressapi.LLMAnthropic, BasePath: "/api", KeyHeader: egressapi.KeyHeaderAuthorization, RemoteTools: egressapi.RemoteToolsDeny, AllowedModels: []string{"m-a"}})
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"provider":"anthropic","basePath":"/api","keyHeader":"authorization","allowedModels":["m-a"]}`, string(js))
+	assert.JSONEq(t, `{"provider":"anthropic","basePath":"/api","keyHeader":"authorization","remoteTools":"deny","allowedModels":["m-a"]}`, string(js))
 }

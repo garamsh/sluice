@@ -231,15 +231,19 @@ func TestInfo_BindsAnLLMSecretsAPIModelsAndLimits(t *testing.T) {
 	assert.NotContains(t, string(infoOf(t, fixed, sealed.ValueLabel)), `"llm"`, "llm is bound only for an llm secret")
 }
 
-func TestInfo_BindsAnLLMSecretsBasePathAndKeyHeaderOnlyWhenItStatesThem(t *testing.T) {
+func TestInfo_BindsAnLLMSecretsBasePathKeyHeaderAndRemoteToolsOnlyWhenItStatesThem(t *testing.T) {
 	f := sealed.Fields{Caller: "garam", Name: "claude", Hosts: []string{"x.example"}, Provider: "llm",
 		LLM: &sealed.LLM{Provider: "anthropic", AllowedModels: []string{"m-a"}, RequestsPerMinute: 60}}
 	const before = `{"body":false,"caller":"garam","hosts":["x.example"],` +
 		`"llm":{"allowedModels":["m-a"],"limits":{"requestsPerMinute":60,"tokensPerDay":0},"provider":"anthropic"},` +
 		`"name":"claude","provider":"llm","query":false}`
 	assert.Equal(t, sealed.ValueLabel+"\x00"+before, string(infoOf(t, f, sealed.ValueLabel)),
-		"a secret with neither has the info it had before the members were added (sluice ADR 0017)")
+		"a secret with none has the info it had before the members were added (sluice ADR 0017)")
 
+	f.LLM.RemoteTools = "deny"
+	assert.Contains(t, string(infoOf(t, f, sealed.ValueLabel)),
+		`"llm":{"allowedModels":["m-a"],"limits":{"requestsPerMinute":60,"tokensPerDay":0},"provider":"anthropic","remoteTools":"deny"}`)
+	f.LLM.RemoteTools = ""
 	f.LLM.BasePath = "/api"
 	assert.Contains(t, string(infoOf(t, f, sealed.ValueLabel)),
 		`"llm":{"allowedModels":["m-a"],"basePath":"/api","limits":{"requestsPerMinute":60,"tokensPerDay":0},"provider":"anthropic"}`)

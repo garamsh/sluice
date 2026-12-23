@@ -74,7 +74,8 @@ func bindingOf(b egressapi.Bound) core.Binding {
 	}
 	if l := b.LLM; l != nil {
 		out.LLM = &core.LLM{Provider: l.Provider, BasePath: l.BasePath, KeyHeader: l.KeyHeader, AllowedModels: l.AllowedModels,
-			Limits: core.Limits{RequestsPerMinute: l.Limits.RequestsPerMinute, TokensPerDay: l.Limits.TokensPerDay}}
+			DeniesRemoteTools: l.RemoteTools == egressapi.RemoteToolsDeny,
+			Limits:            core.Limits{RequestsPerMinute: l.Limits.RequestsPerMinute, TokensPerDay: l.Limits.TokensPerDay}}
 	}
 	return out
 }

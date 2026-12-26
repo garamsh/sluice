@@ -148,7 +148,7 @@ func TestSecrets_ForgetWhatTheRulesNoLongerBind(t *testing.T) {
 	br := &broker{keys: []core.BrokerKey{bound, {Workspace: "ws1", Connection: "github"}}}
 	w := ws
 	w.Bindings = []core.Binding{{Secret: gh, Connection: "github"}}
-	r := core.NewRules(netip.Addr{}, nil)
+	r := core.NewRules(netip.Addr{}, nil, nil)
 	r.Add(w, netip.MustParseAddr("10.88.0.2"))
 	secrets(tk, br).Forget(r)
 	assert.Equal(t, []core.SecretRef{gh}, tk.kept, "a secret no workspace binds is forgotten")

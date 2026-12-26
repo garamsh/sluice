@@ -78,7 +78,7 @@ func (s *authorities) Remove(id string) error {
 
 // caRules returns rules that hold each workspace of ws, by its id, intercepting its hosts on 443.
 func caRules(ws map[string][]string) core.Rules {
-	r := core.NewRules(netip.MustParseAddr("10.0.0.1"), nil)
+	r := core.NewRules(netip.MustParseAddr("10.0.0.1"), nil, nil)
 	src := netip.MustParseAddr("10.0.0.10")
 	for id, hosts := range ws {
 		w := core.Workspace{ID: id}

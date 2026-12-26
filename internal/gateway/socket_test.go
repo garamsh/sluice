@@ -45,7 +45,7 @@ func socketWorkspace(dir, id string, hosts ...string) egressapi.Workspace {
 
 // socketTable is a table of the workspaces ws and no listen address.
 func socketTable(ws ...egressapi.Workspace) egressapi.Table {
-	return egressapi.Table{Forbidden: []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16")}, Workspaces: ws}
+	return egressapi.Table{WorkspacePrefixes: workspacePrefixes, Workspaces: ws}
 }
 
 // sendOn writes raw to the socket at path and returns the answer, and the connection with what is

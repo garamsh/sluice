@@ -8,8 +8,6 @@ import (
 	"strings"
 
 	"github.com/miekg/dns"
-
-	"github.com/garamsh/sluice/internal/core"
 )
 
 // The DNS listener takes a workspace's UDP and TCP port 53 that the host's firewall sends to the
@@ -144,8 +142,9 @@ func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string) {
 	if err != nil {
 		return dns.RcodeServerFailure, "failed"
 	}
+	networks, reach := st.Networks(own), ws.ReachOfName(rec.host)
 	for _, a := range addrs {
-		if core.CheckAddress(a, own, st.Forbidden()) != nil {
+		if g.checkAddress(a, networks, reach) != nil {
 			continue
 		}
 		a = a.Unmap()

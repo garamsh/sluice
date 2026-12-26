@@ -145,6 +145,8 @@ type Gateway struct {
 	ledger *core.Ledger
 	// metrics counts what the records and log lines hold.
 	metrics core.Metrics
+	// checkAddress is core.CheckAddress, which every address the gateway connects to or answers passes.
+	checkAddress func(netip.Addr, core.Networks, core.Reach) error
 	// nonces are the latest DPoP-Nonce of each origin, for the proofs of bound tokens.
 	nonces nonces
 
@@ -218,7 +220,7 @@ func New(conf Config) *Gateway {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: core.NewMeter(), cas: core.NewCAs(conf.Authorities, time.Now),
-		ledger: conf.Ledger, metrics: conf.Metrics, sockets: map[string]openSocket{}}
+		ledger: conf.Ledger, metrics: conf.Metrics, checkAddress: core.CheckAddress, sockets: map[string]openSocket{}}
 	if conf.Dialer != nil {
 		conf.Dialer.gw.Store(g)
 	}
@@ -244,10 +246,10 @@ func (uncounted) LLM(core.Use, string, int64, int64) {}
 func (uncounted) Limit(core.Use, string, core.Limit) {}
 
 // dialChecked connects to addr, a host and port, as the gateway connects for a workspace: resolved
-// once and admitted by the address check against the table's forbidden prefixes. It is how the
-// gateway reaches a token provider, whose API URL a secret names, so a secret cannot lead the
-// gateway to the host or a Machine either. A refusal is a *core.AddressRefusal with its reason.
-func (g *Gateway) dialChecked(_ context.Context, _, addr string) (net.Conn, error) {
+// once and admitted by the address check for reach. It is how the gateway reaches a token provider,
+// whose API URL a secret names, and a model API, so a secret cannot lead the gateway to the host or
+// another workspace either. A refusal is a *core.AddressRefusal with its reason.
+func (g *Gateway) dialChecked(addr string, reach core.Reach) (net.Conn, error) {
 	host, port, ok := splitAuthority(addr)
 	if !ok {
 		return nil, &core.AddressRefusal{Reason: "the provider's address is not a host and a port"}
@@ -256,7 +258,7 @@ func (g *Gateway) dialChecked(_ context.Context, _, addr string) (net.Conn, erro
 	if st == nil {
 		return nil, &core.AddressRefusal{Reason: "the gateway holds no table"}
 	}
-	up, r := g.connect(host, port, &st.Rules)
+	up, r := g.connect(host, port, &st.Rules, reach)
 	if up == nil {
 		return nil, &core.AddressRefusal{Reason: r.reason}
 	}

@@ -131,7 +131,7 @@ func (g *Gateway) serveTLS(c net.Conn) {
 		g.drop(rec, "the destination is not one of the workspace's hosts")
 		return
 	}
-	up, r := g.connect(host, 443, &st.Rules)
+	up, r := g.connect(host, 443, &st.Rules, ws.Reach(host, 443))
 	if up == nil {
 		g.drop(rec, r.reason)
 		return

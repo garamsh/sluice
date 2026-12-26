@@ -117,7 +117,7 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 		g.refuse(c, rec, refusal{http.StatusForbidden, "the destination is not one of the workspace's hosts"})
 		return
 	}
-	up, r := g.connect(host, port, &st.Rules)
+	up, r := g.connect(host, port, &st.Rules, ws.Reach(host, port))
 	if up == nil {
 		g.refuse(c, rec, r)
 		return
@@ -158,7 +158,7 @@ func (g *Gateway) forward(c net.Conn, req *http.Request, limited *io.LimitedRead
 		g.refuse(c, rec, refusal{http.StatusForbidden, "the destination is not one of the workspace's hosts"})
 		return
 	}
-	up, r := g.connect(to.host, to.port, &st.Rules)
+	up, r := g.connect(to.host, to.port, &st.Rules, ws.Reach(to.host, to.port))
 	if up == nil {
 		g.refuse(c, rec, r)
 		return
@@ -176,7 +176,7 @@ func (g *Gateway) forward(c net.Conn, req *http.Request, limited *io.LimitedRead
 	}
 	_ = c.SetReadDeadline(time.Time{})
 	limited.N = math.MaxInt64
-	g.relay(c, req, up, ws, to, rec, func() (net.Conn, refusal) { return g.dialTLS(to.host, to.port, &st.Rules) })
+	g.relay(c, req, up, ws, to, rec, func() (net.Conn, refusal) { return g.dialTLS(to.host, to.port, &st.Rules, ws.Reach(to.host, to.port)) })
 }
 
 // route returns where an http:// URL goes for the workspace ws, and false when ws may not reach it.
@@ -199,10 +199,10 @@ func route(u *url.URL, ws core.Workspace) (destination, bool) {
 // established is the answer to a CONNECT the gateway carries.
 const established = "HTTP/1.1 200 Connection established\r\n\r\n"
 
-// connect resolves host once, and connects to the first of its addresses that the check admits,
-// trying the next admitted one when a connection fails. It returns nil and the refusal when no
+// connect resolves host once, and connects to the first of its addresses that the check admits for
+// reach, trying the next admitted one when a connection fails. It returns nil and the refusal when no
 // admitted address answers or none is admitted.
-func (g *Gateway) connect(host string, port uint16, rules *core.Rules) (net.Conn, refusal) {
+func (g *Gateway) connect(host string, port uint16, rules *core.Rules, reach core.Reach) (net.Conn, refusal) {
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
 	addrs, err := g.conf.Resolve(ctx, host)
@@ -213,9 +213,10 @@ func (g *Gateway) connect(host string, port uint16, rules *core.Rules) (net.Conn
 	if err != nil {
 		return nil, refusal{http.StatusServiceUnavailable, "the host's own addresses could not be read"}
 	}
+	networks := rules.Networks(own)
 	r := refusal{http.StatusForbidden, "the destination resolves only to addresses a workspace may not reach"}
 	for _, a := range addrs {
-		if core.CheckAddress(a, own, rules.Forbidden()) != nil {
+		if g.checkAddress(a, networks, reach) != nil {
 			continue
 		}
 		dctx, dcancel := context.WithTimeout(ctx, dialTimeout)

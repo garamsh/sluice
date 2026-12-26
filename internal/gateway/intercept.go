@@ -86,7 +86,7 @@ func (g *Gateway) intercept(c, up net.Conn, ws core.Workspace, a core.Authority,
 	}
 	_ = in.SetReadDeadline(time.Time{})
 	limited.N = math.MaxInt64
-	g.relay(in, req, upTLS, ws, destination{rec.host, rec.port, true}, rec, func() (net.Conn, refusal) { return g.dialTLS(rec.host, rec.port, rules) })
+	g.relay(in, req, upTLS, ws, destination{rec.host, rec.port, true}, rec, func() (net.Conn, refusal) { return g.dialTLS(rec.host, rec.port, rules, ws.Reach(rec.host, rec.port)) })
 	_ = in.CloseWrite()
 }
 

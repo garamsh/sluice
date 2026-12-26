@@ -9,10 +9,11 @@ import (
 	"github.com/garamsh/sluice/internal/core"
 )
 
-// DefaultDial connects to to over TCP, and refuses an address core.CheckAddress refuses by its kind
-// alone, loopback among them, so that a caller that skipped the check still reaches none of them.
+// DefaultDial connects to to over TCP, and refuses an address core.CheckAddress refuses for every
+// destination by its kind alone, loopback among them, so that a caller that skipped the check still
+// reaches none of them.
 func DefaultDial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
-	if err := core.CheckAddress(to.Addr(), nil, nil); err != nil {
+	if err := core.CheckAddress(to.Addr(), core.Networks{}, core.ReachInternal); err != nil {
 		return nil, fmt.Errorf("dial %v: %w", to, err)
 	}
 	var d net.Dialer

@@ -12,7 +12,7 @@ import (
 // rulesOf returns the inside's rules of t, whose checked and opened rules are r: each workspace of
 // t is looked up in r by its source address or its proxy socket, as r holds it.
 func rulesOf(t egressapi.Table, r egressapi.Rules) core.Rules {
-	out := core.NewRules(r.Listen(), r.Forbidden())
+	out := core.NewRules(r.Listen(), r.WorkspacePrefixes(), r.Forbidden())
 	for _, w := range t.Workspaces {
 		a, ok := r.Lookup(w.Source)
 		if w.Socket != "" {
@@ -34,6 +34,7 @@ func coreWorkspace(a egressapi.Allowed) core.Workspace {
 		Sandbox:      core.Sandbox{Namespace: a.Sandbox.Namespace, Name: a.Sandbox.Name, UID: a.Sandbox.UID},
 		Principal:    a.Principal,
 		Destinations: destinationsOf(a.Destinations),
+		Internal:     destinationsOf(a.Internal),
 		Intercepted:  destinationsOf(a.Intercepted),
 		Bindings:     bindingsOf(a.Bindings),
 		LLM:          bindingsOf(a.LLM),

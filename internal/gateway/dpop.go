@@ -143,8 +143,8 @@ func (g *Gateway) relayProved(w *answerWriter, req *http.Request, up net.Conn, p
 }
 
 // dialTLS opens a new connection to host and port as connect does, with TLS that verifies host.
-func (g *Gateway) dialTLS(host string, port uint16, rules *core.Rules) (net.Conn, refusal) {
-	up, r := g.connect(host, port, rules)
+func (g *Gateway) dialTLS(host string, port uint16, rules *core.Rules, reach core.Reach) (net.Conn, refusal) {
+	up, r := g.connect(host, port, rules, reach)
 	if up == nil {
 		return nil, r
 	}

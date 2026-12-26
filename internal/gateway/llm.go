@@ -7,18 +7,24 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/core"
 )
+
+// methodOverrides are the request headers that ask a server to take a request as another method,
+// which the LLM listener never carries on: the method it counts is the one the model API gets.
+var methodOverrides = []string{"X-Http-Method-Override", "X-Http-Method", "X-Method-Override"}
 
 // llmHeaders are the request headers that carry a model API's key, which the LLM listener reads
 // the placeholder from and never carries on.
@@ -143,7 +149,8 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	held.putIn(req)
 	req.Header = r.Header.Clone()
-	for _, h := range append(append(connectionHeaders(r.Header), llmHeaders...), "Accept-Encoding") {
+	drop := slices.Concat(connectionHeaders(r.Header), llmHeaders, methodOverrides, []string{"Accept-Encoding"})
+	for _, h := range drop {
 		req.Header.Del(h)
 	}
 	// An answer the gateway can read the usage of is not compressed.
@@ -171,12 +178,17 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	defer c.nowhere()
 	runs := runsModel(r.Method, path)
+	// A request a connection was had for may have reached the model API, answer or none.
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(),
+		&httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { sent.Store(true) }}))
 	resp, err := g.conf.LLMClient.Do(req)
 	held.freeSent()
 	if err != nil {
 		if runs {
-			g.meter.Count(mu, rec.model, now, 0, 0, false)
-			g.metrics.LLM(mu, rec.model, 0, 0, false)
+			unread := sent.Load()
+			g.meter.Count(mu, rec.model, now, 0, 0, unread)
+			g.metrics.LLM(mu, rec.model, 0, 0, unread)
 		}
 		g.refuseLLM(w, rec, refusal{http.StatusBadGateway, "the model API did not answer: " + reasonOf(err)})
 		return
@@ -187,13 +199,19 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	maps.Copy(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
-	scan := &usageScan{stream: strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")}
+	// Only the answer of a request that runs a model is kept to read a usage from.
+	var scan *usageScan
+	if runs {
+		scan = &usageScan{stream: strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")}
+	}
 	flusher, _ := w.(http.Flusher)
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
-			_, _ = scan.Write(buf[:n])
+			if scan != nil {
+				_, _ = scan.Write(buf[:n])
+			}
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				break
 			}
@@ -256,8 +274,10 @@ func (g *Gateway) refusePaused(w http.ResponseWriter, r *http.Request, rec llmRe
 	h.Set("Content-Length", strconv.Itoa(len(b)))
 	h.Set("X-Should-Retry", "false")
 	if !p.Until.IsZero() {
-		// Whole seconds, rounded up, so that a client that waits them finds the pause over.
-		h.Set("Retry-After", strconv.FormatInt(int64((p.Until.Sub(now)+time.Second-1)/time.Second), 10))
+		// Whole seconds, rounded up, so that a client that waits them finds the pause over,
+		// and at most a day: a far end is past what a time.Duration holds.
+		wait := min(p.Until.Sub(now), 24*time.Hour)
+		h.Set("Retry-After", strconv.FormatInt(int64((wait+time.Second-1)/time.Second), 10))
 	}
 	rc := http.NewResponseController(w)
 	_ = rc.EnableFullDuplex()

@@ -1,6 +1,7 @@
 package gateway_test
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -85,6 +86,17 @@ func TestLLM_ReadsAnAnswersUsageOrCountsItAsUnread(t *testing.T) {
 		{name: "a message stream cut after its start", path: "/v1/messages",
 			answer: streamAnswer(`data: {"type":"message_start","message":{"usage":{"input_tokens":20,"output_tokens":1}}}`),
 			in:     20, out: 1, unread: true},
+		{name: "a stream's last line with no newline", path: "/v1/responses",
+			answer: func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{`+responsesUsage+`}}`)
+			}, in: 36, out: 87},
+		{name: "counts under both names", path: "/v1/chat/completions",
+			answer: jsonAnswer(`{"usage":{"prompt_tokens":19,"input_tokens":19,"completion_tokens":10,"output_tokens":10,"total_tokens":29}}`),
+			in:     19, out: 10},
+		{name: "a cache's member beside prompt_tokens", path: "/v1/chat/completions",
+			answer: jsonAnswer(`{"usage":{"prompt_tokens":19,"cache_read_input_tokens":16,"completion_tokens":10,"total_tokens":29}}`),
+			in:     19, out: 10},
 		{name: "a count of tokens", path: "/v1/messages/count_tokens",
 			answer: jsonAnswer(`{"input_tokens":14}`)},
 		{name: "a count of a response's tokens", path: "/v1/responses/input_tokens",
@@ -159,8 +171,10 @@ func TestLLM_CountsTheRequestsThatRunAModelAlone(t *testing.T) {
 	send(http.MethodPost, "/v1/responses/resp_1/cancel")
 	send(http.MethodDelete, "/v1/responses/resp_1")
 	send(http.MethodPost, "/v1/responses/input_tokens")
+	send(http.MethodPost, "/v1/chat/completions/chatcmpl-A1_b-2")
+	send(http.MethodOptions, "/v1/responses")
 	send(http.MethodPost, "/v1/responses")
-	require.Eventually(t, func() bool { return len(f.linesOf("egress llm")) == 6 }, 5*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return len(f.linesOf("egress llm")) == 8 }, 5*time.Second, 10*time.Millisecond)
 
 	f.setNow(time.Date(2026, 12, 13, 10, 1, 30, 0, time.UTC))
 	l := f.usageLine("m-a")
@@ -168,6 +182,82 @@ func TestLLM_CountsTheRequestsThatRunAModelAlone(t *testing.T) {
 	assert.EqualValues(t, 36, l["inputTokens"])
 	assert.EqualValues(t, 87, l["outputTokens"])
 	assert.EqualValues(t, 0, l["unreadRequests"])
+}
+
+// A method the gateway does not know, and a path under chat completions that names no stored one,
+// run a model.
+func TestLLM_CountsAMethodOrPathItDoesNotKnow(t *testing.T) {
+	for _, r := range [][2]string{{"post", "/v1/responses"}, {http.MethodPut, "/v1/responses"}, {http.MethodPatch, "/v1/responses"},
+		{"QUERY", "/v1/responses"}, {http.MethodPost, "/v1/chat/completions/batch"},
+		{http.MethodPost, "/v1/chat/completions/chatcmpl-1/again"}} {
+		f := newFixture(t)
+		u := &upstream{answer: jsonAnswer(`{` + responsesUsage + `}`)}
+		f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
+		require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMOpenAI)))
+		resp := f.llmSendTo(loopback, "claude", r[1], "Authorization", "Bearer "+llmPlaceholder, r[0], `{"model":"m-a"}`)
+		_, err := io.Copy(io.Discard, resp.Body)
+		require.NoError(t, err)
+		assert.EqualValues(t, 36, f.waitLine("egress llm")["inputTokens"], "%s %s", r[0], r[1])
+	}
+}
+
+func TestLLM_CarriesNoHeaderThatNamesAnotherMethod(t *testing.T) {
+	f := newFixture(t)
+	u := &upstream{answer: jsonAnswer(`{}`)}
+	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
+	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMOpenAI)))
+	for _, h := range []string{"X-HTTP-Method-Override", "X-HTTP-Method", "X-Method-Override"} {
+		req, err := http.NewRequest(http.MethodGet, "http://"+f.llmListeners[0].Addr().String()+"/llm/claude/v1/responses",
+			strings.NewReader(`{"model":"m-a"}`))
+		require.NoError(t, err)
+		req.Header.Set("X-Api-Key", llmPlaceholder)
+		req.Header.Set(h, http.MethodPost)
+		resp, err := http.DefaultClient.Do(req)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		sent := u.sent()
+		assert.Empty(t, sent[len(sent)-1].Header.Get(h), h)
+	}
+}
+
+// A request the model API got and was left before it answered is unread; one that reached no model
+// API is not.
+func TestLLM_CountsARequestSentAndNotAnsweredAsUnread(t *testing.T) {
+	for name, tt := range map[string]struct {
+		sent   bool
+		unread int
+	}{"sent": {true, 1}, "no connection": {false, 0}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			got, release := make(chan struct{}), make(chan struct{})
+			if tt.sent {
+				f.serveUpstream(newIssuer(t), "api.anthropic.com", &upstream{answer: func(http.ResponseWriter) {
+					close(got)
+					<-release
+				}})
+			}
+			t.Cleanup(func() { close(release) })
+			f.setNow(time.Date(2026, 12, 13, 10, 0, 30, 0, time.UTC))
+			require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMOpenAI)))
+
+			c := dialFrom(t, loopback, f.llmListeners[0].Addr().String())
+			const b = `{"model":"m-a"}`
+			_, err := fmt.Fprintf(c, "POST /llm/claude/v1/responses HTTP/1.1\r\nHost: x\r\nX-Api-Key: %s\r\nContent-Length: %d\r\n\r\n%s",
+				llmPlaceholder, len(b), b)
+			require.NoError(t, err)
+			if tt.sent {
+				<-got
+				require.NoError(t, c.Close())
+			}
+			f.waitLine("egress refused")
+
+			f.setNow(time.Date(2026, 12, 13, 10, 1, 30, 0, time.UTC))
+			l := f.usageLine("m-a")
+			assert.EqualValues(t, 1, l["requests"])
+			assert.EqualValues(t, tt.unread, l["unreadRequests"])
+		})
+	}
 }
 
 // linesOf returns the lines logged as msg.

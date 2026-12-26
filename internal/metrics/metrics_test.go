@@ -59,11 +59,11 @@ func TestMetrics_CountEachCrossingOfThePortUnderTheNamesUnitsAndAttributesOfADR0
 			map[string]int64{"outcome=forwarded,via=proxy,workspace=ws-1": 1, "outcome=refused,via=dns,workspace=ws-1": 1}},
 		"sluice.secret.uses": {"{use}", "Values of a secret put in a workspace's request, by destination host.",
 			map[string]int64{"host=api.github.com,secret=alice/claude,workspace=ws-1": 1}},
-		"sluice.llm.requests": {"{request}", "Requests the LLM listener sent to a model API with an llm secret's key.",
+		"sluice.llm.requests": {"{request}", "Requests of the LLM listener that run a model, sent to a model API with an llm secret's key.",
 			map[string]int64{at: 1}},
 		"sluice.llm.tokens": {"{token}", "Tokens a model API reported for the LLM listener's requests, by direction.",
 			map[string]int64{"direction=input," + at: 10, "direction=output," + at: 5}},
-		"sluice.llm.usage.unread": {"{request}", "Requests of the LLM listener whose successful answer's usage was not read whole.",
+		"sluice.llm.usage.unread": {"{request}", "Requests of the LLM listener, sent to a model API, whose usage was not read whole.",
 			map[string]int64{at: 1}},
 	}, collect(t, reader))
 }

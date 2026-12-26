@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/garamsh/sluice/egressapi"
+	"github.com/garamsh/sluice/internal/gateway"
 )
 
 func pausedTable(provider string, p *egressapi.Pause) egressapi.Table {
@@ -80,6 +81,27 @@ func TestLLM_UsesAKeyAgainOnceItsPauseEndsOrATableLeavesItOut(t *testing.T) {
 	assert.Equal(t, http.StatusTooManyRequests, status())
 	require.NoError(t, f.gw.SetTable(pausedTable(egressapi.LLMAnthropic, nil)))
 	assert.Equal(t, http.StatusOK, status(), "the table leaves it out")
+}
+
+func TestLLM_AsksAClientToWaitADayAtMost(t *testing.T) {
+	now := time.Date(2026, 12, 27, 3, 0, 0, 0, time.UTC)
+	for _, until := range []time.Time{now.Add(25 * time.Hour), time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)} {
+		f := newFixture(t)
+		f.setNow(now)
+		require.NoError(t, f.gw.SetTable(pausedTable(egressapi.LLMAnthropic, &egressapi.Pause{Reason: "r", Until: until})))
+		resp := f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
+		assert.Equal(t, "86400", resp.Header.Get("Retry-After"), "until %v", until)
+	}
+}
+
+// A client that goes on sending holds its place no longer than LLMBodyTimeout.
+func TestLLM_DropsAPausedKeysBodyForABoundedTime(t *testing.T) {
+	const wait = 500 * time.Millisecond
+	f := newFixtureIn(t, t.TempDir(), func(c *gateway.Config) { c.LLMBodyTimeout = wait })
+	require.NoError(t, f.gw.SetTable(pausedTable(egressapi.LLMAnthropic, &egressapi.Pause{Reason: "r"})))
+	p := f.post(loopback, 32<<20)
+	assert.Equal(t, http.StatusTooManyRequests, p.status())
+	f.waitHeld(workspaceID, 0)
 }
 
 // A pause ends no answer already under way.

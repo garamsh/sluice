@@ -14,8 +14,8 @@ Some VPNs and proxies on a PC answer every name with an address of `198.18.0.0/1
 1. **`--fake-ip-range <prefix>` admits a range**, off by default. It takes an IPv4 range within `198.18.0.0/15` and refuses to start with any other.
 2. **Only for a destination a table names, written as a name:** a name one of the workspace's `hosts` matches, and the host of a token provider's or a model API's URL. A DNS query is answered by the same rule, on any port.
 3. **Not for an address written as it is, nor for a name the workspace may ask for by `internet` alone.** The address behind a fake IP cannot be checked, so through the range a name may lead inside: to the PC, to its LAN. A name the table's caller wrote is one they chose; an internet name is the workspace's choice, and would let it pick a name that leads inside.
-4. **Within the range the networks of the host's interfaces do not close an address**, since a VPN's own interface is in it. The host's own addresses, `workspacePrefixes` and `forbidden` still do. An address that carries one of the range in `64:ff9b::/96` stays refused.
-5. **A connection made through the range is ended** by a table that no longer names its host.
+4. **Within the range the networks of the host's interfaces do not close an address**, since a VPN's own interface is in it. The host's own addresses and `workspacePrefixes` still do, and `forbidden` does where ADR 0019 has it close: to a workspace's connections, but not to its `internal` destinations or to the LLM listener's own connection to a model API. An address that carries one of the range in `64:ff9b::/96` stays refused.
+5. **A workspace's connection made through the range is ended** by a table that no longer names its host.
 
 ## Consequences
 

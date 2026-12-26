@@ -20,8 +20,9 @@ const (
 
 // Networks are the addresses the address check knows of where the gateway runs: Own, the host's own;
 // Neighbours, the networks the host's interfaces are in; Workspaces, the prefixes the workspaces' own
-// addresses are in, on this host and others; and Forbidden, the caller's other ranges. FakeIP is the part of FakeIPs the check admits, which the
-// caller sets only for a destination named in a table (sluice ADR 0024).
+// addresses are in, on this host and others; and Forbidden, the caller's other ranges. FakeIP is the
+// part of FakeIPs the check admits, which the caller sets only for a destination named in a table
+// (sluice ADR 0024).
 type Networks struct {
 	Own        []netip.Addr
 	Neighbours []netip.Prefix

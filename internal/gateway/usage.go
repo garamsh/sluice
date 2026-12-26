@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -150,13 +151,17 @@ func (s *usageScan) count(u *usageFields, final bool) {
 		return
 	}
 	s.final = s.final || final
+	// The cache's members are beside input_tokens in Anthropic's shape alone: prompt_tokens holds
+	// the cache's tokens. An answer that names a count under both names gives it once.
 	if u.InputTokens != nil || u.PromptTokens != nil {
-		s.hasIn = true
-		s.in = max(s.in, deref(u.InputTokens)+u.CacheCreationTokens+u.CacheReadTokens+deref(u.PromptTokens))
+		in := deref(u.InputTokens)
+		if u.PromptTokens == nil {
+			in += u.CacheCreationTokens + u.CacheReadTokens
+		}
+		s.hasIn, s.in = true, max(s.in, in, deref(u.PromptTokens))
 	}
 	if u.OutputTokens != nil || u.CompletionTokens != nil {
-		s.hasOut = true
-		s.out = max(s.out, deref(u.OutputTokens)+deref(u.CompletionTokens))
+		s.hasOut, s.out = true, max(s.out, deref(u.OutputTokens), deref(u.CompletionTokens))
 	}
 	if u.TotalTokens != nil {
 		s.hasTotal, s.total = true, max(s.total, *u.TotalTokens)
@@ -170,17 +175,25 @@ func deref(n *int64) int64 {
 	return *n
 }
 
-// notRun are the ends of the paths of the POSTs that run no model: a count of a request's tokens
-// and a cancellation.
+// notRun are the ends of the paths that run no model whatever the method: a count of a request's
+// tokens and a cancellation.
 var notRun = []string{"/count_tokens", "/input_tokens", "/cancel"}
 
+// storedCompletion matches the path of one stored chat completion, which a POST only updates.
+var storedCompletion = regexp.MustCompile(`/chat/completions/chatcmpl-[A-Za-z0-9_-]+$`)
+
 // runsModel reports whether a request of method to path runs a model, the only kind of request the
-// gateway counts: a POST, but to a path of notRun. A retrieval, a list and a deletion run none, and
-// a usage a retrieval's answer holds is the one of the request that made it. A path the gateway does
-// not know runs one, so that its tokens are never taken for none.
+// gateway counts. A GET, HEAD, OPTIONS or DELETE runs none, and a usage its answer holds is the one
+// of the request that made it; nor does one to a path of notRun or of a stored chat completion.
+// Any other method or path runs one, so that its tokens are never taken for none.
 func runsModel(method, path string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions, http.MethodDelete:
+		return false
+	}
 	path = strings.TrimRight(path, "/")
-	return method == http.MethodPost && !slices.ContainsFunc(notRun, func(end string) bool { return strings.HasSuffix(path, end) })
+	return !storedCompletion.MatchString(path) &&
+		!slices.ContainsFunc(notRun, func(end string) bool { return strings.HasSuffix(path, end) })
 }
 
 // usageDue reports whether the usage of an answer of status to a request to path that runs a model is

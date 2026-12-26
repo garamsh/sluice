@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/miekg/dns"
@@ -46,7 +47,9 @@ func TestFakeIP_OpensTheNamedDestinationsAloneAndOnlyWhenSet(t *testing.T) {
 			require.NoError(t, o.gw.SetTable(onlineTable(hosts...)))
 			for what, way := range o.ways() {
 				assert.Equal(t, tt.reached, way(inside), "a name of the hosts: %s", what)
+				before := len(o.dials())
 				assert.False(t, way("web.example.org"), "a name the internet alone admits: %s", what)
+				assert.Len(t, o.dials(), before, "nothing is dialed for it: %s", what)
 			}
 			for what, way := range o.byAddress(fakeAddr) {
 				assert.False(t, way(), "the address: %s", what)
@@ -68,6 +71,24 @@ func TestFakeIP_OpensNeitherTheHostsOwnAddressNorAnotherRefusedOne(t *testing.T)
 		assert.False(t, o.ways()["CONNECT to 443"](name), name)
 	}
 	assert.Empty(t, o.dials())
+}
+
+// The caller's ranges stay closed within the range: forbidden, and another workspace's addresses.
+func TestFakeIP_KeepsTheWorkspacesPrefixesAndForbiddenClosed(t *testing.T) {
+	o := newFaked(t, fakeRange)
+	names := map[string]string{"workspace": "198.18.1.5", "forbidden": "198.18.2.5", "neighbour": "198.18.3.4"}
+	var hosts []string
+	for n, a := range names {
+		o.names[n+".example.net"] = []netip.Addr{netip.MustParseAddr(a)}
+		hosts = append(hosts, n+".example.net")
+	}
+	tb := table(hosts...)
+	tb.WorkspacePrefixes = append(slices.Clone(tb.WorkspacePrefixes), netip.MustParsePrefix("198.18.1.0/24"))
+	tb.Forbidden = append(slices.Clone(tb.Forbidden), netip.MustParsePrefix("198.18.2.0/24"))
+	require.NoError(t, o.gw.SetTable(tb))
+	for n := range names {
+		assert.Equal(t, n == "neighbour", o.ways()["CONNECT to 443"](n+".example.net"), n)
+	}
 }
 
 // A table that stops naming the host ends what it reached through the range, though the workspace is

@@ -13,11 +13,12 @@ A caller may need a workspace to stop using a model API's key for a while: a bud
 
 1. **A binding of an `llm` secret may hold `paused: {reason, until}`.** A table that pauses another binding does not check. `reason` is 1 to 256 bytes of printable characters, so it holds no line break. `until`, a time, is optional: without it the pause lasts while the table holds it, and with it the pause holds nothing once that time has come.
 2. **The LLM listener answers a paused key 429** once it has checked the placeholder, before it reads the body to judge it and before anything goes to the model API. The body is in the error shape of the secret's `llm.provider`, its type `rate_limit_error` and its message `the key is paused: <reason>`.
-3. **The answer says not to retry:** `x-should-retry: false`, which the official Anthropic and OpenAI SDKs in Python and TypeScript read, and `Retry-After`, the seconds until `until`, when there is one.
+3. **The answer says not to retry:** `x-should-retry: false`, which the official Anthropic and OpenAI SDKs in Python and TypeScript read, and `Retry-After`, the seconds until `until`, at most 86400, when there is one.
 4. **A pause ends no answer under way** and takes the key from no request already past the check. A table without it takes effect for the next request.
 
 ## Consequences
 
+- Every request with the key is answered 429, a `GET` and a cancellation among them, so a `background` response made before the pause can be neither fetched nor cancelled while it lasts.
 - A paused request is logged and is in no usage count, since its body is not read for a model.
 - A client that does not read `x-should-retry` may send again, and is answered the same.
 - The reason reaches the workspace, so a caller writes nothing there the workspace may not read.

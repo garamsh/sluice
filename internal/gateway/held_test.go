@@ -72,6 +72,13 @@ func echoes(c net.Conn, r *bufio.Reader, line string) bool {
 	return err == nil && got == line+"\n"
 }
 
+// resolvesTo has name resolve to addrs from now on.
+func (f *fixture) resolvesTo(name string, addrs ...netip.Addr) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.names[name] = addrs
+}
+
 func (f *fixture) held(id string) int { n, _ := f.gw.Held(id); return n }
 
 func (f *fixture) waitHeld(id string, want int) {
@@ -524,10 +531,10 @@ func TestInternet_TellsNoWorkspaceWhichNamesItsHostsDoNotHoldExistInside(t *test
 	}
 	assert.Len(t, said[inside], 4, "CONNECT, GET and DNS refused, and a DNS answer with no address")
 
-	o.names[inside] = []netip.Addr{netip.MustParseAddr("10.1.2.3"), publicAddr}
+	o.resolvesTo(inside, netip.MustParseAddr("10.1.2.3"), publicAddr)
 	assert.Equal(t, dns.RcodeSuccess, o.ask("udp", inside, dns.TypeA).Rcode, "control: with a public address it exists")
 
-	o.names[inside] = []netip.Addr{netip.MustParseAddr("10.1.2.3")}
+	o.resolvesTo(inside, netip.MustParseAddr("10.1.2.3"))
 	require.NoError(t, o.gw.SetTable(onlineTable(inside, inside+":80", missing, missing+":80")))
 	for what, way := range ways {
 		if !strings.HasPrefix(what, "DNS") {

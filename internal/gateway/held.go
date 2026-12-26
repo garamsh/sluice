@@ -180,10 +180,10 @@ func (g *Gateway) hold(c net.Conn, via string, tag *socketTag) *held {
 	}
 	o.mu.Unlock()
 	if reason != "" {
-		_ = c.Close()
 		rec.workspace = h.workspace
 		g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "limited", "reason", reason)...)
 		g.metrics.Connection(rec.workspace, via, "limited")
+		_ = c.Close()
 		return nil
 	}
 	return h

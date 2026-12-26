@@ -125,9 +125,13 @@ func TestSecrets_PutInABrokerTokenOnlyWhereTheBrokerAndTheWorkspaceAllow(t *test
 	assert.Equal(t, core.PutIn{Value: "Bearer bt", Header: "Authorization"}, p)
 	assert.Equal(t, []core.BrokerKey{{Workspace: "ws1", Sandbox: ws.Sandbox, Principal: "p", Connection: "github"}}, br.asked)
 
-	_, no = s.PutIn(context.Background(), ws, b, "uploads.github.com", 443, gateTime)
-	require.NotNil(t, no)
-	assert.Equal(t, core.NotForHost, no.Problem, "the broker allows the host and the workspace does not")
+	online := ws
+	online.Internet = true
+	for _, w := range []core.Workspace{ws, online} {
+		_, no = s.PutIn(context.Background(), w, b, "uploads.github.com", 443, gateTime)
+		require.NotNil(t, no)
+		assert.Equal(t, core.NotForHost, no.Problem, "the broker allows the host and the workspace's hosts do not, on the internet or not: %v", w.Internet)
+	}
 
 	br.issued.Hosts = []core.Destination{destination("other.example.com")}
 	_, no = s.PutIn(context.Background(), ws, b, "api.github.com", 443, gateTime)

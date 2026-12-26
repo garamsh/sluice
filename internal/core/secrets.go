@@ -159,7 +159,7 @@ func (s *Secrets) brokerToken(ctx context.Context, w Workspace, b Binding, host 
 	if err != nil {
 		return PutIn{}, &NotPutIn{Unobtained, "the gateway could not obtain a token for " + b.Secret.String() + ": " + reasonOf(err, "the token broker failed")}
 	}
-	if !issued.Allows(host, port) || !w.Permits(host, port) {
+	if !issued.Allows(host, port) || !w.Names(host, port) {
 		return PutIn{}, &NotPutIn{NotForHost, "the token broker's token for " + b.Secret.String() + " is not for the request's host"}
 	}
 	return PutIn{Value: issued.HeaderValue(), Header: issued.Header, Proof: issued.Proof, UserAgent: issued.UserAgent}, nil

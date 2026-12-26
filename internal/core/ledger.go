@@ -22,7 +22,6 @@ type Record struct {
 	SecretUse   *SecretUse
 	SealFailure *SealFailure
 	LLMUsage    *Usage
-	LLMLimit    *LimitHit
 }
 
 // Records is what one read of the ledger answers: its epoch, and its records after the one asked
@@ -51,25 +50,14 @@ type SealFailure struct {
 	At        time.Time
 }
 
-// LimitHit is a request a workspace sent through an LLM secret past one of its limits, refused at
-// At until RetryAfter.
-type LimitHit struct {
-	Workspace  string
-	Secret     SecretRef
-	Model      string
-	Limit      Limit
-	At         time.Time
-	RetryAfter time.Time
-}
-
 // Sink is the port of where the ledger hands each record as it is numbered: the events sink of the
-// LLM usage and limits (sluice ADR 0006), which takes the records it sends and ignores the rest.
+// LLM usage (sluice ADR 0006), which takes the records it sends and ignores the rest.
 type Sink interface {
 	Hold(Record)
 }
 
 // Ledger holds, in memory, the numbered counts the host reads and then forgets (mvmd ADR 0104 item
-// 10): the values put in, the secrets lacked, the LLM usage and the LLM limits hit. A restart of
+// 10): the values put in, the secrets lacked and the LLM usage. A restart of
 // the gateway starts them again under a new epoch.
 type Ledger struct {
 	mu    sync.Mutex

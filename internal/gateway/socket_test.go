@@ -143,7 +143,7 @@ func TestSockets_EachWorkspaceReachesOnlyItsHostsAndPutsInOnlyItsSecret(t *testi
 	}
 }
 
-func TestSockets_EachWorkspaceSpendsOnlyItsOwnLLMLimits(t *testing.T) {
+func TestSockets_EachWorkspaceIsGivenOnlyItsOwnLLMKey(t *testing.T) {
 	f := newFixture(t)
 	u := &upstream{answer: jsonAnswer(`{"usage":{"input_tokens":1,"output_tokens":1}}`)}
 	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
@@ -152,23 +152,18 @@ func TestSockets_EachWorkspaceSpendsOnlyItsOwnLLMLimits(t *testing.T) {
 	alice, bob := egressapi.SecretRef{Caller: "alice", Name: "claude"}, egressapi.SecretRef{Caller: "bob", Name: "claude"}
 	a.Bindings = []egressapi.Binding{{Placeholder: llmPlaceholder, Secret: alice}}
 	b.Bindings = []egressapi.Binding{{Placeholder: llmPlaceholder, Secret: bob}}
-	llm := func(perMinute int64) *egressapi.LLM {
-		return &egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m-a"}, Limits: egressapi.LLMLimits{RequestsPerMinute: perMinute}}
-	}
+	llm := &egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m-a"}}
 	table := socketTable(a, b)
 	table.Secrets = []egressapi.Secret{
-		secret{Value: llmKey + "-alice", Provider: egressapi.ProviderLLM, LLM: llm(1)}.seal(alice, "api.anthropic.com"),
-		secret{Value: llmKey + "-bob", Provider: egressapi.ProviderLLM, LLM: llm(2)}.seal(bob, "api.anthropic.com"),
+		secret{Value: llmKey + "-alice", Provider: egressapi.ProviderLLM, LLM: llm}.seal(alice, "api.anthropic.com"),
+		secret{Value: llmKey + "-bob", Provider: egressapi.ProviderLLM, LLM: llm}.seal(bob, "api.anthropic.com"),
 	}
-	f.setNow(time.Date(2026, 12, 16, 10, 0, 15, 0, time.UTC))
 	require.NoError(t, f.gw.SetTable(table))
 
-	assert.Equal(t, http.StatusOK, llmOn(t, a.LLMSocket, "claude", "m-a").StatusCode, "a's one request of the minute")
-	assert.Equal(t, http.StatusTooManyRequests, llmOn(t, a.LLMSocket, "claude", "m-a").StatusCode, "a's second, past its limit of 1")
-	assert.Equal(t, http.StatusOK, llmOn(t, b.LLMSocket, "claude", "m-a").StatusCode, "b's first, which a's spending does not count")
-	assert.Equal(t, http.StatusOK, llmOn(t, b.LLMSocket, "claude", "m-a").StatusCode, "b's second, within its limit of 2")
+	assert.Equal(t, http.StatusOK, llmOn(t, a.LLMSocket, "claude", "m-a").StatusCode)
+	assert.Equal(t, http.StatusOK, llmOn(t, b.LLMSocket, "claude", "m-a").StatusCode)
 	sent := u.sent()
-	require.Len(t, sent, 3)
+	require.Len(t, sent, 2)
 	assert.Equal(t, llmKey+"-alice", sent[0].Header.Get("X-Api-Key"), "a's key went with a's request")
 	assert.Equal(t, llmKey+"-bob", sent[1].Header.Get("X-Api-Key"), "b's key went with b's")
 

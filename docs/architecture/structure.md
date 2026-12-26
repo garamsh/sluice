@@ -4,7 +4,7 @@ The shape sluice's code is partitioned into, what may reference what, where the 
 
 ## The shape
 
-sluice is a hexagonal application ([ADR 0009](./adr/0009-sluice-is-a-hexagonal-application-whose-inside-holds-the-policy-and-key-insertion-decisions-in-types-of-its-own.md)). The inside is the policy and the key-insertion decisions: which workspace a connection is, which destination it may reach and at which address, which secret is put in where and in place of which placeholder, and how an LLM secret's usage and limits are counted. It names no network connection, operating system, Kubernetes object or published contract. Adapters translate between the inside and each technology.
+sluice is a hexagonal application ([ADR 0009](./adr/0009-sluice-is-a-hexagonal-application-whose-inside-holds-the-policy-and-key-insertion-decisions-in-types-of-its-own.md)). The inside is the policy and the key-insertion decisions: which workspace a connection is, which destination it may reach and at which address, which secret is put in where and in place of which placeholder, and how an LLM secret's usage is counted. It names no network connection, operating system, Kubernetes object or published contract. Adapters translate between the inside and each technology.
 
 The inside is not divided into rings. The Go package layout of `docs/convention/stack-go.md` §1 is file placement and adds no direction rule between packages inside it.
 
@@ -47,7 +47,7 @@ In sluice the composition site is `cmd/sluice/main.go`, its function `run`, as `
 | Port | Kind | Counterpart | Basis |
 |---|---|---|---|
 | Proxy | driving | a workspace's HTTP client, by `CONNECT` or an `http://` URL in absolute form, at the table's address or the workspace's socket; the adapter is `internal/gateway` | mvmd ADR 0081, mvmd ADR 0124 item 5 |
-| Transparent | driving | a workspace's TCP 80 and 443, which the host's firewall sends to the gateway; the adapter is `internal/gateway` | [ADR 0003](./adr/0003-the-gateway-takes-a-workspaces-ports-80-and-443-at-transparent-listeners-by-host-and-server-name-and-counts-what-it-records-as-opentelemetry-metrics.md) |
+| Transparent | driving | a workspace's TCP 80 and 443, and the other ports of one on the internet, which the host's firewall sends to the gateway; the adapter is `internal/gateway` | [ADR 0003](./adr/0003-the-gateway-takes-a-workspaces-ports-80-and-443-at-transparent-listeners-by-host-and-server-name-and-counts-what-it-records-as-opentelemetry-metrics.md), [ADR 0020](./adr/0020-a-workspace-on-the-internet-reaches-every-public-address-over-tcp-but-port-25-and-a-secret-goes-only-to-a-host-its-hosts-name-amending-adr-0003-and-adr-0007.md) |
 | LLM | driving | a workspace's model API client; the adapter is `internal/gateway` | mvmd ADR 0111 |
 | DNS | driving | a workspace's resolver, which the host's firewall sends to the gateway; the adapter is `internal/gateway` | [ADR 0007](./adr/0007-the-gateway-answers-a-workspaces-dns-only-for-the-names-its-hosts-permit-with-the-addresses-the-address-check-admits.md) |
 | Control | driving | the caller over the control socket (health, a workspace's CA, the keys, the records); the adapter is `internal/gateway` | [ADR 0001](./adr/0001-sluice-owns-the-gateway-its-control-api-and-the-sealed-format-a-caller-owns-who-may-use-what-and-the-three-modules-are-released-under-one-tag.md) |
@@ -56,7 +56,7 @@ In sluice the composition site is `cmd/sluice/main.go`, its function `run`, as `
 | Tokens | driven | the issuers of a short-lived token put in for a secret: a GitHub App and an OAuth refresh (`core.Tokens`), and the caller's token broker (`core.Broker`); `internal/provider` | mvmd ADR 0083 item 4; [ADR 0008](./adr/0008-a-broker-secret-puts-in-a-short-lived-token-the-callers-token-broker-issues-for-the-workspace-kept-in-memory-for-five-minutes-at-most-and-the-broker-api-is-a-fourth-module-under-the-one-tag.md) |
 | Authorities | driven | each workspace's CA and the directory that keeps it (`core.Authorities`); `internal/ca` | mvmd ADR 0081 item 13 |
 | Roots | driven | the roots a destination's certificate is verified against; `internal/roots` | egress.md |
-| Events | driven | the CloudEvents sink of the LLM usage and limits (`core.Sink`); `internal/events` | [ADR 0006](./adr/0006-the-gateway-sends-its-llm-usage-and-limits-as-cloudevents-in-batches-to-one-sink-its-caller-names-with-an-id-a-reader-drops-a-repeat-by.md) |
+| Events | driven | the CloudEvents sink of the LLM usage (`core.Sink`); `internal/events` | [ADR 0006](./adr/0006-the-gateway-sends-its-llm-usage-and-limits-as-cloudevents-in-batches-to-one-sink-its-caller-names-with-an-id-a-reader-drops-a-repeat-by.md) |
 | Metrics | driven | the counts a collector reads beside the records (`core.Metrics`); `internal/metrics`, with OpenTelemetry | ADR 0003 item 5 |
 
 ## When a new port is earned

@@ -81,7 +81,7 @@ func (c *checked) answeredTLS(host string) bool {
 	require.NoError(c.t, err)
 	defer func() { _ = conn.Close() }()
 	require.NoError(c.t, conn.SetDeadline(time.Now().Add(10*time.Second)))
-	err = tls.Client(conn, &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}).Handshake()
+	err = tls.Client(conn, &tls.Config{ServerName: host, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}).Handshake()
 	var plain tls.RecordHeaderError
 	return errors.As(err, &plain)
 }
@@ -299,7 +299,7 @@ func TestGateway_ReachesAnInternalModelAPIFromTheLLMListenerAlone(t *testing.T) 
 			u := &upstream{answer: jsonAnswer(`{}`)}
 			f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
 			f.names["api.anthropic.com"] = []netip.Addr{netip.MustParseAddr(addr)}
-			require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})))
+			require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic)))
 
 			resp := f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
 			assert.Equal(t, http.StatusOK, resp.StatusCode)
@@ -319,7 +319,7 @@ func TestGateway_ReachesAnInternalModelAPIFromTheLLMListenerAlone(t *testing.T) 
 				u := &upstream{answer: jsonAnswer(`{}`)}
 				f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
 				f.names["api.anthropic.com"] = []netip.Addr{netip.MustParseAddr(addr)}
-				require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})))
+				require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic)))
 				resp := f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
 				if on {
 					assert.Equal(t, http.StatusBadGateway, resp.StatusCode)

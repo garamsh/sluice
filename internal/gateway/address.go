@@ -16,7 +16,7 @@ func DefaultDial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
 	if err := core.CheckAddress(to.Addr(), core.Networks{}, core.ReachInternal); err != nil {
 		return nil, fmt.Errorf("dial %v: %w", to, err)
 	}
-	var d net.Dialer
+	d := net.Dialer{KeepAliveConfig: keepAlive}
 	return d.DialContext(ctx, "tcp", to.String())
 }
 
@@ -72,7 +72,7 @@ func listenOn(port uint16) func(netip.Addr) (net.Listener, error) {
 // first Machine. On an OS that has no IP_FREEBIND, as on macOS where the gateway runs on its own
 // with sockets alone (mvmd ADR 0124 item 5), it listens with no option.
 func ListenFreebind(ap netip.AddrPort) (net.Listener, error) {
-	lc := net.ListenConfig{Control: freebind}
+	lc := net.ListenConfig{Control: freebind, KeepAliveConfig: keepAlive}
 	return lc.Listen(context.Background(), "tcp4", ap.String())
 }
 

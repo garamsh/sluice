@@ -35,7 +35,6 @@ type Record struct {
 	SecretUse   *SecretUse   `json:"secretUse,omitempty"`
 	SealFailure *SealFailure `json:"sealFailure,omitempty"`
 	LLMUsage    *LLMUsage    `json:"llmUsage,omitempty"`
-	LLMLimit    *LLMLimit    `json:"llmLimit,omitempty"`
 }
 
 // Records is what the gateway answers at RecordsPath: its epoch, which changes when the gateway

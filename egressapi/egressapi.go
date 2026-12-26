@@ -68,6 +68,10 @@ type Table struct {
 // link-local, metadata, unspecified or multicast address, none of the gateway's host's own and none
 // in the table's workspacePrefixes (sluice ADR 0019).
 //
+// Internet lets the workspace reach every public address over TCP beside its Hosts, on every port
+// but 25, by a name or a literal address. It opens no Internal destination and puts in no secret:
+// one goes only to a host that Hosts names as well (sluice ADR 0020).
+//
 // Sandbox and Principal are what the gateway tells the token broker the workspace is, when it asks
 // for a ProviderBroker secret's token (sluice ADR 0008, mvmd ADR 0174 item 2): on a cluster, the
 // Sandbox that owns the workspace and the principal its caller set on it; on a PC, neither, since
@@ -79,6 +83,7 @@ type Workspace struct {
 	LLMSocket string     `json:"llmSocket,omitempty"`
 	Hosts     []string   `json:"hosts"`
 	Internal  []string   `json:"internal,omitempty"`
+	Internet  bool       `json:"internet,omitempty"`
 	Bindings  []Binding  `json:"bindings,omitempty"`
 	Sandbox   *Sandbox   `json:"sandbox,omitempty"`
 	Principal string     `json:"principal,omitempty"`
@@ -153,8 +158,7 @@ type Rules struct {
 }
 
 // Allowed is what one workspace may reach: its id, its destinations, those that may be at an internal
-// address, the destinations among them
-// that a secret it binds may be put in for, which a CA made for it permits (mvmd ADR 0081 item 13), the
+// address, whether it reaches the internet, the destinations among them that a secret it binds may be put in for, which a CA made for it permits (mvmd ADR 0081 item 13), the
 // placeholders it binds, and apart from those the placeholders it binds to an LLM secret, which
 // only the LLM listener puts in and whose hosts are not intercepted (mvmd ADR 0111).
 //
@@ -169,6 +173,7 @@ type Allowed struct {
 	Principal    string
 	Destinations []Destination
 	Internal     []Destination
+	Internet     bool
 	Intercepted  []Destination
 	Bindings     []Bound
 	LLM          []Bound
@@ -250,7 +255,7 @@ func (t Table) Check() (Rules, error) {
 				return Rules{}, fmt.Errorf("workspaces[%d]: the source %v is another workspace's", i, w.Source)
 			}
 		}
-		a := Allowed{ID: w.ID, Socket: w.Socket, LLMSocket: w.LLMSocket, Principal: w.Principal, Destinations: make([]Destination, 0, len(w.Hosts))}
+		a := Allowed{ID: w.ID, Socket: w.Socket, LLMSocket: w.LLMSocket, Internet: w.Internet, Principal: w.Principal, Destinations: make([]Destination, 0, len(w.Hosts))}
 		if w.Sandbox != nil {
 			a.Sandbox = *w.Sandbox
 		}

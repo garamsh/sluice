@@ -125,24 +125,21 @@ func TestGateway_CountsAForwardedRequestByTheTimeItsAnswerIsRead(t *testing.T) {
 	assert.NotContains(t, tr.log.String(), "egress request", "the destination's connection is still open, so the relay has not ended")
 }
 
-func TestLLM_CountsRequestsTokensAndLimitsAsOpenTelemetryMetrics(t *testing.T) {
+func TestLLM_CountsRequestsAndTokensAsOpenTelemetryMetrics(t *testing.T) {
 	reader := sdkmetric.NewManualReader()
 	meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("sluice")
 	f := newFixtureIn(t, t.TempDir(), func(c *gateway.Config) { c.Metrics = metrics.New(meter) })
 	u := &upstream{answer: jsonAnswer(`{"usage":{"input_tokens":10,"output_tokens":5}}`)}
 	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
 	f.setNow(time.Date(2026, 12, 13, 10, 0, 15, 0, time.UTC))
-	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{RequestsPerMinute: 1})))
+	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic)))
 
 	resp := f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
 	require.Equal(t, http.StatusOK, resp.StatusCode, body(t, resp))
-	resp = f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
-	require.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
 	f.waitLine("egress llm") // written once the answer has ended and its tokens are counted
 
 	got := counts(t, reader)
 	at := "model=m-a,secret=alice/claude,workspace=" + workspaceID
 	assert.Equal(t, map[string]int64{at: 1}, got["sluice.llm.requests"])
 	assert.Equal(t, map[string]int64{"direction=input," + at: 10, "direction=output," + at: 5}, got["sluice.llm.tokens"])
-	assert.Equal(t, map[string]int64{"limit=" + egressapi.LimitRequestsPerMinute + "," + at: 1}, got["sluice.llm.limits"])
 }

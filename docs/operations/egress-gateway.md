@@ -18,6 +18,7 @@ Checked by reading garamsh/mvmd at commit 11342c2d6d5e33e6627001ea1cb349ca23b7ac
 - Change a caller that sets the table itself
 - Read what the gateway did
 - Take ports 80 and 443 without the proxy
+- Give a workspace the internet
 - Show the token broker the cluster's SVID
 
 ## What the host needs
@@ -108,16 +109,16 @@ The guest needs no resolver for these hosts, since the gateway resolves the name
 
 ## Call a model API with an API key
 
-An `llm` secret holds a model API's key, which the gateway puts in at its LLM listener, port 8090 of the Machine's gateway address, for the models the secret allows and within its limits ([mvmd ADR 0111](https://github.com/garamsh/mvmd/blob/dev/docs/architecture/adr/0111-an-llm-secrets-key-is-put-in-only-at-the-gateways-llm-listener-for-a-model-it-allows-within-its-limits-and-the-gateway-counts-each-machines-usage-amending-adr-0104.md)). It covers API keys only. A Claude subscription is logged in to inside the Machine, and its hosts, when they are on the Machine's `gatewayHosts`, are tunnels the gateway reads nothing of.
+An `llm` secret holds a model API's key, which the gateway puts in at its LLM listener, port 8090 of the Machine's gateway address, for the models the secret allows ([mvmd ADR 0111](https://github.com/garamsh/mvmd/blob/dev/docs/architecture/adr/0111-an-llm-secrets-key-is-put-in-only-at-the-gateways-llm-listener-for-a-model-it-allows-within-its-limits-and-the-gateway-counts-each-machines-usage-amending-adr-0104.md)). It covers API keys only. A Claude subscription is logged in to inside the Machine, and its hosts, when they are on the Machine's `gatewayHosts`, are tunnels the gateway reads nothing of.
 
 1. **Put the secret.** Seal the key as any value, with `provider` `llm`, one host and the `llm` fields, which the seal binds too:
 
    ```
    {"sealed":"...","keyId":"...","hosts":["api.anthropic.com"],"provider":"llm",
-    "llm":{"provider":"anthropic","allowedModels":["claude-sonnet-4-5"],"limits":{"requestsPerMinute":60,"tokensPerDay":2000000}}}
+    "llm":{"provider":"anthropic","allowedModels":["claude-sonnet-4-5"]}}
    ```
 
-   `llm.provider` is `anthropic`, whose key goes in `x-api-key`, or `openai`, whose key goes in `Authorization: Bearer`. A limit absent or 0 is none. The secret may also name `pathPrefix`, such as `"pathPrefix":"/v1/"`, so that the key goes only to the model API's paths under it; the seal binds it, and the listener refuses another path with 403 before it reads the body ([ADR 0002](../architecture/adr/0002-a-secret-is-put-in-only-for-its-hosts-and-the-paths-under-its-path-prefix-which-the-seal-binds-only-when-the-secret-names-one.md)).
+   `llm.provider` is `anthropic`, whose key goes in `x-api-key`, or `openai`, whose key goes in `Authorization: Bearer`. The secret may also name `pathPrefix`, such as `"pathPrefix":"/v1/"`, so that the key goes only to the model API's paths under it; the seal binds it, and the listener refuses another path with 403 before it reads the body ([ADR 0002](../architecture/adr/0002-a-secret-is-put-in-only-for-its-hosts-and-the-paths-under-its-path-prefix-which-the-seal-binds-only-when-the-secret-names-one.md)).
 
    A gateway of many models that speaks one of the two protocols under a path of its own takes two more fields, which the seal binds when they are stated ([ADR 0017](../architecture/adr/0017-an-llm-secret-may-name-the-base-path-its-model-api-is-below-and-the-header-its-key-goes-in-which-the-seal-binds-only-when-stated.md)): `llm.basePath`, the path its API is below, with no `/` at the end, and `llm.keyHeader`, `x-api-key` or `authorization`, when the key goes in another header than the provider's. For OpenRouter's Anthropic Messages endpoint, `https://openrouter.ai/api/v1/messages`:
 
@@ -129,10 +130,10 @@ An `llm` secret holds a model API's key, which the gateway puts in at its LLM li
    Update every gateway first: one that does not know the two fields refuses the whole table that holds them. The Machine calls `/llm/<secret>/v1/messages` as for any other. A `pathPrefix` is compared with the path the host gets, so it includes the base path. `allowedModels` holds the exact names the Machine may send, a name's suffix included; a name for which the gateway picks the model itself, such as a router's or a preset's, allows whatever it picks.
 
    A model API can search the web, fetch a page or call an MCP server itself, which takes the prompt past the Machine's `gatewayHosts`. `"remoteTools":"deny"` in `llm` refuses a request that asks for it, and the seal binds it; absent or `"allow"`, the request goes on. With `deny`, Claude Code's web search and images by URL stop working, among others; [ADR 0018](../architecture/adr/0018-an-llm-secret-may-deny-the-tools-a-model-api-runs-itself-and-with-deny-only-a-tool-known-to-run-at-the-client-passes.md) lists them, and what still leaves. Update every gateway before a secret states it, as above.
-2. **Bind it,** with a placeholder drawn at random for the Machine, and list the secret's host in `gatewayHosts`.
+2. **Bind it,** with a placeholder drawn at random for the Machine. The secret's host need not be in `gatewayHosts`: the listener reaches it, and the Machine itself does not.
 3. **Point the client at the gateway.** Its base URL is `http://<machine gateway>:8090/llm/<secret>/`, and its API key is the placeholder. hostd sets `NO_PROXY` and `no_proxy` to the gateway's address, so a client that reads the proxy variables reaches the listener directly.
 
-The listener answers 401 for another token, 404 for a secret the Machine does not bind, 400 for a body that holds a top-level key twice, `model`, `models`, `fallbacks` or `preset` in another case, a `preset`, or fallback models in a form it cannot read, 403 for a path outside the secret's `llm.basePath` or `pathPrefix`, a model or fallback model the secret does not allow, a body that asks the model API to run something when the secret's `llm.remoteTools` is `deny`, or a request with no model (such as `GET /v1/models`, so models cannot be listed through the listener), 429 with `Retry-After` past a limit, and 503 when the gateway cannot open the key. The limits are counted per Machine and per host's gateway, in memory: a restart of `sluice` starts them again.
+The listener answers 401 for another token, 404 for a secret the Machine does not bind, 400 for a body that holds a top-level key twice, `model`, `models`, `fallbacks` or `preset` in another case, a `preset`, or fallback models in a form it cannot read, 403 for a path outside the secret's `llm.basePath` or `pathPrefix`, a model or fallback model the secret does not allow, a body that asks the model API to run something when the secret's `llm.remoteTools` is `deny`, or a request with no model (such as `GET /v1/models`, so models cannot be listed through the listener), and 503 when the gateway cannot open the key. It limits no requests or tokens; a limit is the model API's own.
 
 
 ## Run the gateway on its own
@@ -194,21 +195,27 @@ The gateway logs to its standard error, one line per tunnel, request and refusal
 
 ## Change a caller that sets the table itself
 
-What such a program, a desktop app or a node agent, changes when it takes the release with [ADR 0019](../architecture/adr/0019-the-gateway-refuses-every-address-that-is-not-public-and-a-workspaces-named-destination-or-a-model-api-alone-may-be-at-an-internal-one.md). A table without these changes is refused with 400 (item 1) or refuses destinations it carried before (items 2 to 5).
+What such a program, a desktop app or a node agent, changes when it takes the release with [ADR 0019](../architecture/adr/0019-the-gateway-refuses-every-address-that-is-not-public-and-a-workspaces-named-destination-or-a-model-api-alone-may-be-at-an-internal-one.md), [ADR 0020](../architecture/adr/0020-a-workspace-on-the-internet-reaches-every-public-address-over-tcp-but-port-25-and-a-secret-goes-only-to-a-host-its-hosts-name-amending-adr-0003-and-adr-0007.md) and [ADR 0021](../architecture/adr/0021-an-llm-secret-has-no-limits-and-its-seal-binds-the-limits-member-as-zero-amending-adr-0006.md). Without items 1 and 6 a table is refused with 400; without items 2 to 5 the gateway refuses destinations it carried before.
 
 1. **Give `workspacePrefixes`** when any workspace has a `source`: every prefix a workspace's address may be in, on this host and on the others. Take those prefixes out of `forbidden`. A table whose workspaces all have sockets leaves the field out.
 2. **Keep in `forbidden` the other ranges** of the network the gateway stands in, such as a cluster's Service, Pod and node ranges. A public range there needs an entry; a private one is refused with or without it. The networks the host's interfaces are in are refused with nothing listed. List the public addresses that lead to the host and are on none of its interfaces: the one a one-to-one NAT gives it, as a cloud's virtual machine has, and the outer address of the router it is behind.
 3. **List each private service a workspace reaches** in that workspace's `internal`, as `<name>:<port>` with the port written, 443 too, and no `*.`. Name the same destination in its `hosts`: `internal` alone opens nothing, and neither does a wildcard in `hosts`. There is no list for the whole table.
 4. **Expect no way to loopback, link-local, a cloud's metadata service, the host's own addresses or another workspace** through `internal`. A service on the gateway's own host that a workspace needs moves to another address.
 5. **Give a token provider a public address.** A GitHub App's `api` and an OAuth `tokenUrl` at a private address are refused. An `llm` secret's host may be private with nothing listed, and the workspace reaches it at the LLM listener alone.
+6. **Expect a table to end connections.** One whose workspace the new table no longer holds, or whose destination it no longer lets the workspace reach, is closed as the table is taken, a transfer under way among them. A request that waits on an open connection gets no secret the new table does not bind, or binds otherwise, and is answered 403. A table set again, or changed elsewhere, ends none ([ADR 0022](../architecture/adr/0022-a-workspace-holds-at-most-1024-connections-and-a-new-table-ends-those-it-gives-no-right-to.md)).
+7. **Expect a workspace to hold at most 1024 connections**, and a silent one to be ended after 2 hours and 4 minutes. The gateway holds at most 128 MiB of its requests' bodies, and a request to the LLM listener, or one whose body a secret is put in, above that is answered 429. `--max-connections`, `--idle-timeout` and `--max-llm-bodies-mib` change them. An `egress refused` line with `outcome=limited` and a `count` says how many were above a limit in a minute. `egress holds fewer connections than it is asked to` in the log means that the process's file limit is low: raise `LimitNOFILE` in the unit, or `ulimit -n`.
+6. **Take `limits` out of each `llm` secret.** Seal again the value of a secret that stated one above 0: the value sealed with it does not open. A value sealed with none, or with zeros, opens as before. Stop reading `llmLimit` records, the event `sh.garam.sluice.llm.limit` and the metric `sluice.llm.limits`.
+7. **Take an `llm` secret's host out of the workspace's `hosts`** unless the workspace is to reach that host itself. The LLM listener no longer needs it there.
+8. **Set `internet` to true** for a workspace that may reach every public address ([below](#give-a-workspace-the-internet)). Leave it out for one that reaches its `hosts` alone.
+9. **Keep each connection's hosts in the workspace's `hosts`,** with `internet` too: a token is put in only for a host the workspace's `hosts`, the `broker` secret's `hosts` and the broker's answer all name. For workspaces that use one connection with different hosts, give each its own secret, with a name of its own and the same `connection`. A placeholder may stand for one secret in a workspace, so a name that is both a model route and a connection is bound for neither.
 
 ## Read what the gateway did
 
-`journalctl -u sluice` on the Machine's host holds one line for each tunnel (`egress tunnel`), each request it forwarded (`egress request`) and each refusal (`egress refused`). Each line has the source address, `workspace=<the Machine's id>`, the method, the host and port, and the outcome. A forwarded request also names the secrets put in, as `secrets=[<caller>/<name>]`, and a refusal its status and reason. No line holds a value, a sealed value, a header value, a path or a query. The LLM listener adds a line for each request (`egress llm`, with the secret, the model, the status and the tokens), each limit hit (`egress llm limit`), and, once each minute ends, the minute's counts of each Machine, secret and model (`egress llm usage`: `requests`, `inputTokens`, `outputTokens` and `refused`). No line holds a prompt, an answer or the key.
+`journalctl -u sluice` on the Machine's host holds one line for each tunnel (`egress tunnel`), each request it forwarded (`egress request`) and each refusal (`egress refused`), and one for each connection the gateway ended before its two sides did (`egress ended`). Each line has the source address, `workspace=<the Machine's id>`, the method, the host and port, and the outcome. A forwarded request also names the secrets put in, as `secrets=[<caller>/<name>]`, and a refusal its status and reason. No line holds a value, a sealed value, a header value, a path or a query. The LLM listener adds a line for each request (`egress llm`, with the secret, the model, the status and the tokens) and, once each minute ends, the minute's counts of each Machine, secret and model (`egress llm usage`: `requests`, `inputTokens`, `outputTokens` and `refused`). No line holds a prompt, an answer or the key.
 
-With `--metrics 127.0.0.1:9464`, the same counts are OpenTelemetry metrics at `http://127.0.0.1:9464/metrics` in Prometheus's format: `sluice_connections_total`, `sluice_secret_uses_total`, `sluice_llm_requests_total`, `sluice_llm_tokens_total` and `sluice_llm_limits_total`, by workspace and secret and never by value, path or query. Bind it where only the collector reaches it.
+With `--metrics 127.0.0.1:9464`, the same counts are OpenTelemetry metrics at `http://127.0.0.1:9464/metrics` in Prometheus's format: `sluice_connections_total`, `sluice_secret_uses_total`, `sluice_llm_requests_total` and `sluice_llm_tokens_total`, by workspace and secret and never by value, path or query. Bind it where only the collector reaches it.
 
-With `--events-sink <URL>`, the gateway also posts each `LLMUsage` and `LLMLimit` record, as it records it, to that URL as a CloudEvent ([ADR 0006](../architecture/adr/0006-the-gateway-sends-its-llm-usage-and-limits-as-cloudevents-in-batches-to-one-sink-its-caller-names-with-an-id-a-reader-drops-a-repeat-by.md)): `POST` with `Content-Type: application/cloudevents-batch+json`, up to 100 events, of type `sh.garam.sluice.llm.usage` or `sh.garam.sluice.llm.limit`, `subject` the workspace, `id` `<epoch>-<seq>` and `data` the record as `GET /v1/records` answers it (`egressapi/events.go`). `--events-token-file` names a file whose content goes as `Authorization: Bearer`, read again before each post, so a projected ServiceAccount token can be mounted there; `--events-ca-file` names the roots, PEM, an `https` sink's certificate must chain to, where it is not one the host trusts, such as a connector's in a cluster, read again at each new connection so a sink that re-issues its certificate needs no restart (a file that cannot be read or holds no PEM keeps the roots last read); `--events-source` names the events' `source`, `/sluice/<host name>` by default. A post the sink does not answer 2xx is sent again, after 1 second doubling to a minute, and a batch it answers 4xx other than 408 and 429 is dropped and logged as `egress events were refused by the sink and dropped`. The gateway holds at most 10000 events not yet taken and drops the oldest past that, logging `egress events were dropped`. The events are separate from the records: a host's `DELETE /v1/records` forgets nothing the sink has not taken.
+With `--events-sink <URL>`, the gateway also posts each `LLMUsage` record, as it records it, to that URL as a CloudEvent ([ADR 0006](../architecture/adr/0006-the-gateway-sends-its-llm-usage-and-limits-as-cloudevents-in-batches-to-one-sink-its-caller-names-with-an-id-a-reader-drops-a-repeat-by.md)): `POST` with `Content-Type: application/cloudevents-batch+json`, up to 100 events, of type `sh.garam.sluice.llm.usage`, `subject` the workspace, `id` `<epoch>-<seq>` and `data` the record as `GET /v1/records` answers it (`egressapi/events.go`). `--events-token-file` names a file whose content goes as `Authorization: Bearer`, read again before each post, so a projected ServiceAccount token can be mounted there; `--events-ca-file` names the roots, PEM, an `https` sink's certificate must chain to, where it is not one the host trusts, such as a connector's in a cluster, read again at each new connection so a sink that re-issues its certificate needs no restart (a file that cannot be read or holds no PEM keeps the roots last read); `--events-source` names the events' `source`, `/sluice/<host name>` by default. A post the sink does not answer 2xx is sent again, after 1 second doubling to a minute, and a batch it answers 4xx other than 408 and 429 is dropped and logged as `egress events were refused by the sink and dropped`. The gateway holds at most 10000 events not yet taken and drops the oldest past that, logging `egress events were dropped`. The events are separate from the records: a host's `DELETE /v1/records` forgets nothing the sink has not taken.
 
 With the gateway stopped, a Machine reaches nothing but its direct exceptions. Once the gateway runs again, hostd gives it its table within 5 seconds ([egress.md](../architecture/egress.md) §Fail closed).
 
@@ -217,6 +224,42 @@ With the gateway stopped, a Machine reaches nothing but its direct exceptions. O
 A program that ignores `HTTPS_PROXY` leaves through the gateway when the host's firewall sends the workspace's TCP 80 and 443 to it (garamsh/mvmd#1146 does this on an mvmd host). Start the gateway with `--transparent-http-port 8080 --transparent-tls-port 8443` (any ports above 1024 the firewall sends to), and it takes them at the table's listen address: port 80 by the request's `Host`, port 443 by the TLS server name, each only to the workspace's hosts. A host a bound secret goes to is intercepted on 443 as through the proxy, so the workspace trusts its CA there as before.
 
 A program that asks a resolver of its own gets an answer from the gateway when the firewall also sends the workspace's UDP and TCP 53 to it. Add `--transparent-dns-port 5353` (any port above 1024), and the gateway answers there only the names the workspace's hosts permit, with the addresses it would connect to itself; any other name is answered `REFUSED` and never looked up ([ADR 0007](../architecture/adr/0007-the-gateway-answers-a-workspaces-dns-only-for-the-names-its-hosts-permit-with-the-addresses-the-address-check-admits.md)). From the workspace, `dig example.com` answers the addresses of a permitted `example.com`, and `dig example.org` answers `status: REFUSED` when the workspace's hosts do not name it.
+
+## Give a workspace the internet
+
+A workspace with `"internet":true` in the table reaches every public address over TCP on every port but 25, beside its `hosts` ([ADR 0020](../architecture/adr/0020-a-workspace-on-the-internet-reaches-every-public-address-over-tcp-but-port-25-and-a-secret-goes-only-to-a-host-its-hosts-name-amending-adr-0003-and-adr-0007.md)). Private addresses stay refused, and an `internal` destination still needs its entry in `hosts`.
+
+A program that uses the proxy needs nothing more: `CONNECT` takes any name or address and port. For one that does not, the host's firewall redirects the workspace's connections in the network namespace the gateway runs in, on Linux:
+
+1. Start the gateway with `--transparent-tcp-port 9000` beside the flags of [the section above](#take-ports-80-and-443-without-the-proxy).
+2. Redirect the workspace's ports 80, 443 and 53 to their listeners, and its other TCP ports to 9000. Leave out the connections to the gateway's own address, where the proxy and the LLM listener are. With nftables, for the gateway address `10.88.0.1` and workspaces in `10.88.0.0/16`:
+
+   ```
+   table ip egress {
+     chain prerouting {
+       type nat hook prerouting priority dstnat;
+       ip saddr != 10.88.0.0/16 return
+       ip daddr 10.88.0.1 return
+       udp dport 53 dnat to 10.88.0.1:5353
+       tcp dport 53 dnat to 10.88.0.1:5353
+       tcp dport 80 dnat to 10.88.0.1:8080
+       tcp dport 443 dnat to 10.88.0.1:8443
+       meta l4proto tcp dnat to 10.88.0.1:9000
+     }
+     chain forward {
+       type filter hook forward priority filter;
+       ip saddr 10.88.0.0/16 drop
+     }
+   }
+   ```
+
+   The `forward` chain drops everything the host would route on for a workspace. The redirects above send a connection to the gateway's own address, so none of them passes it; what does is what they leave: UDP, ICMP and every other protocol, and TCP that the kernel's connection tracking calls invalid, such as a segment with SYN and FIN both, which no redirect applies to. Without the chain those packets reach the network with no check and no record.
+
+3. Drop the workspace's IPv6 as well, which the gateway does not take and the table above, an `ip` one, does not see.
+
+The gateway asks the kernel where each redirected connection was going, checks that address and connects to it. It closes a connection on port 9000 from a workspace without `internet`, to port 25, or to an address it refuses, with an `egress refused` line that names the address and port. An `internal` destination on a port other than 80 and 443 is reached through the proxy alone.
+
+A name its `hosts` do not hold that resolves inside is answered as one that does not exist, `NXDOMAIN` or 502; the `egress refused` line says which it was.
 
 ## Show the token broker the cluster's SVID
 

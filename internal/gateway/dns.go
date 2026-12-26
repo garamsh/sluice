@@ -64,7 +64,7 @@ func (g *Gateway) listenDNS(addr netip.Addr) (*dnsServers, error) {
 	h := dns.HandlerFunc(g.serveDNS)
 	return &dnsServers{
 		udp: &dns.Server{PacketConn: pc, Handler: h},
-		tcp: &dns.Server{Listener: l, Handler: h},
+		tcp: &dns.Server{Listener: heldListener{l, g, "dns", nil}, Handler: h},
 		pc:  pc,
 		l:   l,
 	}, nil
@@ -87,14 +87,18 @@ func (g *Gateway) serveDNS(w dns.ResponseWriter, req *dns.Msg) {
 	reply := new(dns.Msg)
 	reply.SetReply(req)
 	reply.RecursionAvailable = true
-	code, outcome := g.answerDNS(req, reply, &rec)
+	code, outcome, reason := g.answerDNS(req, reply, &rec)
 	reply.Rcode = code
-	if code == dns.RcodeRefused {
-		g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "refused", "rcode", dns.RcodeToString[code])...)
+	if outcome == "limited" {
+		g.limited(rec, reason)
+	} else if reason != "" {
+		g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", outcome, "rcode", dns.RcodeToString[code], "reason", reason)...)
 	} else {
 		g.conf.Log.Info("egress dns", append(rec.attrs(), "outcome", outcome, "rcode", dns.RcodeToString[code])...)
 	}
-	g.metrics.Connection(rec.workspace, rec.via, outcome)
+	if outcome != "limited" {
+		g.metrics.Connection(rec.workspace, rec.via, outcome)
+	}
 	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
 		size := 512
 		if opt := req.IsEdns0(); opt != nil {
@@ -105,48 +109,56 @@ func (g *Gateway) serveDNS(w dns.ResponseWriter, req *dns.Msg) {
 	_ = w.WriteMsg(reply)
 }
 
-// answerDNS fills reply for req, and returns its response code and the outcome to count: answered,
-// refused or failed. It sets rec's workspace and host.
-func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string) {
+// answerDNS fills reply for req, and returns its response code, the outcome to count, answered,
+// refused, limited or failed, and for a refused or limited one the reason, which no answer holds. It
+// sets rec's workspace and host. A name the workspace's hosts do not hold that resolves to internal
+// addresses alone is answered as one that does not exist.
+func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string, string) {
 	if req.Opcode != dns.OpcodeQuery || len(req.Question) != 1 {
-		return dns.RcodeFormatError, "failed"
+		return dns.RcodeFormatError, "failed", ""
 	}
 	q := req.Question[0]
 	rec.host = strings.ToLower(strings.TrimSuffix(q.Name, "."))
 	st := g.state.Load()
 	if st == nil {
-		return dns.RcodeRefused, "refused"
+		return dns.RcodeRefused, "refused", "the gateway holds no table"
 	}
-	ws, _, ok := st.workspaceOf(rec.source, nil)
+	ws, reason, ok := st.workspaceOf(rec.source, nil)
 	if !ok {
-		return dns.RcodeRefused, "refused"
+		return dns.RcodeRefused, "refused", reason
 	}
 	rec.workspace = ws.ID
 	if q.Qclass != dns.ClassINET || !ws.PermitsName(rec.host) {
-		return dns.RcodeRefused, "refused"
+		return dns.RcodeRefused, "refused", "the name is not one of the workspace's hosts"
 	}
 	if q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA {
-		return dns.RcodeSuccess, "answered"
+		return dns.RcodeSuccess, "answered", ""
 	}
+	done, reason := g.holding.query(ws.ID)
+	if reason != "" {
+		return dns.RcodeServerFailure, "limited", reason
+	}
+	defer done()
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
 	addrs, err := g.conf.Resolve(ctx, rec.host)
 	if err != nil || len(addrs) == 0 {
 		var nx *net.DNSError
 		if errors.As(err, &nx) && nx.IsNotFound {
-			return dns.RcodeNameError, "answered"
+			return dns.RcodeNameError, "answered", ""
 		}
-		return dns.RcodeServerFailure, "failed"
+		return dns.RcodeServerFailure, "failed", ""
 	}
 	networks, err := g.networks(&st.Rules)
 	if err != nil {
-		return dns.RcodeServerFailure, "failed"
+		return dns.RcodeServerFailure, "failed", ""
 	}
-	reach := ws.ReachOfName(rec.host)
+	reach, admitted := ws.ReachOfName(rec.host), false
 	for _, a := range addrs {
 		if g.checkAddress(a, networks, reach) != nil {
 			continue
 		}
+		admitted = true
 		a = a.Unmap()
 		hdr := dns.RR_Header{Name: q.Name, Class: dns.ClassINET, Ttl: dnsTTL}
 		switch {
@@ -165,12 +177,14 @@ func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string) {
 	}
 	switch {
 	case len(reply.Answer) > 0:
-		return dns.RcodeSuccess, "answered"
-	case !hasFamily(addrs, q.Qtype):
+		return dns.RcodeSuccess, "answered", ""
+	case !ws.NamesHost(rec.host) && !admitted:
+		return dns.RcodeNameError, "refused", unnamedInside.reason
+	case !hasFamily(addrs, q.Qtype), !ws.NamesHost(rec.host):
 		// Addresses of the other family alone: no data, as a resolver answers.
-		return dns.RcodeSuccess, "answered"
+		return dns.RcodeSuccess, "answered", ""
 	}
-	return dns.RcodeRefused, "refused"
+	return dns.RcodeRefused, "refused", insideOnly.reason
 }
 
 // hasFamily reports whether addrs holds an address of the family qtype asks for.

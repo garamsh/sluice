@@ -50,12 +50,16 @@ func run() error {
 	keyDir := flag.String("keys", gateway.DefaultKeyDir, "the directory of the private keys secrets are sealed to, one PKCS#8 PEM file each, mode 0600")
 	httpPort := flag.Uint("transparent-http-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 80; 0 opens no transparent HTTP listener")
 	tlsPort := flag.Uint("transparent-tls-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 443; 0 opens no transparent TLS listener")
+	tcpPort := flag.Uint("transparent-tcp-port", 0, "the TCP port at the table's listen address where the host's firewall redirects the other TCP ports of a workspace on the internet (sluice ADR 0020); 0 opens no transparent TCP listener, and it works on Linux alone")
 	dnsPort := flag.Uint("transparent-dns-port", 0, "the port, UDP and TCP, at the table's listen address where the host's firewall sends a workspace's port 53; 0 opens no DNS listener")
+	maxConnections := flag.Int("max-connections", gateway.DefaultMaxConnections, "the connections one workspace may hold at once, at every listener together; one more is closed")
+	idleTimeout := flag.Duration("idle-timeout", gateway.DefaultIdleTimeout, "how long a workspace's connection may carry nothing before the gateway ends it")
+	maxLLMBodies := flag.Int("max-llm-bodies-mib", gateway.DefaultMaxLLMBodies>>20, "the MiB of requests' bodies one workspace may have the gateway hold at once, beside one that came when it held none; a request to the LLM listener, or one whose body a secret is put in, above it is answered 429")
 	metricsAt := flag.String("metrics", "", "the TCP address, host:port, where the gateway's OpenTelemetry metrics are served for Prometheus at /metrics; empty serves none")
 	createKey := flag.Bool("create-key", false, "make an X25519 key where --key-store keeps it, PKCS#8 PEM, when none is held there, as a gateway run on its own on a PC needs: in the --keys directory, mode 0600, or in the OS keychain's item")
 	keyStore := flag.String("key-store", keys.StoreFile, "where the private keys are kept: \"file\", the --keys directory, or \"keychain\", one key in the OS keychain's item "+keys.KeychainService+"/--keychain-account (the Secret Service on Linux, the login keychain on macOS), or the --keys directory, with a warning, when there is no keychain")
 	keychainAccount := flag.String("keychain-account", keys.DefaultKeychainAccount, "the account of the OS keychain's item the key is kept in with --key-store keychain")
-	eventsSink := flag.String("events-sink", "", "the URL, http or https, the gateway posts its LLM usage and limits to as CloudEvents in batches (sluice ADR 0006); empty sends none")
+	eventsSink := flag.String("events-sink", "", "the URL, http or https, the gateway posts its LLM usage to as CloudEvents in batches (sluice ADR 0006); empty sends none")
 	eventsToken := flag.String("events-token-file", "", "a file holding the bearer token sent with each post to --events-sink, read again before each post; empty sends none")
 	eventsCA := flag.String("events-ca-file", "", "a PEM file of the roots an https --events-sink's certificate must chain to, read again at each new connection; empty trusts the host's roots")
 	eventsSource := flag.String("events-source", "", "the source of each CloudEvent the gateway sends; empty is /sluice/<the host's name>")
@@ -93,9 +97,22 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	tcpAt, err := optionalPort("transparent-tcp-port", *tcpPort)
+	if err != nil {
+		return err
+	}
 	dnsAt, err := optionalPort("transparent-dns-port", *dnsPort)
 	if err != nil {
 		return err
+	}
+	if *maxConnections <= 0 {
+		return fmt.Errorf("--max-connections %d is not above 0", *maxConnections)
+	}
+	if *maxLLMBodies <= 0 || *maxLLMBodies > 1<<20 {
+		return fmt.Errorf("--max-llm-bodies-mib %d is not from 1 to %d", *maxLLMBodies, 1<<20)
+	}
+	if *idleTimeout <= 0 {
+		return fmt.Errorf("--idle-timeout %v is not above 0", *idleTimeout)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -152,17 +169,21 @@ func run() error {
 	}
 	dialer := gateway.NewDialer()
 	g := gateway.New(gateway.Config{Metrics: metrics.New(meter), Log: log, Authorities: ca.NewStore(*state), ControlSocket: *control,
-		ProxyPort: proxyAt,
-		LLMPort:   llmAt,
-		HTTPPort:  httpAt,
-		TLSPort:   tlsAt,
-		DNSPort:   dnsAt,
-		Keys:      src.Load,
-		Ledger:    core.NewLedger(epoch, sink),
-		Dialer:    dialer,
-		Tokens:    provider.NewTokens(gateway.TokenClient(dialer, nil)),
-		LLMClient: gateway.LLMClient(dialer, nil),
-		Broker:    tokenBrokerPort})
+		ProxyPort:      proxyAt,
+		LLMPort:        llmAt,
+		HTTPPort:       httpAt,
+		TLSPort:        tlsAt,
+		TCPPort:        tcpAt,
+		DNSPort:        dnsAt,
+		MaxConnections: *maxConnections,
+		MaxLLMBodies:   *maxLLMBodies << 20,
+		IdleTimeout:    *idleTimeout,
+		Keys:           src.Load,
+		Ledger:         core.NewLedger(epoch, sink),
+		Dialer:         dialer,
+		Tokens:         provider.NewTokens(gateway.TokenClient(dialer, nil)),
+		LLMClient:      gateway.LLMClient(dialer, nil),
+		Broker:         tokenBrokerPort})
 	srv := &http.Server{Handler: g.ControlHandler(), ReadHeaderTimeout: 5 * time.Second}
 	errs := make(chan error, 1)
 	go func() { errs <- srv.Serve(l) }()

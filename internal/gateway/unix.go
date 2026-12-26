@@ -74,49 +74,17 @@ func socketOf(a core.Workspace, llm bool) socketTag {
 	return socketTag{path: a.Socket, workspace: a.ID}
 }
 
-// socketListener is a listener of a workspace's LLM socket, whose connections carry its tag to the
-// LLM listener's handler through socketContext.
-type socketListener struct {
-	net.Listener
-	tag socketTag
+// heldKey is the context key of the held connection a request came in on.
+type heldKey struct{}
+
+// heldContext is the LLM listener's http.Server.ConnContext: each request's context holds the
+// connection it came in on.
+func heldContext(ctx context.Context, c net.Conn) context.Context {
+	return context.WithValue(ctx, heldKey{}, c)
 }
 
-func (l socketListener) Accept() (net.Conn, error) {
-	c, err := l.Listener.Accept()
-	if err != nil {
-		return nil, err
-	}
-	return &socketConn{Conn: c, tag: l.tag}, nil
-}
-
-// socketConn is a connection socketListener accepted.
-type socketConn struct {
-	net.Conn
-	tag socketTag
-}
-
-// CloseWrite ends the connection's sending side, which the embedded net.Conn's method set hides.
-func (c *socketConn) CloseWrite() error {
-	if cw, ok := c.Conn.(interface{ CloseWrite() error }); ok {
-		return cw.CloseWrite()
-	}
-	return c.Conn.Close()
-}
-
-// socketKey is the context key of the socketTag of the connection a request came in on.
-type socketKey struct{}
-
-// socketContext is the LLM listener's http.Server.ConnContext: a connection socketListener
-// accepted carries its tag into each of its requests' contexts.
-func socketContext(ctx context.Context, c net.Conn) context.Context {
-	if sc, ok := c.(*socketConn); ok {
-		return context.WithValue(ctx, socketKey{}, sc.tag)
-	}
-	return ctx
-}
-
-// socketOfRequest returns the tag of the socket r came in on, and false when it came in over TCP.
-func socketOfRequest(r *http.Request) (socketTag, bool) {
-	t, ok := r.Context().Value(socketKey{}).(socketTag)
-	return t, ok
+// heldOf returns the connection r came in on, and false when no heldListener accepted it.
+func heldOf(r *http.Request) (*held, bool) {
+	h, ok := r.Context().Value(heldKey{}).(*held)
+	return h, ok
 }

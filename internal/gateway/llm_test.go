@@ -35,12 +35,12 @@ var claude = egressapi.SecretRef{Caller: "alice", Name: "claude"}
 
 // llmTable is a table whose workspace, the tests' loopback connections, may reach
 // api.anthropic.com and binds llmPlaceholder to the llm secret claude, for api of provider, which
-// allows m-a and m-b within limits.
-func llmTable(provider string, limits egressapi.LLMLimits) egressapi.Table {
+// allows m-a and m-b.
+func llmTable(provider string) egressapi.Table {
 	t := table("api.anthropic.com")
 	t.Workspaces[0].Bindings = []egressapi.Binding{{Placeholder: llmPlaceholder, Secret: claude}}
 	t.Secrets = []egressapi.Secret{secret{Value: llmKey, Provider: egressapi.ProviderLLM,
-		LLM: &egressapi.LLM{Provider: provider, AllowedModels: []string{"m-a", "m-b"}, Limits: limits}}.seal(claude, "api.anthropic.com")}
+		LLM: &egressapi.LLM{Provider: provider, AllowedModels: []string{"m-a", "m-b"}}}.seal(claude, "api.anthropic.com")}
 	return t
 }
 
@@ -164,7 +164,7 @@ func TestLLM_PutsTheKeyInForAnAllowedModelAndCountsItsAnswersUsage(t *testing.T)
 		`"usage":{"input_tokens":10,"cache_read_input_tokens":5,"output_tokens":7}}`)}
 	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
 	f.setNow(time.Date(2026, 12, 13, 10, 0, 30, 0, time.UTC))
-	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})))
+	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic)))
 
 	resp := f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
 	got := body(t, resp)
@@ -211,7 +211,7 @@ func TestLLM_PutsTheKeyInOnlyForAPathUnderTheSecretsPathPrefix(t *testing.T) {
 	u := &upstream{answer: jsonAnswer(`{"usage":{"input_tokens":1,"output_tokens":1}}`)}
 	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
 	f.setNow(time.Date(2026, 12, 13, 10, 0, 30, 0, time.UTC))
-	tb := llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})
+	tb := llmTable(egressapi.LLMAnthropic)
 	tb.Secrets = []egressapi.Secret{secret{Value: llmKey, Provider: egressapi.ProviderLLM, PathPrefix: "/v1/",
 		LLM: &egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m-a", "m-b"}}}.seal(claude, "api.anthropic.com")}
 	require.NoError(t, f.gw.SetTable(tb))
@@ -280,7 +280,7 @@ func TestLLM_ARecordNamesTheLLMListenersPort(t *testing.T) {
 			f := newFixtureIn(t, t.TempDir(), c.with...)
 			u := &upstream{answer: jsonAnswer(`{"usage":{"input_tokens":1,"output_tokens":1}}`)}
 			f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
-			require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})))
+			require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic)))
 
 			resp := f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
 			require.Equal(t, http.StatusOK, resp.StatusCode, body(t, resp))
@@ -293,7 +293,7 @@ func TestLLM_PutsAnOpenAIKeyInAsABearerToken(t *testing.T) {
 	f := newFixture(t)
 	u := &upstream{answer: jsonAnswer(`{"usage":{"prompt_tokens":4,"completion_tokens":6}}`)}
 	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
-	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMOpenAI, egressapi.LLMLimits{})))
+	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMOpenAI)))
 
 	resp := f.llmRequest(loopback, "claude", "Authorization", "Bearer "+llmPlaceholder, "m-b")
 	require.Equal(t, http.StatusOK, resp.StatusCode, body(t, resp))
@@ -323,7 +323,7 @@ func TestLLM_CountsTheUsageOfAStreamedAnswerAsItIsCarried(t *testing.T) {
 		}
 	}}
 	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
-	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})))
+	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic)))
 
 	resp := f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
 	require.Equal(t, http.StatusOK, resp.StatusCode)
@@ -341,7 +341,7 @@ func TestLLM_RefusesAWrongTokenOrSourceAndAModelTheSecretDoesNotAllow(t *testing
 	f := newFixture(t)
 	u := &upstream{answer: jsonAnswer(`{}`)}
 	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
-	tb := llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})
+	tb := llmTable(egressapi.LLMAnthropic)
 	neighbour := netip.MustParseAddr("127.0.0.2")
 	tb.Workspaces = append(tb.Workspaces, egressapi.Workspace{ID: "neighbour", Source: neighbour, Hosts: []string{"api.anthropic.com"}})
 	require.NoError(t, f.gw.SetTable(tb))
@@ -377,7 +377,7 @@ func TestLLM_RefusesABodyThatCouldNameAnotherModelUpstream(t *testing.T) {
 	f := newFixture(t)
 	u := &upstream{answer: jsonAnswer(`{}`)}
 	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
-	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})))
+	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic)))
 
 	for what, c := range map[string]struct {
 		method, body string
@@ -405,52 +405,40 @@ func TestLLM_RefusesABodyThatCouldNameAnotherModelUpstream(t *testing.T) {
 	assert.EqualValues(t, 12, f.usageLine("")["refused"], "each refused body is counted refused, with no model")
 }
 
-func TestLLM_RefusesARequestPastALimitWithRetryAfter(t *testing.T) {
-	f := newFixture(t)
-	u := &upstream{answer: jsonAnswer(`{"usage":{"input_tokens":10,"output_tokens":5}}`)}
-	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
-	f.setNow(time.Date(2026, 12, 13, 10, 0, 15, 0, time.UTC))
-	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{RequestsPerMinute: 2, TokensPerDay: 40})))
+func TestLLM_ReachesTheSecretsHostThatTheWorkspacesHostsDoNotName(t *testing.T) {
+	for what, internet := range map[string]bool{"without the internet": false, "with it": true} {
+		t.Run(what, func(t *testing.T) {
+			f := newFixture(t)
+			is := newIssuer(t)
+			u := &upstream{answer: jsonAnswer(`{}`)}
+			f.serveUpstream(is, "api.anthropic.com", u)
+			tb := llmTable(egressapi.LLMAnthropic)
+			tb.Workspaces[0].Hosts, tb.Workspaces[0].Internet = nil, internet
+			require.NoError(t, f.gw.SetTable(tb))
 
-	for i := range 2 {
-		resp := f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
-		require.Equal(t, http.StatusOK, resp.StatusCode, "request %d of the minute's 2", i+1)
-	}
-	resp := f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
-	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode, "the third request of the minute")
-	assert.Equal(t, "45", resp.Header.Get("Retry-After"), "until the minute ends")
-	l := f.waitLine("egress llm limit")
-	assert.Equal(t, egressapi.LimitRequestsPerMinute, l["limit"])
-	assert.Equal(t, "alice/claude", l["secret"])
-	recs := readRecords(t, f.gw, "", 0).Records
-	require.Len(t, recs, 1, "the limit hit is a record the host reads")
-	require.NotNil(t, recs[0].LLMLimit)
-	assert.Equal(t, egressapi.LimitRequestsPerMinute, recs[0].LLMLimit.Limit)
-	assert.Equal(t, "alice/claude", recs[0].LLMLimit.Secret.String())
+			require.Equal(t, http.StatusOK, f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a").StatusCode)
+			require.Len(t, u.sent(), 1)
+			assert.Equal(t, llmKey, u.sent()[0].Header.Get("X-Api-Key"))
 
-	f.setNow(time.Date(2026, 12, 13, 10, 1, 15, 0, time.UTC))
-	resp = f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
-	require.Equal(t, http.StatusOK, resp.StatusCode, "control: the next minute takes requests again, at 30 of the day's 40 tokens")
-	require.Eventually(t, func() bool {
-		n := 0
-		for _, l := range f.log.lines(t) {
-			if l["msg"] == "egress llm" {
-				n++
+			resp, err := f.clientTrusting(is, false).Do(newRequest(t, http.MethodPost, "https://api.anthropic.com/v1/messages", "{}", "X-Api-Key", llmPlaceholder))
+			if !internet {
+				require.Error(t, err, "binding the secret lets the workspace reach its host itself nowhere")
+				assert.Len(t, u.sent(), 1)
+				return
 			}
-		}
-		return n == 3
-	}, 5*time.Second, 10*time.Millisecond, "the three answers are counted, which is logged after")
-	resp = f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
-	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode, "the day's tokens are spent")
-	assert.Equal(t, "50325", resp.Header.Get("Retry-After"), "until the day (UTC) ends")
-	assert.Len(t, u.sent(), 3, "no refused request reached the upstream")
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			require.Len(t, u.sent(), 2)
+			assert.Equal(t, llmPlaceholder, u.sent()[1].Header.Get("X-Api-Key"), "the placeholder goes as it is, with no key")
+		})
+	}
 }
 
 func TestLLM_DropsAWorkspacesBindingWithTheTableThatNoLongerHoldsIt(t *testing.T) {
 	f := newFixture(t)
 	u := &upstream{answer: jsonAnswer(`{}`)}
 	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
-	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})))
+	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic)))
 	resp := f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
 	require.Equal(t, http.StatusOK, resp.StatusCode, "control: the bound secret is put in")
 
@@ -468,7 +456,7 @@ func TestLLM_DropsAWorkspacesBindingWithTheTableThatNoLongerHoldsIt(t *testing.T
 func TestLLM_ACONNECTToTheModelAPIsHostTunnelsUntouched(t *testing.T) {
 	for what, tb := range map[string]egressapi.Table{
 		"a workspace that binds no llm secret": table("api.anthropic.com"),
-		"a workspace that binds one":           llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{}),
+		"a workspace that binds one":           llmTable(egressapi.LLMAnthropic),
 	} {
 		t.Run(what, func(t *testing.T) {
 			f := newFixture(t)
@@ -493,7 +481,7 @@ func TestLLM_ACONNECTToTheModelAPIsHostTunnelsUntouched(t *testing.T) {
 // routeTable is llmTable for an llm secret whose model API is described by l, with the path prefix
 // pathPrefix.
 func routeTable(l egressapi.LLM, pathPrefix string) egressapi.Table {
-	t := llmTable(l.Provider, egressapi.LLMLimits{})
+	t := llmTable(l.Provider)
 	l.AllowedModels = []string{"m-a", "m-b"}
 	t.Secrets = []egressapi.Secret{secret{Value: llmKey, Provider: egressapi.ProviderLLM, PathPrefix: pathPrefix, LLM: &l}.seal(claude, "api.anthropic.com")}
 	return t
@@ -588,7 +576,7 @@ func TestLLM_RefusesAPathThatLeavesTheBasePathOrCouldReadAsAnother(t *testing.T)
 	}
 	assert.Len(t, u.sent(), 1, "no refused path reached the upstream")
 
-	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})))
+	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic)))
 	for what, path := range outside {
 		assert.Equal(t, http.StatusOK, send(path).StatusCode, "control: with no base path nothing judges the path: %s", what)
 	}
@@ -618,7 +606,7 @@ func TestLLM_RefusesABodyWhoseFallbacksOrPresetCouldRunAModelTheSecretDoesNotAll
 	f := newFixture(t)
 	u := &upstream{answer: jsonAnswer(`{}`)}
 	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
-	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic, egressapi.LLMLimits{})))
+	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic)))
 
 	const ambiguous, form = "more than once or under another case", "is not a list of model names"
 	allowed := 0

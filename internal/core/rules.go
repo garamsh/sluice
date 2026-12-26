@@ -1,7 +1,7 @@
 // Package core is sluice's inside (docs/architecture/structure.md, sluice ADR 0009): the rules a
 // table becomes, in types of its own, and the decisions over them — which workspace a connection
 // is, which destination it may reach and at which address, which secret is put in where, and how
-// an LLM secret's usage and limits are counted. It knows no connection, operating system,
+// an LLM secret's usage is counted. It knows no connection, operating system,
 // Kubernetes object or published contract: an adapter translates each into these types.
 package core
 
@@ -9,6 +9,7 @@ import (
 	"iter"
 	"maps"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -109,7 +110,8 @@ func (r Rules) Lookup(src netip.Addr) (Workspace, bool) {
 // Socket and LLMSocket are the paths of the workspace's sockets, empty for a workspace known by its
 // source address. Sandbox and Principal are the workspace's, the zero Sandbox and "" when it names
 // none. Internal are the destinations that may be at an internal address, each only when
-// Destinations names it exactly (sluice ADR 0019).
+// Destinations names it exactly (sluice ADR 0019). Internet is whether it reaches every public address
+// beside its destinations (sluice ADR 0020).
 type Workspace struct {
 	ID           string
 	Socket       string
@@ -118,6 +120,7 @@ type Workspace struct {
 	Principal    string
 	Destinations []Destination
 	Internal     []Destination
+	Internet     bool
 	Intercepted  []Destination
 	Bindings     []Binding
 	LLM          []Binding
@@ -142,6 +145,15 @@ func (w Workspace) LLMBinding(name string) (Binding, bool) {
 	return Binding{}, false
 }
 
+// Binds reports whether w binds b, the same in every field.
+func (w Workspace) Binds(b Binding) bool {
+	same := func(o Binding) bool { return reflect.DeepEqual(o, b) }
+	return slices.ContainsFunc(w.Bindings, same) || slices.ContainsFunc(w.LLM, same)
+}
+
+// Equal reports whether r and o are the same rules.
+func (r Rules) Equal(o Rules) bool { return reflect.DeepEqual(r, o) }
+
 // Intercepts reports whether one of w's intercepted destinations matches host and port.
 func (w Workspace) Intercepts(host string, port uint16) bool {
 	for _, d := range w.Intercepted {
@@ -152,8 +164,20 @@ func (w Workspace) Intercepts(host string, port uint16) bool {
 	return false
 }
 
-// Permits reports whether one of w's destinations matches host and port.
+// smtpPort is the port the internet does not hold: a workspace that could send mail to any server
+// would have the caller's addresses listed as a sender of spam.
+const smtpPort = 25
+
+// Permits reports whether w may ask for host and port: one of w's destinations matches them, or w
+// is on the internet, the port is not 25 and host is a DNS name or an IP address. Where the address
+// may lead is Reach's and CheckAddress's to say.
 func (w Workspace) Permits(host string, port uint16) bool {
+	return w.Names(host, port) || w.Internet && port != smtpPort && isHost(host)
+}
+
+// Names reports whether one of w's destinations matches host and port. What is put in a request is
+// decided by it and never by Internet.
+func (w Workspace) Names(host string, port uint16) bool {
 	for _, d := range w.Destinations {
 		if d.Matches(host, port) {
 			return true
@@ -183,9 +207,15 @@ func (w Workspace) ReachOfName(name string) Reach {
 	return ReachPublic
 }
 
-// PermitsName reports whether one of w's destinations permits name, whatever its port, as the DNS
-// listener answers a name (sluice ADR 0007).
+// PermitsName reports whether w may ask for name on some port, as the DNS listener answers a name
+// (sluice ADR 0007).
 func (w Workspace) PermitsName(name string) bool {
+	return w.Internet && isHost(name) || w.NamesHost(name)
+}
+
+// NamesHost reports whether one of w's destinations matches name on some port. A workspace is told
+// why such a name leads nowhere, and not why another one does.
+func (w Workspace) NamesHost(name string) bool {
 	for _, d := range w.Destinations {
 		if d.Matches(name, d.Port()) {
 			return true
@@ -267,4 +297,13 @@ func isLabel(l string) bool {
 		}
 	}
 	return true
+}
+
+// isHost reports whether s is what a workspace on the internet may name: an IP address with no zone,
+// or a DNS name, whose labels may hold an underscore, as some public servers' do.
+func isHost(s string) bool {
+	if a, err := netip.ParseAddr(s); err == nil {
+		return a.Zone() == ""
+	}
+	return isName(strings.ReplaceAll(s, "_", "a"))
 }

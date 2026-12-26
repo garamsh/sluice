@@ -168,7 +168,7 @@ func newFixtureIn(t *testing.T, state string, with ...func(*gateway.Config)) *fi
 			f.resolves = append(f.resolves, host)
 			addrs, ok := f.names[host]
 			if !ok {
-				return nil, errors.New("no such host")
+				return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
 			}
 			return addrs, nil
 		},

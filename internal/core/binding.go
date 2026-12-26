@@ -76,8 +76,7 @@ type OAuthRefresh struct {
 	Scope        string
 }
 
-// LLM is an LLM secret's model API, the models a request may name, and its limits on one
-// workspace's use of it. BasePath is the path on the secret's host below which the model API is,
+// LLM is an LLM secret's model API, and the models a request may name. BasePath is the path on the secret's host below which the model API is,
 // and KeyHeader the header the key goes in, each empty when the secret states none.
 // DeniesRemoteTools refuses a request that asks the model API to run something itself.
 type LLM struct {
@@ -85,16 +84,8 @@ type LLM struct {
 	BasePath      string
 	KeyHeader     string
 	AllowedModels []string
-	Limits        Limits
 
 	DeniesRemoteTools bool
-}
-
-// Limits are the most requests a minute and tokens a day (UTC) one workspace's requests through an
-// LLM secret may take, 0 for no limit.
-type Limits struct {
-	RequestsPerMinute int64
-	TokensPerDay      int64
 }
 
 // Allows reports whether model is one l allows.

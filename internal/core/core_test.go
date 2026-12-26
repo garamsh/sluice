@@ -122,6 +122,26 @@ func TestWorkspace_PermitsInterceptsAndPermitsNameByItsDestinations(t *testing.T
 	assert.False(t, w.PermitsName("example.com"))
 }
 
+func TestWorkspace_OnTheInternetPermitsEveryHostButPort25AndNamesNone(t *testing.T) {
+	w := core.Workspace{Destinations: []core.Destination{destination("mail.example.com:25")}}
+	assert.False(t, w.Permits("web.example.org", 443), "control: without the internet")
+	assert.False(t, w.PermitsName("web.example.org"), "control: without the internet")
+	w.Internet = true
+	for _, host := range []string{"web.example.org", "a_b.example.org", "93.184.215.14", "2606:4700::1111"} {
+		for _, port := range []uint16{22, 80, 443, 5432, 65535} {
+			assert.True(t, w.Permits(host, port), "%s:%d", host, port)
+		}
+		assert.False(t, w.Permits(host, 25), host)
+		assert.False(t, w.Names(host, 443), "%s: only the workspace's hosts name one", host)
+	}
+	assert.True(t, w.Permits("mail.example.com", 25), "a destination the caller names stays one")
+	assert.True(t, w.PermitsName("web.example.org"))
+	for _, host := range []string{"", ".", "a..b", "web.example.org.", "-a.example", "a b", "fe80::1%eth0", "UPPER.example"} {
+		assert.False(t, w.Permits(host, 443), "%q", host)
+		assert.False(t, w.PermitsName(host), "%q", host)
+	}
+}
+
 func TestWorkspace_LLMBindingByItsSecretsName(t *testing.T) {
 	w := core.Workspace{LLM: []core.Binding{{Placeholder: "KEY", Secret: core.SecretRef{Caller: "alice", Name: "anthropic"}}}}
 	b, ok := w.LLMBinding("anthropic")
@@ -183,34 +203,20 @@ func TestRules_LookUpAWorkspaceByItsSourceOrEitherOfItsSockets(t *testing.T) {
 	assert.ElementsMatch(t, []string{"by-source", "by-socket"}, ids)
 }
 
-func TestMeter_AdmitsWithinTheLimitsAndCountsEachMinute(t *testing.T) {
+func TestMeter_CountsEachMinute(t *testing.T) {
 	m := core.NewMeter()
 	u := core.Use{Workspace: "ws", Secret: core.SecretRef{Caller: "alice", Name: "anthropic"}}
-	day := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
-	now := day.Add(10*time.Hour + 30*time.Second)
-	limits := core.Limits{RequestsPerMinute: 2, TokensPerDay: 100}
-
-	for range 2 {
-		limit, _ := m.Admit(u, "m1", limits, now)
-		require.Empty(t, limit)
-	}
-	limit, until := m.Admit(u, "m1", limits, now)
-	assert.Equal(t, core.LimitRequestsPerMinute, limit, "the third request of the minute is past its limit")
-	assert.Equal(t, day.Add(10*time.Hour+time.Minute), until, "the limit holds until the minute ends")
-
-	m.Count(u, "m1", now, 60, 50)
+	now := time.Date(2026, 12, 20, 10, 0, 30, 0, time.UTC)
 	next := now.Add(time.Minute)
-	limit, until = m.Admit(u, "m1", limits, next)
-	assert.Equal(t, core.LimitTokensPerDay, limit, "a day's tokens at the limit refuse the next request")
-	assert.Equal(t, day.Add(24*time.Hour), until, "the limit holds until the day ends")
+	m.Refuse(u, "m1", now)
+	m.Count(u, "m1", now, 60, 50)
 	m.Refuse(u, "m2", next)
 
 	assert.Empty(t, m.Take(now), "a minute that has not ended is not taken")
 	got := m.Take(next.Add(time.Minute))
-	require.Len(t, got, 3)
-	minute := day.Add(10 * time.Hour)
+	require.Len(t, got, 2)
+	minute := now.Truncate(time.Minute)
 	assert.Equal(t, core.Usage{Workspace: "ws", Secret: u.Secret, Model: "m1", Minute: minute, Requests: 1, InputTokens: 60, OutputTokens: 50, Refused: 1}, got[0])
-	assert.Equal(t, core.Usage{Workspace: "ws", Secret: u.Secret, Model: "m1", Minute: minute.Add(time.Minute), Refused: 1}, got[1])
-	assert.Equal(t, core.Usage{Workspace: "ws", Secret: u.Secret, Model: "m2", Minute: minute.Add(time.Minute), Refused: 1}, got[2])
+	assert.Equal(t, core.Usage{Workspace: "ws", Secret: u.Secret, Model: "m2", Minute: minute.Add(time.Minute), Refused: 1}, got[1])
 	assert.Empty(t, m.Take(next.Add(time.Minute)), "what was taken is forgotten")
 }

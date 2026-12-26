@@ -206,21 +206,20 @@ func TestInfo_BindsAPathPrefixOnlyWhenTheSecretNamesOne(t *testing.T) {
 		"a secret with no path prefix has the info it had before the member was added (sluice ADR 0002)")
 }
 
-func TestInfo_BindsAnLLMSecretsAPIModelsAndLimits(t *testing.T) {
+func TestInfo_BindsAnLLMSecretsAPIAndModelsWithLimitsAlwaysZero(t *testing.T) {
 	base := func() sealed.Fields {
 		return sealed.Fields{Caller: "garam", Name: "claude", Hosts: []string{"api.anthropic.com"}, Provider: "llm",
-			LLM: &sealed.LLM{Provider: "anthropic", AllowedModels: []string{"m-a", "m-b"}, RequestsPerMinute: 60, TokensPerDay: 1000}}
+			LLM: &sealed.LLM{Provider: "anthropic", AllowedModels: []string{"m-a", "m-b"}}}
 	}
 	want := string(infoOf(t, base(), sealed.ValueLabel))
-	assert.Contains(t, want, `"llm":{"allowedModels":["m-a","m-b"],"limits":{"requestsPerMinute":60,"tokensPerDay":1000},"provider":"anthropic"}`)
+	assert.Contains(t, want, `"llm":{"allowedModels":["m-a","m-b"],"limits":{"requestsPerMinute":0,"tokensPerDay":0},"provider":"anthropic"}`,
+		"a secret has the info it had when it could state limits and stated none (sluice ADR 0021)")
 	same := base()
 	same.LLM.AllowedModels = []string{"m-b", "m-a"}
 	assert.Equal(t, want, string(infoOf(t, same, sealed.ValueLabel)), "control: the models' order is not bound")
 	for what, change := range map[string]func(*sealed.Fields){
-		"llm provider":      func(f *sealed.Fields) { f.LLM.Provider = "openai" },
-		"allowedModels":     func(f *sealed.Fields) { f.LLM.AllowedModels = []string{"m-a"} },
-		"requestsPerMinute": func(f *sealed.Fields) { f.LLM.RequestsPerMinute = 0 },
-		"tokensPerDay":      func(f *sealed.Fields) { f.LLM.TokensPerDay = 1001 },
+		"llm provider":  func(f *sealed.Fields) { f.LLM.Provider = "openai" },
+		"allowedModels": func(f *sealed.Fields) { f.LLM.AllowedModels = []string{"m-a"} },
 	} {
 		f := base()
 		change(&f)
@@ -233,23 +232,23 @@ func TestInfo_BindsAnLLMSecretsAPIModelsAndLimits(t *testing.T) {
 
 func TestInfo_BindsAnLLMSecretsBasePathKeyHeaderAndRemoteToolsOnlyWhenItStatesThem(t *testing.T) {
 	f := sealed.Fields{Caller: "garam", Name: "claude", Hosts: []string{"x.example"}, Provider: "llm",
-		LLM: &sealed.LLM{Provider: "anthropic", AllowedModels: []string{"m-a"}, RequestsPerMinute: 60}}
+		LLM: &sealed.LLM{Provider: "anthropic", AllowedModels: []string{"m-a"}}}
 	const before = `{"body":false,"caller":"garam","hosts":["x.example"],` +
-		`"llm":{"allowedModels":["m-a"],"limits":{"requestsPerMinute":60,"tokensPerDay":0},"provider":"anthropic"},` +
+		`"llm":{"allowedModels":["m-a"],"limits":{"requestsPerMinute":0,"tokensPerDay":0},"provider":"anthropic"},` +
 		`"name":"claude","provider":"llm","query":false}`
 	assert.Equal(t, sealed.ValueLabel+"\x00"+before, string(infoOf(t, f, sealed.ValueLabel)),
 		"a secret with none has the info it had before the members were added (sluice ADR 0017)")
 
 	f.LLM.RemoteTools = "deny"
 	assert.Contains(t, string(infoOf(t, f, sealed.ValueLabel)),
-		`"llm":{"allowedModels":["m-a"],"limits":{"requestsPerMinute":60,"tokensPerDay":0},"provider":"anthropic","remoteTools":"deny"}`)
+		`"llm":{"allowedModels":["m-a"],"limits":{"requestsPerMinute":0,"tokensPerDay":0},"provider":"anthropic","remoteTools":"deny"}`)
 	f.LLM.RemoteTools = ""
 	f.LLM.BasePath = "/api"
 	assert.Contains(t, string(infoOf(t, f, sealed.ValueLabel)),
-		`"llm":{"allowedModels":["m-a"],"basePath":"/api","limits":{"requestsPerMinute":60,"tokensPerDay":0},"provider":"anthropic"}`)
+		`"llm":{"allowedModels":["m-a"],"basePath":"/api","limits":{"requestsPerMinute":0,"tokensPerDay":0},"provider":"anthropic"}`)
 	f.LLM.BasePath, f.LLM.KeyHeader = "", "authorization"
 	assert.Contains(t, string(infoOf(t, f, sealed.ValueLabel)),
-		`"llm":{"allowedModels":["m-a"],"keyHeader":"authorization","limits":{"requestsPerMinute":60,"tokensPerDay":0},"provider":"anthropic"}`)
+		`"llm":{"allowedModels":["m-a"],"keyHeader":"authorization","limits":{"requestsPerMinute":0,"tokensPerDay":0},"provider":"anthropic"}`)
 }
 
 func TestInfo_RefusesAStringThatIsNotUTF8(t *testing.T) {

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"net/netip"
 
 	"github.com/garamsh/sluice/internal/core"
@@ -10,4 +11,28 @@ import (
 // shows the check refuses it. It is called before g is given a table.
 func (g *Gateway) SkipAddressCheck() {
 	g.checkAddress = func(netip.Addr, core.Networks, core.Reach) error { return nil }
+}
+
+// Held returns how many connections and how many DNS queries g holds for the workspace id, so that a
+// test waits for the gateway to have taken what it sent.
+func (g *Gateway) Held(id string) (conns, queries int) {
+	g.holding.mu.Lock()
+	defer g.holding.mu.Unlock()
+	return g.holding.counts[id], g.holding.queries[id]
+}
+
+// HeldBodies returns how many bytes of requests' bodies g holds for the workspace id.
+func (g *Gateway) HeldBodies(id string) int {
+	g.holding.mu.Lock()
+	defer g.holding.mu.Unlock()
+	return g.holding.bodies[id]
+}
+
+// LogLimited writes the lines of what was above a limit that g still gathers.
+func (g *Gateway) LogLimited() { g.logEveryLimited() }
+
+// TakeTurn runs read once the workspace id has a turn to have a body of size bytes read, or returns
+// false when ctx is done first.
+func (g *Gateway) TakeTurn(ctx context.Context, id string, size int, read func()) bool {
+	return g.turnsFor(size).take(ctx, id, read)
 }

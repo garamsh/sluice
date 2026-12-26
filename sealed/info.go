@@ -57,17 +57,15 @@ type OAuthRefresh struct {
 	Scope      string
 }
 
-// LLM is an llm secret's model API, allowed models and limits, as the seal binds them. BasePath,
+// LLM is an llm secret's model API and allowed models, as the seal binds them. BasePath,
 // KeyHeader and RemoteTools are the ones the secret states, "" for none (sluice ADR 0017, sluice ADR
 // 0018).
 type LLM struct {
-	Provider          string
-	BasePath          string
-	KeyHeader         string
-	RemoteTools       string
-	AllowedModels     []string
-	RequestsPerMinute int64
-	TokensPerDay      int64
+	Provider      string
+	BasePath      string
+	KeyHeader     string
+	RemoteTools   string
+	AllowedModels []string
 }
 
 // Info is the HPKE info of a value sealed under label for the secret f: the label, a zero byte,
@@ -80,7 +78,8 @@ type LLM struct {
 // ({"api", "appId", "installationId"}) is present only for a githubApp secret, whose
 // oauthRefresh ({"clientAuth", "clientId", "scope", "tokenUrl"}) only for an oauthRefresh one,
 // and whose llm ({"allowedModels", "basePath", "keyHeader", "limits": {"requestsPerMinute",
-// "tokensPerDay"}, "provider", "remoteTools"}, the models sorted and a limit of 0 written as 0) only
+// "tokensPerDay"}, "provider", "remoteTools"}, the models sorted and each limit always 0, since a
+// secret has none and a value sealed when it could state one has the info it had, sluice ADR 0021) only
 // for an llm one; an api, a scope, a basePath, a keyHeader or a remoteTools that is empty is absent,
 // so that an llm secret with none of the last three has the info it had before they were added
 // (sluice ADR 0017, sluice ADR 0018). A field that is not well-formed UTF-8, a lone
@@ -119,7 +118,7 @@ func (f Fields) Info(label string) ([]byte, error) {
 	if provider == "llm" && f.LLM != nil {
 		l := object{
 			"allowedModels": slices.Sorted(slices.Values(f.LLM.AllowedModels)),
-			"limits":        object{"requestsPerMinute": f.LLM.RequestsPerMinute, "tokensPerDay": f.LLM.TokensPerDay},
+			"limits":        object{"requestsPerMinute": int64(0), "tokensPerDay": int64(0)},
 			"provider":      f.LLM.Provider,
 		}
 		if f.LLM.BasePath != "" {

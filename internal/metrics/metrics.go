@@ -10,7 +10,6 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	"go.opentelemetry.io/otel/metric/noop"
 
-	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/core"
 )
 
@@ -22,7 +21,6 @@ type Metrics struct {
 	secretUses  metric.Int64Counter
 	llmRequests metric.Int64Counter
 	llmTokens   metric.Int64Counter
-	llmLimits   metric.Int64Counter
 }
 
 var _ core.Metrics = (*Metrics)(nil)
@@ -42,13 +40,11 @@ func New(m metric.Meter) *Metrics {
 		metric.WithDescription("Requests the LLM listener sent to a model API with an llm secret's key."))
 	t.llmTokens, _ = m.Int64Counter("sluice.llm.tokens", metric.WithUnit("{token}"),
 		metric.WithDescription("Tokens a model API reported for the LLM listener's requests, by direction."))
-	t.llmLimits, _ = m.Int64Counter("sluice.llm.limits", metric.WithUnit("{request}"),
-		metric.WithDescription("Requests the LLM listener stopped at an llm secret's limit."))
 	return t
 }
 
 // Connection counts one connection or request of workspace's that came in on via with its
-// outcome: carried, intercepted, forwarded, failed or refused.
+// outcome: carried, intercepted, forwarded, failed, refused or limited.
 func (t *Metrics) Connection(workspace, via, outcome string) {
 	t.connections.Add(context.Background(), 1, metric.WithAttributes(
 		attribute.String("workspace", workspace), attribute.String("via", via), attribute.String("outcome", outcome)))
@@ -67,22 +63,4 @@ func (t *Metrics) LLM(u core.Use, model string, in, out int64) {
 	t.llmRequests.Add(ctx, 1, metric.WithAttributes(ws, sec, mod))
 	t.llmTokens.Add(ctx, in, metric.WithAttributes(ws, sec, mod, attribute.String("direction", "input")))
 	t.llmTokens.Add(ctx, out, metric.WithAttributes(ws, sec, mod, attribute.String("direction", "output")))
-}
-
-// Limit counts one request of u's to model stopped at limit, named as the control API names it.
-func (t *Metrics) Limit(u core.Use, model string, limit core.Limit) {
-	t.llmLimits.Add(context.Background(), 1, metric.WithAttributes(
-		attribute.String("workspace", u.Workspace), attribute.String("secret", u.Secret.String()),
-		attribute.String("model", model), attribute.String("limit", limitOf(limit))))
-}
-
-// limitOf returns the control API's name of the limit l.
-func limitOf(l core.Limit) string {
-	switch l {
-	case core.LimitRequestsPerMinute:
-		return egressapi.LimitRequestsPerMinute
-	case core.LimitTokensPerDay:
-		return egressapi.LimitTokensPerDay
-	}
-	return string(l)
 }

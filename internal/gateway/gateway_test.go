@@ -187,7 +187,7 @@ func newFixtureIn(t *testing.T, state string, with ...func(*gateway.Config)) *fi
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp", target)
 		},
-		HostAddrs: func() ([]netip.Addr, error) { return []netip.Addr{hostAddr}, nil },
+		HostAddrs: func() ([]netip.Prefix, error) { return []netip.Prefix{netip.PrefixFrom(hostAddr, 29)}, nil },
 		Keys: func() (map[string]*ecdh.PrivateKey, []error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()

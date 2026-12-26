@@ -49,13 +49,21 @@ func (r Rules) Add(w Workspace, src netip.Addr) {
 // address.
 func (r Rules) Listen() netip.Addr { return r.listen }
 
-// Networks returns what the address check refuses beside the ranges it knows, on a host whose own
-// addresses are own: the address the gateway listens at is the host's too.
-func (r Rules) Networks(own []netip.Addr) Networks {
-	if r.listen.IsValid() {
-		own = append(slices.Clone(own), r.listen)
+// Networks returns what the address check refuses beside the ranges it knows, on a host whose
+// interfaces have the addresses own, each with its network's prefix length: the address the gateway
+// listens at is the host's too.
+func (r Rules) Networks(own []netip.Prefix) Networks {
+	n := Networks{Workspaces: r.workspaces, Forbidden: r.forbidden}
+	for _, p := range own {
+		n.Own = append(n.Own, p.Addr())
+		if network, ok := Neighbours(p); ok {
+			n.Neighbours = append(n.Neighbours, network)
+		}
 	}
-	return Networks{Own: own, Workspaces: r.workspaces, Forbidden: r.forbidden}
+	if r.listen.IsValid() {
+		n.Own = append(n.Own, r.listen)
+	}
+	return n
 }
 
 // Workspaces returns how many workspaces the rules hold, by source address and by socket.

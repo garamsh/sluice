@@ -209,11 +209,10 @@ func (g *Gateway) connect(host string, port uint16, rules *core.Rules, reach cor
 	if err != nil || len(addrs) == 0 {
 		return nil, refusal{http.StatusBadGateway, "the destination did not resolve"}
 	}
-	own, err := g.conf.HostAddrs()
+	networks, err := g.networks(rules)
 	if err != nil {
 		return nil, refusal{http.StatusServiceUnavailable, "the host's own addresses could not be read"}
 	}
-	networks := rules.Networks(own)
 	r := refusal{http.StatusForbidden, "the destination resolves only to addresses a workspace may not reach"}
 	for _, a := range addrs {
 		if g.checkAddress(a, networks, reach) != nil {

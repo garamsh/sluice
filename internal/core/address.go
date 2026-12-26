@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 )
 
 // Reach is how far a destination may lead: to public addresses alone, or inside as well.
@@ -18,12 +19,24 @@ const (
 )
 
 // Networks are the addresses the address check knows of where the gateway runs: Own, the host's own;
-// Workspaces, the prefixes the workspaces' own addresses are in, on this host and others; and
-// Forbidden, the caller's other ranges.
+// Neighbours, the networks the host's interfaces are in; Workspaces, the prefixes the workspaces' own
+// addresses are in, on this host and others; and Forbidden, the caller's other ranges.
 type Networks struct {
 	Own        []netip.Addr
+	Neighbours []netip.Prefix
 	Workspaces []netip.Prefix
 	Forbidden  []netip.Prefix
+}
+
+// Neighbours returns the network of an interface whose address and prefix length are p, and false
+// for a length no network has, below 8 in IPv4 or 16 in IPv6: one such as 0.0.0.0/0 is a mistake
+// that would refuse every address there is.
+func Neighbours(p netip.Prefix) (netip.Prefix, bool) {
+	widest := 8
+	if p.Addr().Is6() {
+		widest = 16
+	}
+	return p.Masked(), p.Bits() >= widest
 }
 
 // addressRange is a range the address check refuses, and what a refusal calls it.
@@ -32,15 +45,13 @@ type addressRange struct {
 	name   string
 }
 
-// closed are the ranges no Reach admits: what is not global unicast, and the ranges of IANA's
-// special-purpose registries that are not globally reachable
+// closed are the ranges no Reach admits: IPv4's that are not global unicast, and the ranges of
+// IANA's special-purpose registries that are not globally reachable
 // (https://www.iana.org/assignments/iana-ipv4-special-registry,
-// https://www.iana.org/assignments/iana-ipv6-special-registry), with IPv6's deprecated site-local
-// addresses (RFC 3879), and 6to4 and Teredo, whose IPv4 end cannot be checked. 192.0.0.0/24 and
-// 2001::/23 are refused whole, with the anycast and infrastructure addresses in them that the
-// registries do call reachable. The last three are
-// metadata services at private addresses, which ReachInternal would admit otherwise: AWS's local
-// services, Google Cloud's and Alibaba Cloud's.
+// https://www.iana.org/assignments/iana-ipv6-special-registry), with 6to4 and Teredo, whose IPv4 end
+// cannot be checked. 192.0.0.0/24 and 2001::/23 are refused whole, with the anycast and
+// infrastructure addresses in them that the registries do call reachable. IPv6 outside global6 is
+// refused with no entry here.
 var closed = []addressRange{
 	{netip.MustParsePrefix("0.0.0.0/8"), "this network"},
 	{netip.MustParsePrefix("127.0.0.0/8"), "loopback"},
@@ -53,22 +64,43 @@ var closed = []addressRange{
 	{netip.MustParsePrefix("203.0.113.0/24"), "documentation"},
 	{netip.MustParsePrefix("224.0.0.0/4"), "multicast"},
 	{netip.MustParsePrefix("240.0.0.0/4"), "reserved or broadcast"},
-	{netip.MustParsePrefix("::/128"), "unspecified"},
-	{netip.MustParsePrefix("::1/128"), "loopback"},
-	{netip.MustParsePrefix("100::/64"), "discard-only"},
-	{netip.MustParsePrefix("100:0:0:1::/64"), "a dummy prefix"},
 	{netip.MustParsePrefix("2001::/23"), "IETF protocol assignments, Teredo among them"},
 	{netip.MustParsePrefix("2001:db8::/32"), "documentation"},
 	{netip.MustParsePrefix("2002::/16"), "6to4"},
 	{netip.MustParsePrefix("3fff::/20"), "documentation"},
-	{netip.MustParsePrefix("5f00::/16"), "segment routing"},
-	{netip.MustParsePrefix("fe80::/10"), "link-local"},
-	{netip.MustParsePrefix("fec0::/10"), "site-local"},
-	{netip.MustParsePrefix("ff00::/8"), "multicast"},
-	{netip.MustParsePrefix("fd00:ec2::/32"), "a metadata service"},
-	{netip.MustParsePrefix("fd20:ce::254/128"), "a metadata service"},
-	{netip.MustParsePrefix("100.100.100.200/32"), "a metadata service"},
 }
+
+// metadata are the clouds' own services at addresses the other tables would admit, for a public
+// destination or an internal one. No Reach admits them.
+var metadata = []netip.Prefix{
+	// https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16
+	netip.MustParsePrefix("168.63.129.16/32"),
+	// https://www.alibabacloud.com/help/en/ecs/user-guide/view-instance-metadata/
+	netip.MustParsePrefix("100.100.100.200/32"),
+	// AWS: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html, and
+	// https://docs.aws.amazon.com/whitepapers/latest/ipv6-on-aws/supporting-amazon-vpc-services.html
+	// for its other services beside it.
+	netip.MustParsePrefix("fd00:ec2::/32"),
+	// Google Cloud: https://docs.cloud.google.com/compute/docs/metadata/querying-metadata
+	netip.MustParsePrefix("fd20:ce::254/128"),
+	// Oracle Cloud: https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/gettingmetadata.htm
+	netip.MustParsePrefix("fd00:c1::a9fe:a9fe/128"),
+	// https://www.scaleway.com/en/docs/instances/how-to/use-cloud-init/
+	netip.MustParsePrefix("fd00:42::42/128"),
+	// Akamai: https://techdocs.akamai.com/cloud-computing/docs/metadata-service-api
+	netip.MustParsePrefix("fd00:a9fe:a9fe::1/128"),
+}
+
+// uniqueLocal is IPv6's private range.
+var uniqueLocal = netip.MustParsePrefix("fc00::/7")
+
+// nat64 is NAT64's well-known prefix (RFC 6052), whose addresses carry an IPv4 address in their last
+// 32 bits. Its local-use range, 64:ff9b:1::/48 (RFC 8215), is refused, since where an address there
+// carries its IPv4 address depends on the prefix length each translator chose.
+var nat64 = netip.MustParsePrefix("64:ff9b::/96")
+
+// global6 are the IPv6 ranges a public address is in: global unicast (RFC 4291) and nat64.
+var global6 = []netip.Prefix{netip.MustParsePrefix("2000::/3"), nat64}
 
 // private are the ranges only ReachInternal admits.
 var private = []addressRange{
@@ -76,24 +108,15 @@ var private = []addressRange{
 	{netip.MustParsePrefix("172.16.0.0/12"), "private"},
 	{netip.MustParsePrefix("192.168.0.0/16"), "private"},
 	{netip.MustParsePrefix("100.64.0.0/10"), "shared address space"},
-	{netip.MustParsePrefix("fc00::/7"), "unique local"},
-}
-
-// embedding are the IPv6 ranges that carry an IPv4 address in their last 32 bits: NAT64's
-// well-known prefix (RFC 6052), its local-use range (RFC 8215), read as a /96 within it, and the
-// deprecated IPv4-compatible addresses (RFC 4291).
-var embedding = []netip.Prefix{
-	netip.MustParsePrefix("64:ff9b::/96"),
-	netip.MustParsePrefix("64:ff9b:1::/48"),
-	netip.MustParsePrefix("::/96"),
+	{uniqueLocal, "unique local"},
 }
 
 // CheckAddress refuses an address a destination of reach may not be at, so that no name and no
 // literal address leads through the gateway to its host, to another workspace or to the network it
-// stands in (sluice ADR 0019). For every reach it refuses the closed ranges, n's Own and n's
-// Workspaces; for ReachPublic, the private ranges and n's Forbidden as well. An IPv4 address mapped
-// into IPv6 is checked as the IPv4 address, and one carried in NAT64 or IPv4-compatible form both as
-// it is and as the IPv4 address it carries.
+// stands in (sluice ADR 0019). For every reach it refuses the closed ranges, IPv6 that is neither
+// global6 nor unique local, the metadata services, n's Own and n's Workspaces; for ReachPublic, the
+// private ranges, n's Neighbours and n's Forbidden as well. An IPv4 address mapped into IPv6 is
+// checked as the IPv4 address, and one in nat64 both as it is and as the IPv4 address it carries.
 func CheckAddress(a netip.Addr, n Networks, reach Reach) error {
 	a = plain(a)
 	if !a.IsValid() {
@@ -102,7 +125,9 @@ func CheckAddress(a netip.Addr, n Networks, reach Reach) error {
 	if err := n.check(a, reach); err != nil {
 		return err
 	}
-	if v4, ok := embedded(a); ok {
+	if nat64.Contains(a) {
+		b := a.As16()
+		v4 := netip.AddrFrom4([4]byte(b[12:]))
 		if err := n.check(v4, reach); err != nil {
 			return fmt.Errorf("%v carries an IPv4 address: %w", a, err)
 		}
@@ -112,6 +137,13 @@ func CheckAddress(a netip.Addr, n Networks, reach Reach) error {
 
 // check is CheckAddress of one form of an address, which is plain.
 func (n Networks) check(a netip.Addr, reach Reach) error {
+	inside := func(p netip.Prefix) bool { return p.Contains(a) }
+	if a.Is6() && !uniqueLocal.Contains(a) && !slices.ContainsFunc(global6, inside) {
+		return fmt.Errorf("%v is not a global unicast address", a)
+	}
+	if slices.ContainsFunc(metadata, inside) {
+		return fmt.Errorf("%v is a cloud's metadata or platform service", a)
+	}
 	for _, r := range closed {
 		if r.prefix.Contains(a) {
 			return fmt.Errorf("%v is %s", a, r.name)
@@ -135,6 +167,11 @@ func (n Networks) check(a netip.Addr, reach Reach) error {
 			return fmt.Errorf("%v is %s", a, r.name)
 		}
 	}
+	for _, p := range n.Neighbours {
+		if p.Contains(a) {
+			return fmt.Errorf("%v is on a network of the host's, %v", a, p)
+		}
+	}
 	for _, p := range n.Forbidden {
 		if p.Contains(a) {
 			return fmt.Errorf("%v is inside %v", a, p)
@@ -145,18 +182,6 @@ func (n Networks) check(a netip.Addr, reach Reach) error {
 
 // plain returns a without its zone, and as IPv4 when it is mapped into IPv6.
 func plain(a netip.Addr) netip.Addr { return a.WithZone("").Unmap() }
-
-// embedded returns the IPv4 address a carries in one of the embedding ranges, and false for an
-// address in none.
-func embedded(a netip.Addr) (netip.Addr, bool) {
-	for _, p := range embedding {
-		if p.Contains(a) {
-			b := a.As16()
-			return netip.AddrFrom4([4]byte(b[12:])), true
-		}
-	}
-	return netip.Addr{}, false
-}
 
 // AddressRefusal is a connection the address check refused, with its reason, which names no secret:
 // the gateway's dialer returns it when a token provider's or a model API's address may not be

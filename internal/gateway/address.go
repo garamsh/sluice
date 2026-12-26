@@ -25,19 +25,38 @@ func DefaultResolve(ctx context.Context, host string) ([]netip.Addr, error) {
 	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 }
 
-// DefaultHostAddrs returns the addresses of the host's interfaces.
-func DefaultHostAddrs() ([]netip.Addr, error) {
+// DefaultHostAddrs returns the addresses of the host's interfaces, each with its network's prefix
+// length.
+func DefaultHostAddrs() ([]netip.Prefix, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return nil, err
 	}
-	own := make([]netip.Addr, 0, len(addrs))
+	own := make([]netip.Prefix, 0, len(addrs))
 	for _, a := range addrs {
 		if p, err := netip.ParsePrefix(a.String()); err == nil {
-			own = append(own, p.Addr())
+			own = append(own, p)
 		}
 	}
 	return own, nil
+}
+
+// networks returns what the address check refuses on the host under rules, and logs once each
+// interface whose prefix length no network has: its address alone is refused, not its network.
+func (g *Gateway) networks(rules *core.Rules) (core.Networks, error) {
+	own, err := g.conf.HostAddrs()
+	if err != nil {
+		return core.Networks{}, err
+	}
+	for _, p := range own {
+		if _, ok := core.Neighbours(p); ok {
+			continue
+		}
+		if _, logged := g.wide.LoadOrStore(p, true); !logged {
+			g.conf.Log.Warn("egress host network", "outcome", "ignored", "interface", p.String(), "reason", "no network is this wide")
+		}
+	}
+	return rules.Networks(own), nil
 }
 
 // listenOn returns a Config's Listen that listens at the table's address on port with

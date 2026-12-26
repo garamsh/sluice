@@ -62,7 +62,8 @@ type Table struct {
 // other, never both.
 //
 // Internal are the destinations, each "<name>:<port>" with its port named and no "*.", that may be
-// at a private address or in one of the table's forbidden prefixes. One opens such an address only to
+// at a private address, on a network an interface of the gateway's host is in, or in one of the
+// table's forbidden prefixes. One opens such an address only to
 // this workspace, and only when Hosts names the same name and port exactly; it opens no loopback,
 // link-local, metadata, unspecified or multicast address, none of the gateway's host's own and none
 // in the table's workspacePrefixes (sluice ADR 0019).

@@ -42,9 +42,10 @@ type Config struct {
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
 	// Dial connects to the address the gateway checked: DefaultDial.
 	Dial func(ctx context.Context, to netip.AddrPort) (net.Conn, error)
-	// HostAddrs returns the host's own addresses, which no destination may resolve to:
+	// HostAddrs returns the host's own addresses, which no destination may resolve to, each with the
+	// prefix length of the network its interface is in, which is refused as the table's forbidden is:
 	// DefaultHostAddrs.
-	HostAddrs func() ([]netip.Addr, error)
+	HostAddrs func() ([]netip.Prefix, error)
 	// Authorities keeps each workspace's CA (internal/ca's Store in the state directory). It is
 	// required.
 	Authorities core.Authorities
@@ -147,6 +148,8 @@ type Gateway struct {
 	metrics core.Metrics
 	// checkAddress is core.CheckAddress, which every address the gateway connects to or answers passes.
 	checkAddress func(netip.Addr, core.Networks, core.Reach) error
+	// wide holds the host's interface prefixes that networks logged as too wide.
+	wide sync.Map
 	// nonces are the latest DPoP-Nonce of each origin, for the proofs of bound tokens.
 	nonces nonces
 

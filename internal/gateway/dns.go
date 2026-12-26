@@ -138,11 +138,11 @@ func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string) {
 		}
 		return dns.RcodeServerFailure, "failed"
 	}
-	own, err := g.conf.HostAddrs()
+	networks, err := g.networks(&st.Rules)
 	if err != nil {
 		return dns.RcodeServerFailure, "failed"
 	}
-	networks, reach := st.Networks(own), ws.ReachOfName(rec.host)
+	reach := ws.ReachOfName(rec.host)
 	for _, a := range addrs {
 		if g.checkAddress(a, networks, reach) != nil {
 			continue

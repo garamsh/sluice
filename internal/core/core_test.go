@@ -156,12 +156,13 @@ func TestRules_LookUpAWorkspaceByItsSourceOrEitherOfItsSockets(t *testing.T) {
 	r.Add(core.Workspace{ID: "by-socket", Socket: "/run/a/proxy.sock", LLMSocket: "/run/a/llm.sock"}, netip.Addr{})
 
 	assert.Equal(t, netip.MustParseAddr("10.88.0.1"), r.Listen())
-	own := netip.MustParseAddr("93.184.215.7")
+	own, mistaken := netip.MustParsePrefix("93.184.215.7/24"), netip.MustParsePrefix("93.184.216.7/0")
 	assert.Equal(t, core.Networks{
-		Own:        []netip.Addr{own, netip.MustParseAddr("10.88.0.1")},
+		Own:        []netip.Addr{own.Addr(), mistaken.Addr(), netip.MustParseAddr("10.88.0.1")},
+		Neighbours: []netip.Prefix{netip.MustParsePrefix("93.184.215.0/24")},
 		Workspaces: []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16")},
 		Forbidden:  []netip.Prefix{netip.MustParsePrefix("10.96.0.0/12")},
-	}, r.Networks([]netip.Addr{own}), "the address the gateway listens at is the host's own")
+	}, r.Networks([]netip.Prefix{own, mistaken}), "the address the gateway listens at is the host's own")
 	assert.Equal(t, 2, r.Workspaces())
 	w, ok := r.Lookup(src)
 	require.True(t, ok)

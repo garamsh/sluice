@@ -116,6 +116,8 @@ var refusedAddresses = map[string]string{
 	"mapped": "::ffff:10.1.2.3", "IPv4-compatible": "::a01:203", "NAT64": "64:ff9b::a01:203", "local-use NAT64": "64:ff9b:1::a01:203",
 	"6to4": "2002:a01:203::1", "Teredo": "2001:0:4136:e378:8000:63bf:3fff:fdd2",
 	"the caller's public range": "34.118.230.1", "the host's own": "93.184.215.7", "a workspace's": "10.88.0.5", "the listen address": "10.88.0.1",
+	"on the host's network": "93.184.215.6", "local-use NAT64 of a public address": "64:ff9b:1::5db8:d70e", "beside global unicast": "4000::1",
+	"Azure's platform service": "168.63.129.16",
 }
 
 func TestGateway_ReachesNoRefusedAddressByAnyWay(t *testing.T) {
@@ -218,7 +220,7 @@ func internalTable(internal []string, hosts ...string) egressapi.Table {
 
 func TestGateway_ReachesAnInternalAddressOnlyForADestinationInternalAndHostsBothName(t *testing.T) {
 	all := []string{inside + ":443", inside + ":8443", inside + ":80"}
-	open := map[string]string{"private": "10.1.2.3", "unique local": "fd12::1", "the caller's public range": "34.118.230.1"}
+	open := map[string]string{"private": "10.1.2.3", "unique local": "fd12::1", "the caller's public range": "34.118.230.1", "on the host's network": "93.184.215.6"}
 	for name, addr := range open {
 		t.Run(name, func(t *testing.T) {
 			a := netip.MustParseAddr(addr)
@@ -260,6 +262,7 @@ var neverInternal = map[string]string{
 	"loopback": "127.0.0.1", "link-local": "169.254.169.254", "a metadata service at a unique local address": "fd00:ec2::254",
 	"a metadata service in the shared space": "100.100.100.200", "unspecified": "0.0.0.0", "multicast": "224.0.0.1",
 	"the host's own": "93.184.215.7", "the listen address": "10.88.0.1", "another workspace's": "10.88.0.5", "NAT64 of loopback": "64:ff9b::7f00:1",
+	"Azure's platform service": "168.63.129.16", "a cloud's metadata service over IPv6": "fd00:c1::a9fe:a9fe",
 }
 
 func TestGateway_OpensNoLoopbackMetadataHostOrWorkspaceAddressForAnInternalDestination(t *testing.T) {
@@ -340,4 +343,25 @@ func TestDialer_RefusesATokenProviderAtAnInternalAddressAWorkspaceLists(t *testi
 	_, err = gateway.LLMClient(c.dialer, x509.NewCertPool()).Get("https://" + inside + "/v1/messages")
 	require.Error(t, err)
 	assert.Len(t, c.dials(), 1, "control: the LLM listener's client dials it")
+}
+
+// An interface whose prefix length is a mistake closes its own address alone, and says so once.
+func TestGateway_ReachesPublicAddressesWhereAnInterfacesNetworkIsTheWholeAddressSpace(t *testing.T) {
+	c := newChecked(t, true, ok, func(conf *gateway.Config) {
+		conf.HostAddrs = func() ([]netip.Prefix, error) { return []netip.Prefix{netip.PrefixFrom(hostAddr, 0)}, nil }
+	})
+	c.names[inside], c.names["host.example.net"] = []netip.Addr{publicAddr}, []netip.Addr{hostAddr}
+	require.NoError(t, c.gw.SetTable(table(inside, "host.example.net")))
+	way := c.ways()["CONNECT to 443"]
+	assert.True(t, way(inside))
+	assert.True(t, way(inside))
+	assert.False(t, way("host.example.net"))
+	warned := 0
+	for _, l := range c.log.lines(t) {
+		if l["msg"] == "egress host network" {
+			warned++
+			assert.Equal(t, "93.184.215.7/0", l["interface"])
+		}
+	}
+	assert.Equal(t, 1, warned)
 }

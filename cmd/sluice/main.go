@@ -54,6 +54,7 @@ func run() error {
 	dnsPort := flag.Uint("transparent-dns-port", 0, "the port, UDP and TCP, at the table's listen address where the host's firewall sends a workspace's port 53; 0 opens no DNS listener")
 	maxConnections := flag.Int("max-connections", gateway.DefaultMaxConnections, "the connections one workspace may hold at once, at every listener together; one more is closed")
 	idleTimeout := flag.Duration("idle-timeout", gateway.DefaultIdleTimeout, "how long a workspace's connection may carry nothing before the gateway ends it")
+	maxLLMBodies := flag.Int("max-llm-bodies-mib", gateway.DefaultMaxLLMBodies>>20, "the MiB of requests' bodies one workspace may have the LLM listener hold at once, beside one request that came when it held none; a request above it is answered 429")
 	metricsAt := flag.String("metrics", "", "the TCP address, host:port, where the gateway's OpenTelemetry metrics are served for Prometheus at /metrics; empty serves none")
 	createKey := flag.Bool("create-key", false, "make an X25519 key where --key-store keeps it, PKCS#8 PEM, when none is held there, as a gateway run on its own on a PC needs: in the --keys directory, mode 0600, or in the OS keychain's item")
 	keyStore := flag.String("key-store", keys.StoreFile, "where the private keys are kept: \"file\", the --keys directory, or \"keychain\", one key in the OS keychain's item "+keys.KeychainService+"/--keychain-account (the Secret Service on Linux, the login keychain on macOS), or the --keys directory, with a warning, when there is no keychain")
@@ -106,6 +107,9 @@ func run() error {
 	}
 	if *maxConnections <= 0 {
 		return fmt.Errorf("--max-connections %d is not above 0", *maxConnections)
+	}
+	if *maxLLMBodies <= 0 || *maxLLMBodies > 1<<20 {
+		return fmt.Errorf("--max-llm-bodies-mib %d is not from 1 to %d", *maxLLMBodies, 1<<20)
 	}
 	if *idleTimeout <= 0 {
 		return fmt.Errorf("--idle-timeout %v is not above 0", *idleTimeout)
@@ -172,6 +176,7 @@ func run() error {
 		TCPPort:        tcpAt,
 		DNSPort:        dnsAt,
 		MaxConnections: *maxConnections,
+		MaxLLMBodies:   *maxLLMBodies << 20,
 		IdleTimeout:    *idleTimeout,
 		Keys:           src.Load,
 		Ledger:         core.NewLedger(epoch, sink),

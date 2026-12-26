@@ -38,13 +38,18 @@ type destination struct {
 	verified bool
 }
 
+// unbound refuses a request whose secret a table took away, or changed, since the request's
+// connection was made.
+var unbound = refusal{http.StatusForbidden, "the workspace no longer binds a secret the request carries the placeholder of, or binds it otherwise"}
+
 // relay carries req to up and the answer back to w, unchanged, putting in each secret the
 // workspace binds where it may be put (mvmd ADR 0081 item 7, mvmd ADR 0083 item 5, sluice ADR 0002). It refuses req instead,
 // and forwards none of it, when req carries a bound placeholder that cannot be put in, and records
 // the request either way. A request that carries a DPoP proof is sent by relayProved, which may
-// send it once more over a connection redial opens.
-func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws core.Workspace, to destination, rec record, redial func() (net.Conn, refusal)) {
-	put, proof, r := prepare(w, req, ws.Bindings, to, func(b core.Binding) (putIn, refusal) { return g.value(ws, b, to) })
+// send it once more over a second connection. h is the connection w answers.
+func (g *Gateway) relay(w io.Writer, h *held, req *http.Request, up net.Conn, st *state, ws core.Workspace, to destination, rec record) {
+	put, proof, r := prepare(w, req, ws.Bindings, to, func(b core.Binding) (putIn, refusal) { return g.value(ws, b, to) },
+		func(bs []core.Binding) bool { return g.binds(h, ws, bs...) })
 	if r.status != 0 {
 		g.refuse(w, rec, r)
 		return
@@ -65,7 +70,7 @@ func (g *Gateway) relay(w io.Writer, req *http.Request, up net.Conn, ws core.Wor
 		go func() { _ = req.Write(up) }()
 		status, answered, err = relayAnswer(answer, bufio.NewReaderSize(up, 64<<10))
 	} else {
-		status, answered, err, r = g.relayProved(answer, req, up, proof, redial)
+		status, answered, err, r = g.relayProved(answer, req, up, proof, func() (net.Conn, refusal) { return g.dialTLS(h, to.host, to.port, st, ws) })
 		if r.status != 0 {
 			g.refuse(w, rec, r)
 			return
@@ -105,7 +110,8 @@ func (a *answerWriter) Write(p []byte) (int, error) {
 // A placeholder found anywhere whose secret is not allowed for to, or for req's path (sluice ADR
 // 0002), or with no verified TLS to it, refuses req, so none of its secrets is put in. One whose secret applies is put in the header values, and in the query and the body
 // only for a secret that turned them on; the path is never changed. value gives what is put in
-// for a secret, or the refusal when it cannot be had. A broker secret's token goes in the header
+// for a secret, or the refusal when it cannot be had, and bound reports, once the body is read and
+// every value is had, whether the workspace still binds the secrets it puts in. A broker secret's token goes in the header
 // its token broker names, whose whole value it replaces, and nowhere else: a request whose
 // placeholder of it is not in that header is refused (sluice ADR 0008); for a token the broker
 // bound to a proof key prepare returns what proves it, which relay signs the DPoP proof with, and
@@ -113,7 +119,7 @@ func (a *answerWriter) Write(p []byte) (int, error) {
 // and a broker's User-Agent comment is appended to the request's User-Agent (sluice ADR 0015). w
 // takes the interim answer to a request that waits for one before it sends its body, when prepare
 // reads the body.
-func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, value func(core.Binding) (putIn, refusal)) ([]string, *proofPlan, refusal) {
+func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, value func(core.Binding) (putIn, refusal), bound func([]core.Binding) bool) ([]string, *proofPlan, refusal) {
 	if req.Header.Get("Upgrade") != "" {
 		return nil, nil, refusal{http.StatusNotImplemented, "the gateway does not carry a request to change protocol"}
 	}
@@ -159,6 +165,7 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 
 	var headers, query, inBody, set []string
 	var put []string
+	var used []core.Binding
 	var prover core.Prover
 	var comments []string
 	for _, b := range bs {
@@ -179,6 +186,7 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 		if !needs {
 			continue
 		}
+		used = append(used, b)
 		in, r := value(b)
 		if r.status != 0 {
 			return nil, nil, r
@@ -212,6 +220,9 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 		}
 	}
 
+	if len(used) != 0 && !bound(used) {
+		return nil, nil, unbound
+	}
 	if len(headers) != 0 {
 		rep := strings.NewReplacer(headers...)
 		for name, vs := range req.Header {
@@ -246,7 +257,7 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 		return put, nil, refusal{}
 	}
 	uri, origin := targetURI(to, path)
-	return put, &proofPlan{prover: prover, uri: uri, origin: origin}, refusal{}
+	return put, &proofPlan{prover: prover, uri: uri, origin: origin, bound: func() bool { return bound(used) }}, refusal{}
 }
 
 // headerHolds reports whether a header name or value of h holds p.

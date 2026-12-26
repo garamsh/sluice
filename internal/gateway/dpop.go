@@ -21,11 +21,13 @@ const (
 )
 
 // proofPlan is what a request whose token is bound to a proof key needs to be proved: the prover,
-// the request's URI with no query, its proof's htu, and its origin, which a nonce is kept for.
+// the request's URI with no query, its proof's htu, its origin, which a nonce is kept for, and
+// whether the workspace still binds the secrets put in it.
 type proofPlan struct {
 	prover core.Prover
 	uri    string
 	origin string
+	bound  func() bool
 }
 
 // nonces holds in memory the latest DPoP-Nonce each origin answered (RFC 9449 section 9).
@@ -105,6 +107,10 @@ func (g *Gateway) relayProved(w *answerWriter, req *http.Request, up net.Conn, p
 		proof, err := p.prover.Prove(req.Method, p.uri, g.nonces.get(p.origin), g.conf.Now())
 		if err != nil {
 			return 0, false, nil, refusal{http.StatusBadGateway, "the gateway could not sign the proof of its token's key"}
+		}
+		// The body was read since the token was put in, or the request was sent once already.
+		if !p.bound() {
+			return 0, false, nil, unbound
 		}
 		send := req.WithContext(req.Context())
 		send.Header = req.Header.Clone()

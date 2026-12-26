@@ -89,12 +89,16 @@ func (g *Gateway) serveDNS(w dns.ResponseWriter, req *dns.Msg) {
 	reply.RecursionAvailable = true
 	code, outcome, reason := g.answerDNS(req, reply, &rec)
 	reply.Rcode = code
-	if reason != "" {
+	if outcome == "limited" {
+		g.limited(rec, reason)
+	} else if reason != "" {
 		g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", outcome, "rcode", dns.RcodeToString[code], "reason", reason)...)
 	} else {
 		g.conf.Log.Info("egress dns", append(rec.attrs(), "outcome", outcome, "rcode", dns.RcodeToString[code])...)
 	}
-	g.metrics.Connection(rec.workspace, rec.via, outcome)
+	if outcome != "limited" {
+		g.metrics.Connection(rec.workspace, rec.via, outcome)
+	}
 	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
 		size := 512
 		if opt := req.IsEdns0(); opt != nil {
@@ -130,9 +134,9 @@ func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string, stri
 	if q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA {
 		return dns.RcodeSuccess, "answered", ""
 	}
-	done, ok := g.holding.query(ws.ID)
-	if !ok {
-		return dns.RcodeServerFailure, "limited", "the workspace has as many queries under way as it may"
+	done, reason := g.holding.query(ws.ID)
+	if reason != "" {
+		return dns.RcodeServerFailure, "limited", reason
 	}
 	defer done()
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)

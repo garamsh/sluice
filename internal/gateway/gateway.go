@@ -109,6 +109,16 @@ type Config struct {
 	// IdleTimeout is how long a workspace's connection may carry no byte either way before the
 	// gateway ends it: DefaultIdleTimeout when 0.
 	IdleTimeout time.Duration
+	// HalfClosedTimeout is IdleTimeout for a tunnel one side of which has ended: 4 minutes when 0.
+	HalfClosedTimeout time.Duration
+	// MaxLLMBodies is how many bytes of requests' bodies a workspace may have the LLM listener hold at
+	// once, beside one body that came when it held none: DefaultMaxLLMBodies when 0.
+	MaxLLMBodies int
+	// LLMBodyTimeout is how long the LLM listener waits for a request's body: a minute when 0.
+	LLMBodyTimeout time.Duration
+	// LimitedEvery is how long the gateway gathers what a workspace asked for above its limits into
+	// one log line: a minute when 0.
+	LimitedEvery time.Duration
 	// Files is how many file descriptors the process may hold, which bounds the connections of every
 	// workspace together: its RLIMIT_NOFILE when 0.
 	Files uint64
@@ -170,6 +180,8 @@ type Gateway struct {
 
 	// holding is what the gateway holds open for the workspaces.
 	holding *holding
+	// limits are the log lines of what the workspaces asked for above their limits.
+	limits limitedLog
 
 	mu sync.Mutex // held while a table is set; guards tcp and sockets
 	// tcp are the listeners at the table's address.
@@ -251,14 +263,26 @@ func New(conf Config) *Gateway {
 	if conf.Files == 0 {
 		conf.Files = fileLimit()
 	}
-	holding := newHolding(conf.MaxConnections, conf.Files)
+	if conf.HalfClosedTimeout == 0 {
+		conf.HalfClosedTimeout = halfClosedTimeout
+	}
+	if conf.MaxLLMBodies == 0 {
+		conf.MaxLLMBodies = DefaultMaxLLMBodies
+	}
+	if conf.LLMBodyTimeout == 0 {
+		conf.LLMBodyTimeout = time.Minute
+	}
+	if conf.LimitedEvery == 0 {
+		conf.LimitedEvery = time.Minute
+	}
+	holding := newHolding(conf.MaxConnections, conf.MaxLLMBodies, conf.Files)
 	if holding.each < conf.MaxConnections {
 		conf.Log.Warn("egress holds fewer connections than it is asked to: the process's file limit is low",
 			"files", conf.Files, "maxConnections", conf.MaxConnections, "each", holding.each, "all", holding.all)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: core.NewMeter(), cas: core.NewCAs(conf.Authorities, time.Now),
-		ledger: conf.Ledger, metrics: conf.Metrics, checkAddress: core.CheckAddress, sockets: map[string]openSocket{}, holding: holding}
+		ledger: conf.Ledger, metrics: conf.Metrics, checkAddress: core.CheckAddress, sockets: map[string]openSocket{}, holding: holding, limits: limitedLog{m: map[string]*limitedCount{}}}
 	if conf.Dialer != nil {
 		conf.Dialer.gw.Store(g)
 	}
@@ -296,7 +320,7 @@ func (g *Gateway) dialChecked(addr string, reach core.Reach) (*dialed, error) {
 	if st == nil {
 		return nil, &core.AddressRefusal{Reason: "the gateway holds no table"}
 	}
-	up, at, r := g.dial(host, port, &st.Rules, reach)
+	up, at, _, r := g.dial(host, port, &st.Rules, reach)
 	if up == nil {
 		return nil, &core.AddressRefusal{Reason: r.reason}
 	}
@@ -386,7 +410,9 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 	taken := &state{Rules: rules, authorities: authorities}
 	g.state.Store(taken)
 	g.endRevoked(taken)
-	g.conf.LLMClient.CloseIdleConnections()
+	if old == nil || !old.Equal(rules) {
+		g.conf.LLMClient.CloseIdleConnections()
+	}
 	for path, s := range g.sockets {
 		if _, kept := want[path]; !kept {
 			_ = s.l.Close()
@@ -663,6 +689,7 @@ func (g *Gateway) Close() error {
 	}
 	g.mu.Unlock()
 	g.conns.Wait()
+	g.logEveryLimited()
 	return err
 }
 

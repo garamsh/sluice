@@ -19,3 +19,13 @@ func (g *Gateway) Held(id string) (conns, queries int) {
 	defer g.holding.mu.Unlock()
 	return g.holding.counts[id], g.holding.queries[id]
 }
+
+// HeldBodies returns how many bytes of requests' bodies g holds for the workspace id.
+func (g *Gateway) HeldBodies(id string) int {
+	g.holding.mu.Lock()
+	defer g.holding.mu.Unlock()
+	return g.holding.bodies[id]
+}
+
+// LogLimited writes the lines of what was above a limit that g still gathers.
+func (g *Gateway) LogLimited() { g.logEveryLimited() }

@@ -143,7 +143,7 @@ func (g *Gateway) serve(c *held) {
 	_ = c.SetReadDeadline(time.Time{})
 	limited.N = math.MaxInt64
 	if a := st.authorities[ws.ID]; a != nil && a.Covers(host, port) && ws.Names(host, port) {
-		g.intercept(&bufferedConn{Conn: c, r: br}, up, ws, a, rec, false, func() (net.Conn, refusal) { return g.dialTLS(c, host, port, st, ws) })
+		g.intercept(&bufferedConn{Conn: c, r: br}, c, up, st, ws, a, rec, false)
 		return
 	}
 	if _, err := io.WriteString(c, established); err != nil {
@@ -195,7 +195,7 @@ func (g *Gateway) send(c *held, req *http.Request, limited *io.LimitedReader, st
 	}
 	_ = c.SetReadDeadline(time.Time{})
 	limited.N = math.MaxInt64
-	g.relay(c, req, up, ws, to, rec, func() (net.Conn, refusal) { return g.dialTLS(c, to.host, to.port, st, ws) })
+	g.relay(c, c, req, up, st, ws, to, rec)
 }
 
 // route returns where an http:// URL goes for the workspace ws, and false when ws may not reach it.
@@ -221,7 +221,7 @@ const established = "HTTP/1.1 200 Connection established\r\n\r\n"
 // connect connects c's workspace ws, which may ask for host and port, to them as dial does, and c
 // ends when a table no longer lets it go there.
 func (g *Gateway) connect(c *held, host string, port uint16, st *state, ws core.Workspace) (net.Conn, refusal) {
-	up, addr, r := g.dial(host, port, &st.Rules, ws.Reach(host, port))
+	up, addr, needs, r := g.dial(host, port, &st.Rules, ws.Reach(host, port))
 	if up == nil {
 		if named(host) && !ws.NamesHost(host) {
 			switch r {
@@ -234,7 +234,8 @@ func (g *Gateway) connect(c *held, host string, port uint16, st *state, ws core.
 		return nil, r
 	}
 	if !c.to(host, port, up, func(ws core.Workspace, admits func(netip.Addr, core.Reach) bool) bool {
-		return ws.Permits(host, port) && admits(addr, ws.Reach(host, port))
+		reach := ws.Reach(host, port)
+		return ws.Permits(host, port) && reach >= needs && admits(addr, reach)
 	}) {
 		_ = up.Close()
 		return nil, refusal{http.StatusForbidden, "the workspace may no longer reach the destination"}
@@ -244,20 +245,20 @@ func (g *Gateway) connect(c *held, host string, port uint16, st *state, ws core.
 
 // dial resolves host once, or takes the IP address it is, and connects to the first of its
 // addresses that the check admits for reach, trying the next admitted one when a connection fails.
-// It returns the address it connected to, or nil and the refusal when no admitted address answers
-// or none is admitted.
-func (g *Gateway) dial(host string, port uint16, rules *core.Rules, reach core.Reach) (net.Conn, netip.Addr, refusal) {
+// It returns the address it connected to and the least reach that admits it, or nil and the refusal
+// when no admitted address answers or none is admitted.
+func (g *Gateway) dial(host string, port uint16, rules *core.Rules, reach core.Reach) (net.Conn, netip.Addr, core.Reach, refusal) {
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
 	var addrs []netip.Addr
 	if a, err := netip.ParseAddr(host); err == nil {
 		addrs = []netip.Addr{a}
 	} else if addrs, err = g.conf.Resolve(ctx, host); err != nil || len(addrs) == 0 {
-		return nil, netip.Addr{}, unresolved
+		return nil, netip.Addr{}, 0, unresolved
 	}
 	networks, err := g.networks(rules)
 	if err != nil {
-		return nil, netip.Addr{}, refusal{http.StatusServiceUnavailable, "the host's own addresses could not be read"}
+		return nil, netip.Addr{}, 0, refusal{http.StatusServiceUnavailable, "the host's own addresses could not be read"}
 	}
 	r := insideOnly
 	for _, a := range addrs {
@@ -268,24 +269,30 @@ func (g *Gateway) dial(host string, port uint16, rules *core.Rules, reach core.R
 		up, err := g.conf.Dial(dctx, netip.AddrPortFrom(a.Unmap(), port))
 		dcancel()
 		if err == nil {
-			return up, a, refusal{}
+			needs := core.ReachPublic
+			if g.checkAddress(a, networks, core.ReachPublic) != nil {
+				needs = core.ReachInternal
+			}
+			return up, a, needs, refusal{}
 		}
 		r = refusal{http.StatusBadGateway, "the destination did not answer"}
 	}
-	return nil, netip.Addr{}, r
+	return nil, netip.Addr{}, 0, r
 }
 
 // tunnel copies bytes both ways until each side has ended, and returns how many went to the
 // destination and how many came back. from reads the workspace's side, with what it sent after its
-// request already buffered.
-func tunnel(c net.Conn, from io.Reader, up net.Conn) (sent, received int64) {
+// request already buffered. Once one side has ended, the other is kept while it carries something.
+func tunnel(c *held, from io.Reader, up net.Conn) (sent, received int64) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		sent, _ = io.Copy(up, from)
+		c.halfClosed()
 		closeWrite(up)
 	}()
 	received, _ = io.Copy(c, up)
+	c.halfClosed()
 	closeWrite(c)
 	<-done
 	return sent, received

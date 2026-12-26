@@ -216,7 +216,7 @@ func (g *Gateway) carry(c *held, read []byte, st *state, ws core.Workspace, rec 
 	_ = c.SetReadDeadline(time.Time{})
 	from := io.MultiReader(bytes.NewReader(read), c)
 	if a := st.authorities[ws.ID]; a != nil && a.Covers(rec.host, rec.port) && ws.Names(rec.host, rec.port) {
-		g.intercept(&bufferedConn{Conn: c, r: from}, up, ws, a, rec, true, func() (net.Conn, refusal) { return g.dialTLS(c, rec.host, rec.port, st, ws) })
+		g.intercept(&bufferedConn{Conn: c, r: from}, c, up, st, ws, a, rec, true)
 		return
 	}
 	sent, received := tunnel(c, from, up)

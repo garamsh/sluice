@@ -3,7 +3,9 @@ package gateway
 import (
 	"net"
 	"net/netip"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -18,6 +20,10 @@ const (
 	// DefaultIdleTimeout is how long a connection may carry no byte, Config's IdleTimeout when it is
 	// 0: the shortest a translator may keep a silent TCP connection (RFC 5382, REQ-5).
 	DefaultIdleTimeout = 2*time.Hour + 4*time.Minute
+	// halfClosedTimeout is how long a tunnel one side of which has ended may carry no byte, Config's
+	// HalfClosedTimeout when it is 0: the shortest a translator may keep such a connection (RFC 5382,
+	// REQ-5).
+	halfClosedTimeout = 4 * time.Minute
 	// maxQueries is how many DNS queries a workspace may have the gateway resolve at once.
 	maxQueries = 128
 	// reservedFiles are the file descriptors no workspace's connection takes: the control API's, the
@@ -45,23 +51,30 @@ func fileLimit() uint64 {
 
 // holding is what the gateway holds open for the workspaces, and how much of it each may hold.
 type holding struct {
-	// each is the most connections of one workspace, and all the most connections and queries of
-	// every workspace, which leaves reservedFiles free.
-	each, all int
+	// each is the most connections of one workspace, half the most connections and queries of one
+	// together, and all those of every workspace, which leaves reservedFiles free.
+	each, half, all int
+	// maxBodies is the most bytes of requests' bodies one workspace holds at the LLM listener, beside
+	// a body that came alone.
+	maxBodies int
 
 	mu      sync.Mutex
 	total   int
 	counts  map[string]int
 	queries map[string]int
+	bodies  map[string]int
 	conns   map[*held]struct{}
 	dialed  map[*dialed]struct{}
 }
 
 // newHolding returns the holding of a process that may open files descriptors, where a workspace
-// holds at most each connections, and never more than half of what the process can.
-func newHolding(each int, files uint64) *holding {
+// holds at most each connections and maxBodies bytes of bodies, and never more than half of the
+// connections and queries the process can.
+func newHolding(each, maxBodies int, files uint64) *holding {
 	all := int((files - min(reservedFiles, files/2)) / filesPerConnection)
-	return &holding{each: min(each, max(1, all/2)), all: all, counts: map[string]int{}, queries: map[string]int{},
+	half := max(1, all/2)
+	return &holding{each: min(each, half), half: half, all: all, maxBodies: maxBodies,
+		counts: map[string]int{}, queries: map[string]int{}, bodies: map[string]int{},
 		conns: map[*held]struct{}{}, dialed: map[*dialed]struct{}{}}
 }
 
@@ -69,8 +82,8 @@ func newHolding(each int, files uint64) *holding {
 // called with mu held.
 func (o *holding) add(counts map[string]int, workspace string, limit int) string {
 	switch {
-	case counts[workspace] >= limit:
-		return "the workspace holds as many connections as it may"
+	case counts[workspace] >= limit, o.counts[workspace]+o.queries[workspace] >= o.half:
+		return "the workspace holds as many connections and queries as it may"
 	case o.total >= o.all:
 		return "the gateway holds as many connections as its file limit allows"
 	}
@@ -87,30 +100,33 @@ func (o *holding) remove(counts map[string]int, workspace string) {
 	o.total--
 }
 
-// query counts one query of workspace's, and returns false when it may have no more now, or what
-// ends the query.
-func (o *holding) query(workspace string) (done func(), ok bool) {
+// query counts one query of workspace's, and returns what ends the query, or why it may have no more
+// now.
+func (o *holding) query(workspace string) (done func(), reason string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.add(o.queries, workspace, maxQueries) != "" {
-		return nil, false
+	if reason := o.add(o.queries, workspace, maxQueries); reason != "" {
+		return nil, reason
 	}
 	return func() {
 		o.mu.Lock()
 		defer o.mu.Unlock()
 		o.remove(o.queries, workspace)
-	}, true
+	}, ""
 }
 
 // held is a connection of a workspace that the gateway accepted. It counts against the workspace
-// until it is closed, and ends when it carries nothing for Config.IdleTimeout or when a table takes
-// away its workspace or its right to where it goes.
+// until it is closed, and ends when it carries nothing for its idle time or when a table takes away
+// its workspace or its right to where it goes.
 type held struct {
 	net.Conn
 	g      *Gateway
 	source netip.Addr
 	tag    *socketTag
 	quiet  *time.Timer
+	// idle is the time.Duration quiet runs for: Config.IdleTimeout, or HalfClosedTimeout once one side
+	// has ended.
+	idle atomic.Int64
 
 	// workspace is the id of the workspace of source or tag when it was accepted, "" for none.
 	workspace string
@@ -176,13 +192,13 @@ func (g *Gateway) hold(c net.Conn, via string, tag *socketTag) *held {
 	reason := o.add(o.counts, h.workspace, o.each)
 	if reason == "" {
 		o.conns[h] = struct{}{}
-		h.quiet = time.AfterFunc(g.conf.IdleTimeout, func() { h.end("the connection carried nothing for " + g.conf.IdleTimeout.String()) })
+		h.idle.Store(int64(g.conf.IdleTimeout))
+		h.quiet = time.AfterFunc(g.conf.IdleTimeout, func() { h.end("the connection carried nothing for " + h.idleTime().String()) })
 	}
 	o.mu.Unlock()
 	if reason != "" {
 		rec.workspace = h.workspace
-		g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "limited", "reason", reason)...)
-		g.metrics.Connection(rec.workspace, via, "limited")
+		g.limited(rec, reason)
 		_ = c.Close()
 		return nil
 	}
@@ -201,10 +217,28 @@ func (st *state) idOf(h *held) string {
 	return ws.ID
 }
 
+func (h *held) idleTime() time.Duration { return time.Duration(h.idle.Load()) }
+
+// carried starts h's idle time again. halfClosed may shorten it meanwhile, so it is read once more.
+func (h *held) carried() {
+	d := h.idleTime()
+	h.quiet.Reset(d)
+	if now := h.idleTime(); now != d {
+		h.quiet.Reset(now)
+	}
+}
+
+// halfClosed gives h the shorter idle time of a connection one side of which has ended.
+func (h *held) halfClosed() {
+	d := min(h.g.conf.HalfClosedTimeout, h.g.conf.IdleTimeout)
+	h.idle.Store(int64(d))
+	h.quiet.Reset(d)
+}
+
 func (h *held) Read(p []byte) (int, error) {
 	n, err := h.Conn.Read(p)
 	if n > 0 {
-		h.quiet.Reset(h.g.conf.IdleTimeout)
+		h.carried()
 	}
 	return n, err
 }
@@ -212,7 +246,7 @@ func (h *held) Read(p []byte) (int, error) {
 func (h *held) Write(p []byte) (int, error) {
 	n, err := h.Conn.Write(p)
 	if n > 0 {
-		h.quiet.Reset(h.g.conf.IdleTimeout)
+		h.carried()
 	}
 	return n, err
 }
@@ -292,6 +326,17 @@ func (g *Gateway) stands(st *state, h *held) bool {
 	}
 	ws, _, ok := st.workspaceOf(h.source, h.tag)
 	return ok && h.right(ws, func(a netip.Addr, reach core.Reach) bool { return g.admits(st, a, reach) })
+}
+
+// binds reports whether the table the gateway holds still binds each of bs, as it is, to h's
+// workspace, which was was and has its Sandbox and principal still. It is asked right before a value goes in a request, however long ago the request came.
+func (g *Gateway) binds(h *held, was core.Workspace, bs ...core.Binding) bool {
+	st := g.state.Load()
+	if st.idOf(h) != h.workspace {
+		return false
+	}
+	ws, _, ok := st.workspaceOf(h.source, h.tag)
+	return ok && ws.Sandbox == was.Sandbox && ws.Principal == was.Principal && !slices.ContainsFunc(bs, func(b core.Binding) bool { return !ws.Binds(b) })
 }
 
 // admits reports whether st's own ranges admit a, an address the check admitted for a connection

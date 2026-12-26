@@ -79,6 +79,20 @@ func (f *fixture) resolvesTo(name string, addrs ...netip.Addr) {
 	f.names[name] = addrs
 }
 
+// tooMany is the reason of a connection or a query above what its workspace may hold.
+const tooMany = "the workspace holds as many connections and queries as it may"
+
+// limitedLines returns the log's lines of what was above a limit.
+func (f *fixture) limitedLines() []map[string]any {
+	var out []map[string]any
+	for _, l := range f.log.lines(f.t) {
+		if l["outcome"] == "limited" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 func (f *fixture) held(id string) int { n, _ := f.gw.Held(id); return n }
 
 func (f *fixture) waitHeld(id string, want int) {
@@ -107,15 +121,13 @@ func TestHeld_AWorkspaceAtItsLimitLosesItsNextConnectionAtEveryListenerAndNoOthe
 	for via, addr := range listeners {
 		assert.True(t, ended(t, dialFrom(t, loopback, addr)), "one more at %s is closed unanswered", via)
 	}
-	refused := 0
-	for _, l := range o.log.lines(t) {
-		if l["outcome"] == "limited" {
-			refused++
-			assert.Equal(t, workspaceID, l["workspace"])
-			assert.Equal(t, "the workspace holds as many connections as it may", l["reason"])
-		}
-	}
-	assert.Equal(t, len(listeners), refused, "each is recorded")
+	assert.Empty(t, o.limitedLines(), "a line is written once its time is over")
+	o.gw.LogLimited()
+	lines := o.limitedLines()
+	require.Len(t, lines, 1, "one line holds them all")
+	assert.Equal(t, workspaceID, lines[0]["workspace"])
+	assert.EqualValues(t, len(listeners), lines[0]["count"])
+	assert.Equal(t, map[string]any{tooMany: float64(len(listeners))}, lines[0]["reasons"])
 	for via := range listeners {
 		assert.EqualValues(t, 1, counts(t, reader)["sluice.connections"]["outcome=limited,via="+via+",workspace="+workspaceID], "each is counted: %s", via)
 	}
@@ -150,11 +162,19 @@ func TestHeld_EveryWorkspaceTogetherLeavesTheGatewayFilesOfItsOwn(t *testing.T) 
 		}
 		f.waitHeld(id, 5)
 		assert.True(t, ended(t, dialFrom(t, from, f.gatewayAddr())), "a workspace holds no more than half")
-		assert.Equal(t, "the workspace holds as many connections as it may", f.waitLine("egress refused")["reason"])
 	}
 	assert.True(t, ended(t, dialFrom(t, third, f.gatewayAddr())))
-	lines := f.log.lines(t)
-	assert.Equal(t, "the gateway holds as many connections as its file limit allows", lines[len(lines)-1]["reason"])
+	f.gw.LogLimited()
+	said := map[string]any{}
+	for _, l := range f.limitedLines() {
+		id, _ := l["workspace"].(string)
+		said[id] = l["reasons"]
+	}
+	assert.Equal(t, map[string]any{
+		workspaceID: map[string]any{tooMany: 1.0},
+		wsB:         map[string]any{tooMany: 1.0},
+		wsC:         map[string]any{"the gateway holds as many connections as its file limit allows": 1.0},
+	}, said)
 	require.NoError(t, last.Close())
 	require.Eventually(t, func() bool { return f.held(workspaceID)+f.held(wsB) == 9 }, 5*time.Second, 5*time.Millisecond)
 	dialFrom(t, third, f.gatewayAddr())
@@ -269,7 +289,8 @@ func TestHeld_AWorkspacesDNSQueriesUnderWayAreBounded(t *testing.T) {
 
 	r := d.ask("udp", "one.example.net", dns.TypeA)
 	assert.Equal(t, dns.RcodeServerFailure, r.Rcode, "one more is not resolved")
-	assert.Equal(t, "limited", d.waitLine("egress refused")["outcome"])
+	d.gw.LogLimited()
+	assert.Len(t, d.limitedLines(), 1)
 	other := &dns.Client{Net: "udp", Dialer: &net.Dialer{LocalAddr: &net.UDPAddr{IP: second.AsSlice()}}}
 	r, _, err = other.Exchange(new(dns.Msg).SetQuestion("one.example.net.", dns.TypeA), d.udpAddr())
 	require.NoError(t, err)
@@ -472,13 +493,16 @@ func TestSetTable_ClosesTheModelAPIsConnectionsThatWaitForARequest(t *testing.T)
 
 	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic)))
 	require.Equal(t, http.StatusOK, ask())
-	assert.Len(t, f.dials(), 2, "a table leaves none waiting")
+	assert.Len(t, f.dials(), 1, "a table set again leaves them")
+	require.NoError(t, f.gw.SetTable(with(llmTable(egressapi.LLMAnthropic), egressapi.Workspace{ID: wsB, Source: second})))
+	require.Equal(t, http.StatusOK, ask())
+	assert.Len(t, f.dials(), 2, "one that changed leaves none waiting")
 
 	moved := llmTable(egressapi.LLMAnthropic)
 	moved.WorkspacePrefixes = append([]netip.Prefix{netip.PrefixFrom(publicAddr, 32)}, workspacePrefixes...)
 	require.NoError(t, f.gw.SetTable(moved))
 	assert.Equal(t, http.StatusBadGateway, ask(), "and the next one is made to an address the table admits")
-	assert.Len(t, u.sent(), 3)
+	assert.Len(t, u.sent(), 4)
 }
 
 func TestLLMClient_KeepsAWaitingConnectionForABoundedTime(t *testing.T) {

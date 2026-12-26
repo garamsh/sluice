@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,10 +19,6 @@ import (
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/core"
 )
-
-// maxLLMBody bounds a request the LLM listener reads to find its model; a larger one is refused
-// 413.
-const maxLLMBody = 32 << 20
 
 // llmHeaders are the request headers that carry a model API's key, which the LLM listener reads
 // the placeholder from and never carries on.
@@ -86,15 +83,31 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the request's path is not under the secret's path prefix"})
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxLLMBody+1))
-	if err != nil {
+	// The server lifts the deadline itself once the body has come whole.
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(g.conf.LLMBodyTimeout))
+	held, err := g.holding.readBody(r.Body, ws.ID)
+	switch {
+	case errors.Is(err, errBodyTooLarge):
+		g.refuseLLM(w, rec, refusal{http.StatusRequestEntityTooLarge, "the request's body is above " + strconv.Itoa(maxLLMBody) + " bytes"})
+		return
+	case errors.Is(err, errBodiesFull):
+		limited := rec.record
+		limited.via = "llm"
+		g.limited(limited, "the workspace's requests at the LLM listener hold as many bytes as they may")
+		// The rest is read and dropped, since a client that still sends it may miss the answer.
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxLLMBody))
+		http.Error(w, "the workspace has too many large requests under way", http.StatusTooManyRequests)
+		return
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		w.Header().Set("Connection", "close")
+		g.refuseLLM(w, rec, refusal{http.StatusRequestTimeout, "the request's body did not come in " + g.conf.LLMBodyTimeout.String()})
+		return
+	case err != nil:
 		g.refuseLLM(w, rec, refusal{http.StatusBadRequest, "the request's body could not be read"})
 		return
 	}
-	if len(body) > maxLLMBody {
-		g.refuseLLM(w, rec, refusal{http.StatusRequestEntityTooLarge, "the request's body is above " + strconv.Itoa(maxLLMBody) + " bytes"})
-		return
-	}
+	defer held.free()
+	body := held.b
 	mu := core.Use{Workspace: ws.ID, Secret: b.Secret}
 	var fallbacks []string
 	rec.model, fallbacks, err = modelsOf(body)
@@ -139,11 +152,12 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		g.refuseLLM(w, rec, refusal{http.StatusBadRequest, "the path is not one the gateway can send on"})
 		return
 	}
-	req, err := http.NewRequestWithContext(r.Context(), r.Method, up.String(), bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, up.String(), nil)
 	if err != nil {
 		g.refuseLLM(w, rec, refusal{http.StatusBadRequest, "the request could not be sent on"})
 		return
 	}
+	held.putIn(req)
 	req.Header = r.Header.Clone()
 	for _, h := range append(append(connectionHeaders(r.Header), llmHeaders...), "Accept-Encoding") {
 		req.Header.Del(h)
@@ -163,12 +177,17 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		now, ok := ws.LLMBinding(name)
 		return ok && now.Secret == b.Secret && now.Hosts[0] == to
 	}
+	if !g.binds(c, ws, b) {
+		g.refuseLLM(w, rec, unbound)
+		return
+	}
 	if !c.to(to.Name(), to.Port(), nil, bound) {
 		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the workspace no longer binds the secret"})
 		return
 	}
 	defer c.nowhere()
 	resp, err := g.conf.LLMClient.Do(req)
+	held.freeSent()
 	if err != nil {
 		g.meter.Count(mu, rec.model, now, 0, 0)
 		g.metrics.LLM(mu, rec.model, 0, 0)

@@ -9,6 +9,7 @@ import (
 	"iter"
 	"maps"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -143,6 +144,15 @@ func (w Workspace) LLMBinding(name string) (Binding, bool) {
 	}
 	return Binding{}, false
 }
+
+// Binds reports whether w binds b, the same in every field.
+func (w Workspace) Binds(b Binding) bool {
+	same := func(o Binding) bool { return reflect.DeepEqual(o, b) }
+	return slices.ContainsFunc(w.Bindings, same) || slices.ContainsFunc(w.LLM, same)
+}
+
+// Equal reports whether r and o are the same rules.
+func (r Rules) Equal(o Rules) bool { return reflect.DeepEqual(r, o) }
 
 // Intercepts reports whether one of w's intercepted destinations matches host and port.
 func (w Workspace) Intercepts(host string, port uint16) bool {

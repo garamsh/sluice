@@ -143,9 +143,10 @@ func TestHeld_EveryWorkspaceTogetherLeavesTheGatewayFilesOfItsOwn(t *testing.T) 
 	const wsC = "cccccccccccccccc"
 	third := netip.MustParseAddr("127.0.0.3")
 	require.NoError(t, f.gw.SetTable(with(table(), egressapi.Workspace{ID: wsB, Source: second}, egressapi.Workspace{ID: wsC, Source: third})))
+	var last net.Conn
 	for id, from := range map[string]netip.Addr{workspaceID: loopback, wsB: second} {
 		for range 5 {
-			dialFrom(t, from, f.gatewayAddr())
+			last = dialFrom(t, from, f.gatewayAddr())
 		}
 		f.waitHeld(id, 5)
 		assert.True(t, ended(t, dialFrom(t, from, f.gatewayAddr())), "a workspace holds no more than half")
@@ -154,6 +155,10 @@ func TestHeld_EveryWorkspaceTogetherLeavesTheGatewayFilesOfItsOwn(t *testing.T) 
 	assert.True(t, ended(t, dialFrom(t, third, f.gatewayAddr())))
 	lines := f.log.lines(t)
 	assert.Equal(t, "the gateway holds as many connections as its file limit allows", lines[len(lines)-1]["reason"])
+	require.NoError(t, last.Close())
+	require.Eventually(t, func() bool { return f.held(workspaceID)+f.held(wsB) == 9 }, 5*time.Second, 5*time.Millisecond)
+	dialFrom(t, third, f.gatewayAddr())
+	f.waitHeld(wsC, 1) // in the place of the one that closed
 }
 
 // gatewayDir is set in the process TestControlAPI_... runs itself as: the directory of its sockets.
@@ -292,7 +297,7 @@ func TestHeld_EndsOnlyAConnectionThatCarriesNothing(t *testing.T) {
 		near func(net.Conn, *bufio.Reader) bool
 		want bool
 	}{
-		"neither side sends": {func(c net.Conn) { _, _ = io.Copy(io.Discard, c) },
+		"neither side sends, nor heeds the other's end": {func(net.Conn) { <-t.Context().Done() },
 			func(_ net.Conn, r *bufio.Reader) bool { _, err := r.ReadByte(); return err == nil }, false},
 		"the destination alone sends": {func(c net.Conn) { streams(c) },
 			func(_ net.Conn, r *bufio.Reader) bool { n, _ := io.Copy(io.Discard, r); return n == beats }, true},

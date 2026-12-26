@@ -51,6 +51,21 @@ func ParseDestination(s string) (Destination, error) {
 	return d, nil
 }
 
+// parseInternal takes a destination of a workspace's Internal: one ParseDestination takes that names
+// its port and has no "*.".
+func parseInternal(s string) (Destination, error) {
+	d, err := ParseDestination(s)
+	switch {
+	case err != nil:
+		return Destination{}, err
+	case d.wildcard:
+		return Destination{}, fmt.Errorf("%q is led by \"*.\": an internal destination is one name", s)
+	case !strings.Contains(s, ":"):
+		return Destination{}, fmt.Errorf("%q names no port", s)
+	}
+	return d, nil
+}
+
 // Matches reports whether a request for host and port goes to d: the port is d's, and host is a
 // lowercase DNS name that is d's name or, for a wildcard, a name one or more labels below it. A
 // caller lowercases the name it was sent, since DNS names are compared without case.

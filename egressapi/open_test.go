@@ -93,7 +93,7 @@ func TestRulesOpen_OpensOnlyWithTheKeyAndTheFieldsTheValueWasSealedWith(t *testi
 	ref := egressapi.SecretRef{Caller: "alice", Name: "llm"}
 	given := sealTo(t, pub, egressapi.Secret{SecretRef: ref, Hosts: []string{"api.example.com", "*.example.org"}}, "sk-live", "")
 	table := func(s egressapi.Secret) egressapi.Table {
-		return egressapi.Table{Listen: netip.MustParseAddr("10.88.0.1"),
+		return egressapi.Table{Listen: netip.MustParseAddr("10.88.0.1"), WorkspacePrefixes: []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16")},
 			Workspaces: []egressapi.Workspace{{ID: "w", Source: netip.MustParseAddr("10.88.0.2"), Hosts: []string{"api.example.com"},
 				Bindings: []egressapi.Binding{{Placeholder: "KEY", Secret: s.SecretRef}}}},
 			Secrets: []egressapi.Secret{s}}
@@ -155,7 +155,7 @@ func TestRulesOpen_LacksAValueOrClientSecretThatDoesNotCheckAndOpensEachSecretOn
 	fixed := egressapi.SecretRef{Caller: "alice", Name: "fixed"}
 	app := egressapi.SecretRef{Caller: "alice", Name: "app"}
 	drive := egressapi.SecretRef{Caller: "alice", Name: "drive"}
-	table := egressapi.Table{Listen: netip.MustParseAddr("10.88.0.1"),
+	table := egressapi.Table{Listen: netip.MustParseAddr("10.88.0.1"), WorkspacePrefixes: []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16")},
 		Workspaces: []egressapi.Workspace{
 			{ID: "a", Source: netip.MustParseAddr("10.88.0.2"), Bindings: []egressapi.Binding{{Placeholder: "A", Secret: fixed}}},
 			{ID: "b", Source: netip.MustParseAddr("10.88.0.3"), Bindings: []egressapi.Binding{{Placeholder: "B", Secret: fixed}}},

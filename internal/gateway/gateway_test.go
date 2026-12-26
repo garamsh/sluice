@@ -34,10 +34,10 @@ import (
 // them as in production; the injected dialer then carries an admitted one to an upstream on
 // loopback.
 var (
-	publicAddr  = netip.MustParseAddr("192.0.2.10")
-	publicAddr2 = netip.MustParseAddr("192.0.2.11")
+	publicAddr  = netip.MustParseAddr("93.184.215.10")
+	publicAddr2 = netip.MustParseAddr("93.184.215.11")
 	machineAddr = netip.MustParseAddr("10.88.0.5")
-	hostAddr    = netip.MustParseAddr("198.51.100.7")
+	hostAddr    = netip.MustParseAddr("93.184.215.7")
 	loopback    = netip.MustParseAddr("127.0.0.1")
 )
 
@@ -187,7 +187,7 @@ func newFixtureIn(t *testing.T, state string, with ...func(*gateway.Config)) *fi
 			var d net.Dialer
 			return d.DialContext(ctx, "tcp", target)
 		},
-		HostAddrs: func() ([]netip.Addr, error) { return []netip.Addr{hostAddr}, nil },
+		HostAddrs: func() ([]netip.Prefix, error) { return []netip.Prefix{netip.PrefixFrom(hostAddr, 29)}, nil },
 		Keys: func() (map[string]*ecdh.PrivateKey, []error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -250,12 +250,20 @@ func echo(l net.Listener) {
 	}
 }
 
+// workspacePrefixes hold the tests' own connections, from loopback, and machineAddr; clusterRange is
+// a public range the tests' caller gives as its own.
+var (
+	workspacePrefixes = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("10.88.0.0/16")}
+	clusterRange      = netip.MustParsePrefix("34.118.224.0/20")
+)
+
 // table is a table whose one workspace is the tests' own connections, from loopback.
 func table(hosts ...string) egressapi.Table {
 	return egressapi.Table{
-		Listen:     netip.MustParseAddr("10.88.0.1"),
-		Forbidden:  []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16")},
-		Workspaces: []egressapi.Workspace{{ID: workspaceID, Source: loopback, Hosts: hosts}},
+		Listen:            netip.MustParseAddr("10.88.0.1"),
+		WorkspacePrefixes: workspacePrefixes,
+		Forbidden:         []netip.Prefix{clusterRange},
+		Workspaces:        []egressapi.Workspace{{ID: workspaceID, Source: loopback, Hosts: hosts}},
 	}
 }
 
@@ -423,7 +431,7 @@ func TestGateway_RefusesANameThatResolvesOnlyToForbiddenAddresses(t *testing.T) 
 		name string
 		addr netip.Addr
 	}{
-		{"a Machine's address, inside a forbidden prefix", machineAddr},
+		{"a Machine's address, inside a workspace prefix", machineAddr},
 		{"the host's own address", hostAddr},
 		{"loopback", loopback},
 		{"IPv6 loopback", netip.IPv6Loopback()},

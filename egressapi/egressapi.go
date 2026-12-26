@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -33,16 +34,23 @@ const (
 func AuthorityPath(id string) string { return "/v1/workspaces/" + id + "/ca" }
 
 // Table is everything the gateway answers from, set whole: the address it listens on, the host's
-// machine gateway (hostd's --machine-gateway), the prefixes no destination may resolve into (the
-// host's Machine prefixes, the management prefix and the mesh pool), every workspace, and the
-// secrets the workspaces bind. A table whose workspaces are all known by their sockets, as a
+// machine gateway (hostd's --machine-gateway), the prefixes of the caller's own network, every
+// workspace, and the secrets the workspaces bind. No destination is reached at a private or
+// special-purpose address, whatever the table holds, but as Workspace.Internal and an LLM secret
+// open one (sluice ADR 0019).
+//
+// WorkspacePrefixes are the prefixes the workspaces' own addresses are in, on this host and on
+// others, and nothing opens them; each workspace's source is in one of them. Forbidden are the
+// caller's other ranges no destination may resolve into, such as a cluster's Service, Pod and node
+// ranges, a public one among them. A table whose workspaces are all known by their sockets, as a
 // gateway run on its own on a PC holds (mvmd ADR 0124 item 5), needs no listen address, and the gateway
 // then listens on no TCP address.
 type Table struct {
-	Listen     netip.Addr     `json:"listen,omitzero"`
-	Forbidden  []netip.Prefix `json:"forbidden"`
-	Workspaces []Workspace    `json:"workspaces"`
-	Secrets    []Secret       `json:"secrets,omitempty"`
+	Listen            netip.Addr     `json:"listen,omitzero"`
+	WorkspacePrefixes []netip.Prefix `json:"workspacePrefixes,omitempty"`
+	Forbidden         []netip.Prefix `json:"forbidden"`
+	Workspaces        []Workspace    `json:"workspaces"`
+	Secrets           []Secret       `json:"secrets,omitempty"`
 }
 
 // Workspace is one workspace the gateway carries connections for: its id (a Machine's id in
@@ -52,6 +60,13 @@ type Table struct {
 // sockets, Socket for the proxy and LLMSocket for the LLM listener, as a desktop bot's do on a PC,
 // where every bot's address is loopback (mvmd ADR 0124 item 5): a workspace names the one or the
 // other, never both.
+//
+// Internal are the destinations, each "<name>:<port>" with its port named and no "*.", that may be
+// at a private address, on a network an interface of the gateway's host is in, or in one of the
+// table's forbidden prefixes. One opens such an address only to
+// this workspace, and only when Hosts names the same name and port exactly; it opens no loopback,
+// link-local, metadata, unspecified or multicast address, none of the gateway's host's own and none
+// in the table's workspacePrefixes (sluice ADR 0019).
 //
 // Sandbox and Principal are what the gateway tells the token broker the workspace is, when it asks
 // for a ProviderBroker secret's token (sluice ADR 0008, mvmd ADR 0174 item 2): on a cluster, the
@@ -63,6 +78,7 @@ type Workspace struct {
 	Socket    string     `json:"socket,omitempty"`
 	LLMSocket string     `json:"llmSocket,omitempty"`
 	Hosts     []string   `json:"hosts"`
+	Internal  []string   `json:"internal,omitempty"`
 	Bindings  []Binding  `json:"bindings,omitempty"`
 	Sandbox   *Sandbox   `json:"sandbox,omitempty"`
 	Principal string     `json:"principal,omitempty"`
@@ -124,9 +140,10 @@ type ErrorAnswer struct {
 
 // Rules is a table that checked, in the form the gateway answers connections from.
 type Rules struct {
-	listen    netip.Addr
-	forbidden []netip.Prefix
-	bySource  map[netip.Addr]Allowed
+	listen     netip.Addr
+	workspaces []netip.Prefix
+	forbidden  []netip.Prefix
+	bySource   map[netip.Addr]Allowed
 	// bySocket holds the workspaces known by their sockets, by the path of their proxy socket, and
 	// llmSockets the path of each one's proxy socket by the path of its LLM socket.
 	bySocket   map[string]Allowed
@@ -135,7 +152,8 @@ type Rules struct {
 	secrets map[SecretRef]Secret
 }
 
-// Allowed is what one workspace may reach: its id, its destinations, the destinations among them
+// Allowed is what one workspace may reach: its id, its destinations, those that may be at an internal
+// address, the destinations among them
 // that a secret it binds may be put in for, which a CA made for it permits (mvmd ADR 0081 item 13), the
 // placeholders it binds, and apart from those the placeholders it binds to an LLM secret, which
 // only the LLM listener puts in and whose hosts are not intercepted (mvmd ADR 0111).
@@ -150,6 +168,7 @@ type Allowed struct {
 	Sandbox      Sandbox
 	Principal    string
 	Destinations []Destination
+	Internal     []Destination
 	Intercepted  []Destination
 	Bindings     []Bound
 	LLM          []Bound
@@ -168,7 +187,9 @@ func (a Allowed) LLMBinding(name string) (Bound, bool) {
 
 // Check returns the rules of t, or refuses t whole: a listen address that is not IPv4 or is
 // unspecified, multicast or the broadcast address, or none while a workspace names a source; a
-// prefix that is not in its masked form; a workspace whose id is not a DNS label, that names
+// prefix that is not in its masked form; a workspace whose source is in none of the
+// workspacePrefixes, or whose internal destinations are more than MaxHosts or one of them not
+// "<name>:<port>"; a workspace whose id is not a DNS label, that names
 // neither a source address nor both its sockets, or a source and a socket, whose source address is
 // not IPv4 or IPv6 in its own form or is unspecified or multicast, whose socket checkSocket
 // refuses, whose hosts are more than MaxHosts or one of them not a destination, or whose Sandbox or
@@ -184,16 +205,17 @@ func (t Table) Check() (Rules, error) {
 			return Rules{}, fmt.Errorf("the listen address %v is not one address of the host", t.Listen)
 		}
 	}
-	for i, p := range t.Forbidden {
-		if !p.IsValid() || p != p.Masked() {
-			return Rules{}, fmt.Errorf("forbidden[%d] %v is not a prefix in its masked form", i, p)
-		}
+	if err := checkPrefixes("workspacePrefixes", t.WorkspacePrefixes); err != nil {
+		return Rules{}, err
+	}
+	if err := checkPrefixes("forbidden", t.Forbidden); err != nil {
+		return Rules{}, err
 	}
 	secrets, err := checkSecrets(t.Secrets)
 	if err != nil {
 		return Rules{}, err
 	}
-	r := Rules{listen: t.Listen, forbidden: t.Forbidden, bySource: make(map[netip.Addr]Allowed, len(t.Workspaces)),
+	r := Rules{listen: t.Listen, workspaces: t.WorkspacePrefixes, forbidden: t.Forbidden, bySource: make(map[netip.Addr]Allowed, len(t.Workspaces)),
 		bySocket: map[string]Allowed{}, llmSockets: map[string]string{}, secrets: make(map[SecretRef]Secret, len(t.Secrets))}
 	for _, s := range t.Secrets {
 		r.secrets[s.SecretRef] = s
@@ -208,6 +230,8 @@ func (t Table) Check() (Rules, error) {
 			return Rules{}, fmt.Errorf("workspaces[%d]: the id %q is another workspace's", i, w.ID)
 		case len(w.Hosts) > MaxHosts:
 			return Rules{}, fmt.Errorf("workspaces[%d]: names more than %d hosts", i, MaxHosts)
+		case len(w.Internal) > MaxHosts:
+			return Rules{}, fmt.Errorf("workspaces[%d]: names more than %d internal destinations", i, MaxHosts)
 		}
 		if err := w.checkKnownBy(paths); err != nil {
 			return Rules{}, fmt.Errorf("workspaces[%d]: %w", i, err)
@@ -218,6 +242,9 @@ func (t Table) Check() (Rules, error) {
 		if w.Source.IsValid() {
 			if !t.Listen.IsValid() {
 				return Rules{}, fmt.Errorf("workspaces[%d] names a source and the table no listen address", i)
+			}
+			if !slices.ContainsFunc(t.WorkspacePrefixes, func(p netip.Prefix) bool { return p.Contains(w.Source) }) {
+				return Rules{}, fmt.Errorf("workspaces[%d]: the source %v is in none of the workspacePrefixes", i, w.Source)
 			}
 			if _, taken := r.bySource[w.Source]; taken {
 				return Rules{}, fmt.Errorf("workspaces[%d]: the source %v is another workspace's", i, w.Source)
@@ -233,6 +260,13 @@ func (t Table) Check() (Rules, error) {
 				return Rules{}, fmt.Errorf("workspaces[%d].hosts[%d]: %w", i, j, err)
 			}
 			a.Destinations = append(a.Destinations, d)
+		}
+		for j, s := range w.Internal {
+			d, err := parseInternal(s)
+			if err != nil {
+				return Rules{}, fmt.Errorf("workspaces[%d].internal[%d]: %w", i, j, err)
+			}
+			a.Internal = append(a.Internal, d)
 		}
 		bound, err := checkBindings(w.Bindings, secrets)
 		if err != nil {
@@ -252,6 +286,17 @@ func (t Table) Check() (Rules, error) {
 		r.put(a, w.Source)
 	}
 	return r, nil
+}
+
+// checkPrefixes refuses a prefix of ps, the table's field name, that is not in its masked form or
+// that is of IPv4 addresses mapped into IPv6, which would hold no address: each is checked as IPv4.
+func checkPrefixes(name string, ps []netip.Prefix) error {
+	for i, p := range ps {
+		if !p.IsValid() || p != p.Masked() || p.Addr().Is4In6() {
+			return fmt.Errorf("%s[%d] %v is not an IPv4 or IPv6 prefix in its masked form", name, i, p)
+		}
+	}
+	return nil
 }
 
 // checkKnownBy refuses a workspace that names neither a source nor both its sockets, or a source
@@ -408,7 +453,10 @@ func (r Rules) open(b Bound, open Opener) Bound {
 // address.
 func (r Rules) Listen() netip.Addr { return r.listen }
 
-// Forbidden returns the prefixes no destination may resolve into.
+// WorkspacePrefixes returns the prefixes the workspaces' own addresses are in.
+func (r Rules) WorkspacePrefixes() []netip.Prefix { return r.workspaces }
+
+// Forbidden returns the caller's other ranges no destination may resolve into.
 func (r Rules) Forbidden() []netip.Prefix { return r.forbidden }
 
 // Workspaces returns how many workspaces the rules hold, by source address and by socket.

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -84,8 +85,9 @@ func TestDestination_Matches(t *testing.T) {
 
 func validTable() egressapi.Table {
 	return egressapi.Table{
-		Listen:    netip.MustParseAddr("10.88.0.1"),
-		Forbidden: []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16"), netip.MustParsePrefix("fd00::/8")},
+		Listen:            netip.MustParseAddr("10.88.0.1"),
+		WorkspacePrefixes: []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16")},
+		Forbidden:         []netip.Prefix{netip.MustParsePrefix("10.96.0.0/12"), netip.MustParsePrefix("fd00::/8")},
 		Workspaces: []egressapi.Workspace{
 			{ID: "0123456789abcdef", Source: netip.MustParseAddr("10.88.0.2"), Hosts: []string{"api.example.com", "*.github.com:22"},
 				Bindings: []egressapi.Binding{{Placeholder: "GH_TOKEN", Secret: egressapi.SecretRef{Caller: "alice", Name: "github"}}}},
@@ -99,6 +101,7 @@ func TestTable_CheckReturnsTheRulesOfAValidTable(t *testing.T) {
 	r, err := validTable().Check()
 	require.NoError(t, err)
 	assert.Equal(t, netip.MustParseAddr("10.88.0.1"), r.Listen())
+	assert.Equal(t, validTable().WorkspacePrefixes, r.WorkspacePrefixes())
 	assert.Equal(t, validTable().Forbidden, r.Forbidden())
 	assert.Equal(t, 2, r.Workspaces())
 
@@ -117,6 +120,18 @@ func TestTable_CheckReturnsTheRulesOfAValidTable(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestTable_CheckTakesAWorkspacesInternalDestinations(t *testing.T) {
+	tb := validTable()
+	tb.Workspaces[0].Internal = []string{"api.example.com:443", "tools.example.org:8443"}
+	r, err := tb.Check()
+	require.NoError(t, err, "one its hosts do not name is no fault of the table's")
+	a, _ := r.Lookup(tb.Workspaces[0].Source)
+	require.Len(t, a.Internal, 2)
+	assert.Equal(t, "tools.example.org:8443", a.Internal[1].String())
+	b, _ := r.Lookup(tb.Workspaces[1].Source)
+	assert.Empty(t, b.Internal, "and none is another workspace's")
+}
+
 func TestTable_CheckRefusesATableWhole(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -127,7 +142,17 @@ func TestTable_CheckRefusesATableWhole(t *testing.T) {
 		{"an unspecified listen address", func(t *egressapi.Table) { t.Listen = netip.IPv4Unspecified() }},
 		{"a multicast listen address", func(t *egressapi.Table) { t.Listen = netip.MustParseAddr("224.0.0.1") }},
 		{"the broadcast listen address", func(t *egressapi.Table) { t.Listen = netip.MustParseAddr("255.255.255.255") }},
-		{"an unmasked prefix", func(t *egressapi.Table) { t.Forbidden[0] = netip.MustParsePrefix("10.88.0.1/16") }},
+		{"an unmasked prefix", func(t *egressapi.Table) { t.Forbidden[0] = netip.MustParsePrefix("10.96.0.1/12") }},
+		{"a prefix of IPv4 addresses mapped into IPv6", func(t *egressapi.Table) { t.Forbidden[0] = netip.MustParsePrefix("::ffff:10.96.0.0/108") }},
+		{"an unmasked workspace prefix", func(t *egressapi.Table) { t.WorkspacePrefixes[0] = netip.MustParsePrefix("10.88.0.1/16") }},
+		{"a source outside the workspace prefixes", func(t *egressapi.Table) { t.Workspaces[1].Source = netip.MustParseAddr("10.89.0.3") }},
+		{"no workspace prefix for a source", func(t *egressapi.Table) { t.WorkspacePrefixes = nil }},
+		{"an internal wildcard", func(t *egressapi.Table) { t.Workspaces[0].Internal = []string{"*.example.com:443"} }},
+		{"an internal destination with no port", func(t *egressapi.Table) { t.Workspaces[0].Internal = []string{"api.example.com"} }},
+		{"an internal address", func(t *egressapi.Table) { t.Workspaces[0].Internal = []string{"10.96.0.10:443"} }},
+		{"too many internal destinations", func(t *egressapi.Table) {
+			t.Workspaces[0].Internal = slices.Repeat([]string{"api.example.com:443"}, egressapi.MaxHosts+1)
+		}},
 		{"an invalid prefix", func(t *egressapi.Table) { t.Forbidden[0] = netip.Prefix{} }},
 		{"an id that is no label", func(t *egressapi.Table) { t.Workspaces[1].ID = "Not a label" }},
 		{"an empty id", func(t *egressapi.Table) { t.Workspaces[1].ID = "" }},
@@ -255,7 +280,7 @@ func TestTable_CheckInterceptsWhatTheWorkspaceAndASecretItBindsBothAllow(t *test
 	alice := egressapi.SecretRef{Caller: "alice", Name: "tokens"}
 	unbound := egressapi.SecretRef{Caller: "alice", Name: "unbound"}
 	table := egressapi.Table{
-		Listen: netip.MustParseAddr("10.88.0.1"),
+		Listen: netip.MustParseAddr("10.88.0.1"), WorkspacePrefixes: []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16")},
 		Workspaces: []egressapi.Workspace{
 			{ID: "bound", Source: netip.MustParseAddr("10.88.0.2"),
 				Hosts:    []string{"api.example.com", "*.github.com", "*.example.org", "git.example.net:22", "www.example.com", "plain.example.net"},
@@ -293,7 +318,7 @@ func TestTable_CheckInterceptsWhatTheWorkspaceAndASecretItBindsBothAllow(t *test
 func TestTable_CheckCarriesEachBindingWithItsSecret(t *testing.T) {
 	gh := egressapi.SecretRef{Caller: "alice", Name: "github"}
 	table := egressapi.Table{
-		Listen: netip.MustParseAddr("10.88.0.1"),
+		Listen: netip.MustParseAddr("10.88.0.1"), WorkspacePrefixes: []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16")},
 		Workspaces: []egressapi.Workspace{{ID: "bound", Source: netip.MustParseAddr("10.88.0.2"), Hosts: []string{"api.github.com"},
 			Bindings: []egressapi.Binding{{Placeholder: "GH_TOKEN", Secret: gh}}}},
 		Secrets: []egressapi.Secret{{SecretRef: gh, Hosts: []string{"api.github.com"}, Sealed: sealedForm, KeyID: keyID, Query: true}},
@@ -339,7 +364,7 @@ func TestTable_CheckCarriesAGitHubAppSecretWithItsAPI(t *testing.T) {
 		"https://ghe.example.com/api/v3/": "https://ghe.example.com/api/v3",
 	} {
 		table := egressapi.Table{
-			Listen: netip.MustParseAddr("10.88.0.1"),
+			Listen: netip.MustParseAddr("10.88.0.1"), WorkspacePrefixes: []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16")},
 			Workspaces: []egressapi.Workspace{{ID: "bound", Source: netip.MustParseAddr("10.88.0.2"), Hosts: []string{"api.github.com"},
 				Bindings: []egressapi.Binding{{Placeholder: "GH_TOKEN", Secret: gh}}}},
 			Secrets: []egressapi.Secret{{SecretRef: gh, Hosts: []string{"api.github.com"}, Sealed: sealedForm, KeyID: keyID, Provider: egressapi.ProviderGitHubApp,
@@ -368,7 +393,7 @@ func TestTable_CheckCarriesAnOAuthRefreshSecretAndPrintsNoClientSecret(t *testin
 			o.SealedClientSecret = sealedForm
 		}
 		table := egressapi.Table{
-			Listen: netip.MustParseAddr("10.88.0.1"),
+			Listen: netip.MustParseAddr("10.88.0.1"), WorkspacePrefixes: []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16")},
 			Workspaces: []egressapi.Workspace{{ID: "bound", Source: netip.MustParseAddr("10.88.0.2"), Hosts: []string{"api.example.com"},
 				Bindings: []egressapi.Binding{{Placeholder: "DRIVE_TOKEN", Secret: ref}}}},
 			Secrets: []egressapi.Secret{{SecretRef: ref, Hosts: []string{"api.example.com"}, Sealed: sealedForm, KeyID: keyID, Provider: egressapi.ProviderOAuthRefresh, OAuth: &o}},
@@ -395,7 +420,7 @@ func TestTable_CheckKeepsAnLLMBindingApartAndInterceptsNoneOfItsHosts(t *testing
 		LLM: &egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m-a"}, Limits: egressapi.LLMLimits{RequestsPerMinute: 5}}}
 	table := func(secret egressapi.SecretRef) egressapi.Table {
 		return egressapi.Table{
-			Listen: netip.MustParseAddr("10.88.0.1"),
+			Listen: netip.MustParseAddr("10.88.0.1"), WorkspacePrefixes: []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16")},
 			Workspaces: []egressapi.Workspace{{ID: "bound", Source: netip.MustParseAddr("10.88.0.2"), Hosts: []string{"api.anthropic.com"},
 				Bindings: []egressapi.Binding{{Placeholder: "LLM_TOKEN", Secret: secret}}}},
 			Secrets: []egressapi.Secret{llm, {SecretRef: fixed, Hosts: []string{"api.anthropic.com"}, Sealed: sealedForm, KeyID: keyID}},
@@ -423,7 +448,7 @@ func TestTable_CheckKeepsAnLLMBindingApartAndInterceptsNoneOfItsHosts(t *testing
 func TestTable_CheckCarriesAnLLMSecretsPathPrefixToItsBinding(t *testing.T) {
 	claude := egressapi.SecretRef{Caller: "alice", Name: "claude"}
 	tb := egressapi.Table{
-		Listen: netip.MustParseAddr("10.88.0.1"),
+		Listen: netip.MustParseAddr("10.88.0.1"), WorkspacePrefixes: []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16")},
 		Workspaces: []egressapi.Workspace{{ID: "bound", Source: netip.MustParseAddr("10.88.0.2"), Hosts: []string{"api.anthropic.com"},
 			Bindings: []egressapi.Binding{{Placeholder: "LLM_TOKEN", Secret: claude}}}},
 		Secrets: []egressapi.Secret{{SecretRef: claude, Hosts: []string{"api.anthropic.com"}, PathPrefix: "/v1/", Sealed: sealedForm, KeyID: keyID,
@@ -478,7 +503,7 @@ func TestTable_CheckCarriesAnLLMSecretsBasePathAndKeyHeaderAndRefusesOnesNotOfTh
 	claude := egressapi.SecretRef{Caller: "alice", Name: "claude"}
 	with := func(basePath, keyHeader string) egressapi.Table {
 		return egressapi.Table{
-			Listen: netip.MustParseAddr("10.88.0.1"),
+			Listen: netip.MustParseAddr("10.88.0.1"), WorkspacePrefixes: []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16")},
 			Workspaces: []egressapi.Workspace{{ID: "bound", Source: netip.MustParseAddr("10.88.0.2"), Hosts: []string{"models.example"},
 				Bindings: []egressapi.Binding{{Placeholder: "LLM_TOKEN", Secret: claude}}}},
 			Secrets: []egressapi.Secret{{SecretRef: claude, Hosts: []string{"models.example"}, Sealed: sealedForm, KeyID: keyID,

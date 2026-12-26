@@ -15,6 +15,7 @@ Checked by reading garamsh/mvmd at commit 11342c2d6d5e33e6627001ea1cb349ca23b7ac
 - Clients
 - Call a model API with an API key
 - Run the gateway on its own
+- Change a caller that sets the table itself
 - Read what the gateway did
 - Take ports 80 and 443 without the proxy
 - Show the token broker the cluster's SVID
@@ -24,7 +25,7 @@ Checked by reading garamsh/mvmd at commit 11342c2d6d5e33e6627001ea1cb349ca23b7ac
 - **The gateway's package and unit.** `sluice` is installed with `mvm-hostd`, which depends on it ([install.md](https://github.com/garamsh/mvmd/blob/dev/docs/operations/install.md), step 2). `mvm-hostd.service` wants `sluice.service`, so starting hostd starts it, and `systemctl is-active sluice` prints `active`.
 - **`--machine-gateway`** in `MVM_HOSTD_ARGS`, set to mvmd's `network.ipv4_gateway` ([install.md](https://github.com/garamsh/mvmd/blob/dev/docs/operations/install.md), step 5). The gateway listens there, on port 3128. Without the flag hostd refuses a Machine's create with 501 and names the flag. `mvmctl setup single-host` sets it from the template ([naru/set-up-a-single-host.md](https://github.com/garamsh/mvmd/blob/dev/docs/operations/naru/set-up-a-single-host.md)).
 - **`--management-prefix`** on a host that serves other people's Machines. With it, hostd's table `inet naru` admits a Machine's own address at the gateway's port and drops everything else there, host processes included. Without it, which is single-host mode, the port is open to the host's processes and to the LAN wherever it routes to the gateway's address. The gateway still forwards nothing for them, since no workspace has their source address ([naru/host.md](https://github.com/garamsh/mvmd/blob/dev/docs/architecture/naru/host.md) §The egress gateway).
-- **`--forbidden-prefix`** for each prefix of the host's LAN on such a host ([install.md](https://github.com/garamsh/mvmd/blob/dev/docs/operations/install.md) §Keep Machines off the host's LAN). The gateway refuses a name that resolves into one of them, or into a Machine prefix, the management prefix or orch's mesh ([egress.md](../architecture/egress.md) §Destinations).
+- **`--forbidden-prefix`** for each prefix of the host's LAN on such a host ([install.md](https://github.com/garamsh/mvmd/blob/dev/docs/operations/install.md) §Keep Machines off the host's LAN). The gateway refuses a name that resolves into one of them, or into a Machine prefix, the management prefix or orch's mesh, and every private address whether or not a prefix names it ([egress.md](../architecture/egress.md) §The address check).
 - **The destinations' CAs in the host's trust store.** The gateway verifies a destination's certificate against the host's trust store before it puts a secret in, and answers 502 when it does not verify. hostd copies the host's roots into each Machine's CA bundle when it creates the Machine. A destination with a private CA needs that CA installed on the host before the Machine is created. On Debian, put it in `/usr/local/share/ca-certificates/<name>.crt` and run `update-ca-certificates`. Then run `systemctl restart sluice`, because Go's `crypto/x509` reads the system roots once per process (`systemRootsPool` in `src/crypto/x509/root.go`, Go 1.27.4).
 
 ## The gateway key
@@ -168,7 +169,7 @@ On a PC there is no hostd: garam starts `sluice` as the user's process and sets 
 
    ```
    curl --unix-socket ~/.local/state/egress/sock/control -X PUT http://egress/v1/table --data-binary @- <<'EOF'
-   {"forbidden":["192.168.0.0/16"],
+   {"forbidden":[],
     "workspaces":[
      {"id":"bot-a","socket":"/home/u/.local/state/egress/sock/a.proxy","llmSocket":"/home/u/.local/state/egress/sock/a.llm",
       "hosts":["api.github.com"],"bindings":[{"placeholder":"GH_TOKEN_a81f","secret":{"caller":"u","name":"github"}}]},
@@ -180,7 +181,7 @@ On a PC there is no hostd: garam starts `sluice` as the user's process and sets 
 
    A secret may also name `pathPrefix`, such as `"pathPrefix":"/repos/u/"`, to be put in only for the requests on its hosts whose path is under it; the seal binds it ([egress.md](../architecture/egress.md) §Where a secret is put in, [ADR 0002](../architecture/adr/0002-a-secret-is-put-in-only-for-its-hosts-and-the-paths-under-its-path-prefix-which-the-seal-binds-only-when-the-secret-names-one.md)). An `llm` secret may name one too, which the LLM listener applies to the path it sends: the one after `/llm/<secret>`, below the secret's `llm.basePath` when it states one.
 
-   It answers 204 once it has made each new socket, mode 0600, and closed the sockets of bots the table no longer holds; 400 for a table that does not check, such as a workspace with both a source and a socket or one socket alone, or a socket path the table before gave another bot; and 503 when a socket cannot be made, keeping the table it had. `forbidden` lists the prefixes no destination may resolve into, such as the PC's LAN; loopback and the PC's own addresses are refused anyway.
+   It answers 204 once it has made each new socket, mode 0600, and closed the sockets of bots the table no longer holds; 400 for a table that does not check, such as a workspace with both a source and a socket or one socket alone, or a socket path the table before gave another bot; and 503 when a socket cannot be made, keeping the table it had. Private addresses, loopback, the PC's own and the networks its interfaces are in, IPv6's among them, are refused with an empty `forbidden`, which lists public ranges to refuse beside them, such as the outer address of the PC's router. A service on the PC's LAN that a bot may reach is in that workspace's `hosts` and its `internal` both, such as `"hosts":["wiki.home.arpa"],"internal":["wiki.home.arpa:443"]`.
 6. **Give each bot its CA and its sockets.** `GET /v1/workspaces/{id}/ca` answers, in PEM, the CA of a bot that binds a secret, which the bot trusts for the hosts the gateway opens TLS for:
 
    ```
@@ -190,6 +191,16 @@ On a PC there is no hostd: garam starts `sluice` as the user's process and sets 
    The bot's proxy is its `socket`, and its model API's base URL `http://egress/llm/<secret>/` over its `llmSocket` ([Call a model API with an API key](#call-a-model-api-with-an-api-key)). The sandbox around the bot lets it reach its own two sockets and nothing else of these directories, which is garam's to do (mvmd ADR 0124 item 6).
 
 The gateway logs to its standard error, one line per tunnel, request and refusal as [below](#read-what-the-gateway-did), with `socket=<path>` in place of the source address.
+
+## Change a caller that sets the table itself
+
+What such a program, a desktop app or a node agent, changes when it takes the release with [ADR 0019](../architecture/adr/0019-the-gateway-refuses-every-address-that-is-not-public-and-a-workspaces-named-destination-or-a-model-api-alone-may-be-at-an-internal-one.md). A table without these changes is refused with 400 (item 1) or refuses destinations it carried before (items 2 to 5).
+
+1. **Give `workspacePrefixes`** when any workspace has a `source`: every prefix a workspace's address may be in, on this host and on the others. Take those prefixes out of `forbidden`. A table whose workspaces all have sockets leaves the field out.
+2. **Keep in `forbidden` the other ranges** of the network the gateway stands in, such as a cluster's Service, Pod and node ranges. A public range there needs an entry; a private one is refused with or without it. The networks the host's interfaces are in are refused with nothing listed. List the public addresses that lead to the host and are on none of its interfaces: the one a one-to-one NAT gives it, as a cloud's virtual machine has, and the outer address of the router it is behind.
+3. **List each private service a workspace reaches** in that workspace's `internal`, as `<name>:<port>` with the port written, 443 too, and no `*.`. Name the same destination in its `hosts`: `internal` alone opens nothing, and neither does a wildcard in `hosts`. There is no list for the whole table.
+4. **Expect no way to loopback, link-local, a cloud's metadata service, the host's own addresses or another workspace** through `internal`. A service on the gateway's own host that a workspace needs moves to another address.
+5. **Give a token provider a public address.** A GitHub App's `api` and an OAuth `tokenUrl` at a private address are refused. An `llm` secret's host may be private with nothing listed, and the workspace reaches it at the LLM listener alone.
 
 ## Read what the gateway did
 

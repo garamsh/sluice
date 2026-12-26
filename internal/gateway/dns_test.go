@@ -60,7 +60,7 @@ func (d *dnsFixture) ask(network, name string, qtype uint16) *dns.Msg {
 
 func TestGateway_AnswersDNSForTheNamesAWorkspaceMayReachOverUDPAndTCP(t *testing.T) {
 	d := newDNS(t)
-	d.names["api.example.net"] = []netip.Addr{publicAddr, netip.MustParseAddr("2001:db8::1")}
+	d.names["api.example.net"] = []netip.Addr{publicAddr, netip.MustParseAddr("2606:4700::1")}
 	d.names["x.example.org"] = []netip.Addr{publicAddr2}
 	require.NoError(t, d.gw.SetTable(table("api.example.net:443", "*.example.org:8080")))
 
@@ -72,7 +72,7 @@ func TestGateway_AnswersDNSForTheNamesAWorkspaceMayReachOverUDPAndTCP(t *testing
 
 		r = d.ask(network, "API.example.net", dns.TypeAAAA)
 		require.Len(t, r.Answer, 1, network+": the name is compared without case")
-		assert.Equal(t, "2001:db8::1", r.Answer[0].(*dns.AAAA).AAAA.String())
+		assert.Equal(t, "2606:4700::1", r.Answer[0].(*dns.AAAA).AAAA.String())
 
 		r = d.ask(network, "x.example.org", dns.TypeA)
 		require.Len(t, r.Answer, 1, network+": a wildcard host's names, on whatever port")

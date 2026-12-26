@@ -9,26 +9,28 @@ import (
 	"iter"
 	"maps"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 )
 
-// Rules are the workspaces the gateway answers connections from, the address it listens on and the
-// prefixes no destination may resolve into.
+// Rules are the workspaces the gateway answers connections from, the address it listens on, the
+// prefixes the workspaces' own addresses are in and the caller's other ranges.
 type Rules struct {
-	listen    netip.Addr
-	forbidden []netip.Prefix
-	bySource  map[netip.Addr]Workspace
+	listen     netip.Addr
+	workspaces []netip.Prefix
+	forbidden  []netip.Prefix
+	bySource   map[netip.Addr]Workspace
 	// bySocket holds the workspaces known by their sockets, by the path of their proxy socket, and
 	// llmSockets the path of each one's proxy socket by the path of its LLM socket.
 	bySocket   map[string]Workspace
 	llmSockets map[string]string
 }
 
-// NewRules returns rules that listen at listen, the zero Addr for no TCP address, and forbid
-// forbidden, holding no workspace until Add gives one.
-func NewRules(listen netip.Addr, forbidden []netip.Prefix) Rules {
-	return Rules{listen: listen, forbidden: forbidden, bySource: map[netip.Addr]Workspace{},
+// NewRules returns rules that listen at listen, the zero Addr for no TCP address, whose workspaces'
+// addresses are in workspaces, and that forbid forbidden, holding no workspace until Add gives one.
+func NewRules(listen netip.Addr, workspaces, forbidden []netip.Prefix) Rules {
+	return Rules{listen: listen, workspaces: workspaces, forbidden: forbidden, bySource: map[netip.Addr]Workspace{},
 		bySocket: map[string]Workspace{}, llmSockets: map[string]string{}}
 }
 
@@ -47,8 +49,22 @@ func (r Rules) Add(w Workspace, src netip.Addr) {
 // address.
 func (r Rules) Listen() netip.Addr { return r.listen }
 
-// Forbidden returns the prefixes no destination may resolve into.
-func (r Rules) Forbidden() []netip.Prefix { return r.forbidden }
+// Networks returns what the address check refuses beside the ranges it knows, on a host whose
+// interfaces have the addresses own, each with its network's prefix length: the address the gateway
+// listens at is the host's too.
+func (r Rules) Networks(own []netip.Prefix) Networks {
+	n := Networks{Workspaces: r.workspaces, Forbidden: r.forbidden}
+	for _, p := range own {
+		n.Own = append(n.Own, p.Addr())
+		if network, ok := Neighbours(p); ok {
+			n.Neighbours = append(n.Neighbours, network)
+		}
+	}
+	if r.listen.IsValid() {
+		n.Own = append(n.Own, r.listen)
+	}
+	return n
+}
 
 // Workspaces returns how many workspaces the rules hold, by source address and by socket.
 func (r Rules) Workspaces() int { return len(r.bySource) + len(r.bySocket) }
@@ -92,7 +108,8 @@ func (r Rules) Lookup(src netip.Addr) (Workspace, bool) {
 //
 // Socket and LLMSocket are the paths of the workspace's sockets, empty for a workspace known by its
 // source address. Sandbox and Principal are the workspace's, the zero Sandbox and "" when it names
-// none.
+// none. Internal are the destinations that may be at an internal address, each only when
+// Destinations names it exactly (sluice ADR 0019).
 type Workspace struct {
 	ID           string
 	Socket       string
@@ -100,6 +117,7 @@ type Workspace struct {
 	Sandbox      Sandbox
 	Principal    string
 	Destinations []Destination
+	Internal     []Destination
 	Intercepted  []Destination
 	Bindings     []Binding
 	LLM          []Binding
@@ -142,6 +160,27 @@ func (w Workspace) Permits(host string, port uint16) bool {
 		}
 	}
 	return false
+}
+
+// Reach returns how far host and port may lead w: inside only when w's internal destinations and
+// its destinations both name exactly them, so that no wildcard opens an internal address.
+func (w Workspace) Reach(host string, port uint16) Reach {
+	d := NewDestination(host, false, port)
+	if slices.Contains(w.Internal, d) && slices.Contains(w.Destinations, d) {
+		return ReachInternal
+	}
+	return ReachPublic
+}
+
+// ReachOfName returns the furthest Reach of name on any port, which the DNS listener answers a name
+// by, since a query names no port.
+func (w Workspace) ReachOfName(name string) Reach {
+	for _, d := range w.Internal {
+		if d.name == name && w.Reach(name, d.port) == ReachInternal {
+			return ReachInternal
+		}
+	}
+	return ReachPublic
 }
 
 // PermitsName reports whether one of w's destinations permits name, whatever its port, as the DNS

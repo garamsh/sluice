@@ -51,7 +51,7 @@ func TestMetrics_CountEachCrossingOfThePortUnderTheNamesUnitsAndAttributesOfADR0
 	m.Connection("ws-1", "proxy", "forwarded")
 	m.Connection("ws-1", "dns", "refused")
 	m.SecretUse(u, "api.github.com")
-	m.LLM(u, "m-a", 10, 5)
+	m.LLM(u, "m-a", 10, 5, true)
 
 	at := "model=m-a,secret=alice/claude,workspace=ws-1"
 	assert.Equal(t, map[string]instrument{
@@ -63,6 +63,8 @@ func TestMetrics_CountEachCrossingOfThePortUnderTheNamesUnitsAndAttributesOfADR0
 			map[string]int64{at: 1}},
 		"sluice.llm.tokens": {"{token}", "Tokens a model API reported for the LLM listener's requests, by direction.",
 			map[string]int64{"direction=input," + at: 10, "direction=output," + at: 5}},
+		"sluice.llm.usage.unread": {"{request}", "Requests of the LLM listener whose successful answer's usage was not read whole.",
+			map[string]int64{at: 1}},
 	}, collect(t, reader))
 }
 
@@ -72,6 +74,6 @@ func TestMetrics_MadeFromNoMeterCountWithOneThatRecordsNothing(t *testing.T) {
 	assert.NotPanics(t, func() {
 		m.Connection("ws-1", "proxy", "carried")
 		m.SecretUse(u, "api.github.com")
-		m.LLM(u, "m-a", 1, 1)
+		m.LLM(u, "m-a", 1, 1, true)
 	})
 }

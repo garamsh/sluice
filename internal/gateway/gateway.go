@@ -307,9 +307,9 @@ func New(conf Config) *Gateway {
 // uncounted is the metrics of a gateway given none: it counts nothing.
 type uncounted struct{}
 
-func (uncounted) Connection(string, string, string)  {}
-func (uncounted) SecretUse(core.Use, string)         {}
-func (uncounted) LLM(core.Use, string, int64, int64) {}
+func (uncounted) Connection(string, string, string)        {}
+func (uncounted) SecretUse(core.Use, string)               {}
+func (uncounted) LLM(core.Use, string, int64, int64, bool) {}
 
 // dialChecked connects to addr, a host and port, as the gateway connects for a workspace: resolved
 // once and admitted by the address check for reach. It is how the gateway reaches a token provider,

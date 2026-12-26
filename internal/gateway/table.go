@@ -128,7 +128,7 @@ func recordOf(r core.Record) egressapi.Record {
 	}
 	if u := r.LLMUsage; u != nil {
 		out.LLMUsage = &egressapi.LLMUsage{Workspace: u.Workspace, Secret: refOf(u.Secret), Model: u.Model, Minute: u.Minute,
-			Requests: u.Requests, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, Refused: u.Refused}
+			Requests: u.Requests, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, Refused: u.Refused, UnreadRequests: u.UnreadRequests}
 	}
 	return out
 }

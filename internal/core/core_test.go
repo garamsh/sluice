@@ -209,7 +209,7 @@ func TestMeter_CountsEachMinute(t *testing.T) {
 	now := time.Date(2026, 12, 20, 10, 0, 30, 0, time.UTC)
 	next := now.Add(time.Minute)
 	m.Refuse(u, "m1", now)
-	m.Count(u, "m1", now, 60, 50)
+	m.Count(u, "m1", now, 60, 50, false)
 	m.Refuse(u, "m2", next)
 
 	assert.Empty(t, m.Take(now), "a minute that has not ended is not taken")

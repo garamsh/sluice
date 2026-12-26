@@ -21,6 +21,7 @@ type Metrics struct {
 	secretUses  metric.Int64Counter
 	llmRequests metric.Int64Counter
 	llmTokens   metric.Int64Counter
+	llmUnread   metric.Int64Counter
 }
 
 var _ core.Metrics = (*Metrics)(nil)
@@ -40,6 +41,8 @@ func New(m metric.Meter) *Metrics {
 		metric.WithDescription("Requests the LLM listener sent to a model API with an llm secret's key."))
 	t.llmTokens, _ = m.Int64Counter("sluice.llm.tokens", metric.WithUnit("{token}"),
 		metric.WithDescription("Tokens a model API reported for the LLM listener's requests, by direction."))
+	t.llmUnread, _ = m.Int64Counter("sluice.llm.usage.unread", metric.WithUnit("{request}"),
+		metric.WithDescription("Requests of the LLM listener whose successful answer's usage was not read whole."))
 	return t
 }
 
@@ -57,10 +60,13 @@ func (t *Metrics) SecretUse(u core.Use, host string) {
 }
 
 // LLM counts one request of u's to model and the tokens the model API reported for it.
-func (t *Metrics) LLM(u core.Use, model string, in, out int64) {
+func (t *Metrics) LLM(u core.Use, model string, in, out int64, unread bool) {
 	ws, sec, mod := attribute.String("workspace", u.Workspace), attribute.String("secret", u.Secret.String()), attribute.String("model", model)
 	ctx := context.Background()
 	t.llmRequests.Add(ctx, 1, metric.WithAttributes(ws, sec, mod))
 	t.llmTokens.Add(ctx, in, metric.WithAttributes(ws, sec, mod, attribute.String("direction", "input")))
 	t.llmTokens.Add(ctx, out, metric.WithAttributes(ws, sec, mod, attribute.String("direction", "output")))
+	if unread {
+		t.llmUnread.Add(ctx, 1, metric.WithAttributes(ws, sec, mod))
+	}
 }

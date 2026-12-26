@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 )
 
 // SecretRef names a secret: the caller that owns it and its name among that caller's secrets
@@ -38,7 +39,9 @@ func (v Value) GoString() string { return v.String() }
 type Binding struct {
 	Placeholder string
 	Secret      SecretRef
-	Hosts       []Destination
+	// Paused is the binding's pause, nil for none; an LLM secret's binding alone has one.
+	Paused *Pause
+	Hosts  []Destination
 	// PathPrefix is the secret's path prefix, and empty for every path.
 	PathPrefix string
 	Value      Value
@@ -55,6 +58,20 @@ type Binding struct {
 	// Connection is the app connection of a broker secret, and empty for any other: the gateway
 	// asks the token broker for its token, and Value stays empty.
 	Connection string
+}
+
+// Pause is why a binding's key is not to be used, and until when: always, for a zero Until.
+type Pause struct {
+	Reason string
+	Until  time.Time
+}
+
+// PausedAt returns b's pause, and whether it holds at now.
+func (b Binding) PausedAt(now time.Time) (Pause, bool) {
+	if p := b.Paused; p != nil && (p.Until.IsZero() || now.Before(p.Until)) {
+		return *p, true
+	}
+	return Pause{}, false
 }
 
 // GitHubApp is the App and the installation a GitHub App secret obtains tokens for, and the base

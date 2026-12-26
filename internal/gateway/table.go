@@ -67,6 +67,9 @@ func bindingOf(b egressapi.Bound) core.Binding {
 		Query:       b.Query,
 		Connection:  b.Connection,
 	}
+	if p := b.Paused; p != nil {
+		out.Paused = &core.Pause{Reason: p.Reason, Until: p.Until}
+	}
 	if a := b.GitHubApp; a != nil {
 		out.GitHubApp = &core.GitHubApp{AppID: a.AppID, InstallationID: a.InstallationID, API: a.API}
 	}

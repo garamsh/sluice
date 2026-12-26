@@ -67,6 +67,10 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		g.refuseLLM(w, rec, refusal{http.StatusUnauthorized, "the request carries no placeholder of the binding in x-api-key or Authorization"})
 		return
 	}
+	if pause, ok := b.PausedAt(now); ok {
+		g.refusePaused(w, r, rec, b.LLM.Provider, pause, now)
+		return
+	}
 	if b.Value == "" {
 		g.refuseLLM(w, rec, refusal{http.StatusServiceUnavailable, "the gateway lacks the secret's value: " + b.Lacks})
 		return
@@ -221,6 +225,40 @@ func (r llmRecord) attrs() []any {
 func (g *Gateway) refuseLLM(w http.ResponseWriter, rec llmRecord, r refusal) {
 	g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "refused", "status", r.status, "reason", r.reason)...)
 	http.Error(w, r.reason, r.status)
+}
+
+// refusePaused answers a request for a paused key 429, with the reason in the error body of the
+// model API's provider, Retry-After when the pause ends, and x-should-retry: false, which keeps the
+// providers' SDKs from sending it again at once. The answer goes before the request's body is read;
+// what the client still sends is then dropped, since one cut off while it sends may miss the answer.
+func (g *Gateway) refusePaused(w http.ResponseWriter, r *http.Request, rec llmRecord, provider string, p core.Pause, now time.Time) {
+	reason := "the key is paused: " + p.Reason
+	g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "refused", "status", http.StatusTooManyRequests, "reason", reason)...)
+	detail := map[string]any{"type": "rate_limit_error", "message": reason}
+	answer := map[string]any{"type": "error", "error": detail}
+	if provider == egressapi.LLMOpenAI {
+		detail["param"], detail["code"] = nil, nil
+		answer = map[string]any{"error": detail}
+	}
+	b, err := json.Marshal(answer)
+	if err != nil {
+		panic(err) // Strings and nils alone always marshal.
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Content-Length", strconv.Itoa(len(b)))
+	h.Set("X-Should-Retry", "false")
+	if !p.Until.IsZero() {
+		// Whole seconds, rounded up, so that a client that waits them finds the pause over.
+		h.Set("Retry-After", strconv.FormatInt(int64((p.Until.Sub(now)+time.Second-1)/time.Second), 10))
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.EnableFullDuplex()
+	w.WriteHeader(http.StatusTooManyRequests)
+	_, _ = w.Write(b)
+	_ = rc.Flush()
+	_ = rc.SetReadDeadline(time.Now().Add(g.conf.LLMBodyTimeout))
+	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxLLMBody))
 }
 
 // placeholderOf reports whether r carries placeholder in place of a model API's key: x-api-key, or

@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/garamsh/sluice/sealed"
@@ -18,6 +20,8 @@ const (
 	MaxBindings = 64
 	// MaxPlaceholder is the longest a placeholder may be.
 	MaxPlaceholder = 256
+	// MaxPauseReason is the longest a pause's reason may be, in bytes.
+	MaxPauseReason = 256
 	// MaxValue is the longest a secret's value may be, in bytes: it goes in a header value, which
 	// upstream servers commonly bound at 8 to 16 KiB for the whole header block.
 	MaxValue = 8 << 10
@@ -210,7 +214,9 @@ type GitHubApp struct {
 type Bound struct {
 	Placeholder string
 	Secret      SecretRef
-	Hosts       []Destination
+	// Paused is the binding's pause, nil for none.
+	Paused *Pause
+	Hosts  []Destination
 	// PathPrefix is the secret's path prefix, and empty for every path.
 	PathPrefix string
 	Value      Value
@@ -327,6 +333,17 @@ func (r SecretRef) String() string { return r.Caller + "/" + r.Name }
 type Binding struct {
 	Placeholder string    `json:"placeholder"`
 	Secret      SecretRef `json:"secret"`
+	// Paused says the key is not to be used for now. The binding of a ProviderLLM secret alone takes
+	// it: the LLM listener answers 429 with the reason and sends nothing on (sluice ADR 0025).
+	Paused *Pause `json:"paused,omitempty"`
+}
+
+// Pause is why a binding's key is not to be used, and until when. Reason is 1 to MaxPauseReason bytes
+// of UTF-8, every character a printable one, so none breaks a line. A zero Until lasts while the table
+// holds the pause; a pause whose Until has come holds nothing.
+type Pause struct {
+	Reason string    `json:"reason"`
+	Until  time.Time `json:"until,omitzero"`
 }
 
 // checkSecrets returns each secret by its name, as a Bound without its placeholder and its value,
@@ -558,10 +575,28 @@ func checkBindings(bs []Binding, secrets map[SecretRef]Bound) ([]Bound, error) {
 		if !ok {
 			return nil, fmt.Errorf("bindings[%d]: binds %s/%s, which the table holds no secret of", i, b.Secret.Caller, b.Secret.Name)
 		}
-		s.Placeholder = b.Placeholder
+		if b.Paused != nil {
+			if err := checkPause(*b.Paused, s); err != nil {
+				return nil, fmt.Errorf("bindings[%d]: %w", i, err)
+			}
+		}
+		s.Placeholder, s.Paused = b.Placeholder, b.Paused
 		bound = append(bound, s)
 	}
 	return bound, nil
+}
+
+// checkPause refuses a pause of a binding to s, which is not an llm secret, or whose reason is empty,
+// above MaxPauseReason bytes, not UTF-8 or holds a character that is not printable.
+func checkPause(p Pause, s Bound) error {
+	if s.LLM == nil {
+		return errors.New("paused is for the binding of an " + ProviderLLM + " secret alone")
+	}
+	if p.Reason == "" || len(p.Reason) > MaxPauseReason || !utf8.ValidString(p.Reason) ||
+		strings.ContainsFunc(p.Reason, func(c rune) bool { return !unicode.IsPrint(c) }) {
+		return fmt.Errorf("the pause's reason is not 1 to %d bytes of printable characters", MaxPauseReason)
+	}
+	return nil
 }
 
 // Fields returns the fields of s that its seal binds (mvmd ADR 0104 item 5), as the Machine API's

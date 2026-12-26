@@ -185,12 +185,16 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	resp, err := g.conf.LLMClient.Do(req)
 	held.freeSent()
 	if err != nil {
+		var attrs []any
 		if runs {
 			unread := sent.Load()
 			g.meter.Count(mu, rec.model, now, 0, 0, unread)
 			g.metrics.LLM(mu, rec.model, 0, 0, unread)
+			if unread {
+				attrs = []any{"usageUnread", true}
+			}
 		}
-		g.refuseLLM(w, rec, refusal{http.StatusBadGateway, "the model API did not answer: " + reasonOf(err)})
+		g.refuseLLM(w, rec, refusal{http.StatusBadGateway, "the model API did not answer: " + reasonOf(err)}, attrs...)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -247,8 +251,9 @@ func (r llmRecord) attrs() []any {
 	return append(r.record.attrs(), "listener", "llm", "secret", r.secret, "model", r.model)
 }
 
-func (g *Gateway) refuseLLM(w http.ResponseWriter, rec llmRecord, r refusal) {
-	g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "refused", "status", r.status, "reason", r.reason)...)
+// refuseLLM logs and answers the refusal r, with attrs added to its line.
+func (g *Gateway) refuseLLM(w http.ResponseWriter, rec llmRecord, r refusal, attrs ...any) {
+	g.conf.Log.Warn("egress refused", append(append(rec.attrs(), "outcome", "refused", "status", r.status, "reason", r.reason), attrs...)...)
 	http.Error(w, r.reason, r.status)
 }
 

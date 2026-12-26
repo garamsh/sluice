@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +101,9 @@ func TestLLM_ReadsAnAnswersUsageOrCountsItAsUnread(t *testing.T) {
 		{name: "a cache's member beside both input names", path: "/v1/chat/completions",
 			answer: jsonAnswer(`{"usage":{"prompt_tokens":19,"input_tokens":19,"cache_read_input_tokens":16,"completion_tokens":10,"total_tokens":29}}`),
 			in:     19, out: 10},
+		{name: "a prompt_tokens of 0 beside the cache", path: "/v1/messages",
+			answer: jsonAnswer(`{"usage":{"prompt_tokens":0,"input_tokens":3,"cache_read_input_tokens":110,"output_tokens":4}}`),
+			in:     113, out: 4},
 		{name: "a count of tokens", path: "/v1/messages/count_tokens",
 			answer: jsonAnswer(`{"input_tokens":14}`)},
 		{name: "a count of a response's tokens", path: "/v1/responses/input_tokens",
@@ -253,7 +257,8 @@ func TestLLM_CountsARequestSentAndNotAnsweredAsUnread(t *testing.T) {
 				<-got
 				require.NoError(t, c.Close())
 			}
-			f.waitLine("egress refused")
+			line := f.waitLine("egress refused")
+			assert.Equal(t, tt.sent, line["usageUnread"] == true, "usageUnread in %v", line)
 
 			f.setNow(time.Date(2026, 12, 13, 10, 1, 30, 0, time.UTC))
 			l := f.usageLine("m-a")
@@ -261,6 +266,36 @@ func TestLLM_CountsARequestSentAndNotAnsweredAsUnread(t *testing.T) {
 			assert.EqualValues(t, tt.unread, l["unreadRequests"])
 		})
 	}
+}
+
+// The answer of a request that is not counted is carried on and not kept: kept, the unfinished
+// answers below would hold 64 MiB or more.
+func TestLLM_KeepsNoAnswerItDoesNotReadAUsageFrom(t *testing.T) {
+	const n = 16
+	f := newFixture(t)
+	hold := make(chan struct{})
+	big := strings.Repeat("a", 4<<20-100)
+	f.serveUpstream(newIssuer(t), "api.anthropic.com", &upstream{answer: func(w http.ResponseWriter) {
+		_, _ = io.WriteString(w, big)
+		w.(http.Flusher).Flush()
+		<-hold
+	}})
+	t.Cleanup(func() { close(hold) })
+	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMOpenAI)))
+	heap := func() int64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+
+	before := heap()
+	for range n {
+		resp := f.llmSendTo(loopback, "claude", "/v1/responses/resp_1", "Authorization", "Bearer "+llmPlaceholder, http.MethodGet, `{"model":"m-a"}`)
+		_, err := io.CopyN(io.Discard, resp.Body, int64(len(big)))
+		require.NoError(t, err)
+	}
+	assert.Less(t, heap()-before, int64(32<<20))
 }
 
 // linesOf returns the lines logged as msg.

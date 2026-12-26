@@ -38,7 +38,7 @@ func New(m metric.Meter) *Metrics {
 	t.secretUses, _ = m.Int64Counter("sluice.secret.uses", metric.WithUnit("{use}"),
 		metric.WithDescription("Values of a secret put in a workspace's request, by destination host."))
 	t.llmRequests, _ = m.Int64Counter("sluice.llm.requests", metric.WithUnit("{request}"),
-		metric.WithDescription("Requests of the LLM listener that run a model, sent to a model API with an llm secret's key."))
+		metric.WithDescription("Requests of the LLM listener that run a model with an llm secret's key, those that failed before they were sent to the model API among them."))
 	t.llmTokens, _ = m.Int64Counter("sluice.llm.tokens", metric.WithUnit("{token}"),
 		metric.WithDescription("Tokens a model API reported for the LLM listener's requests, by direction."))
 	t.llmUnread, _ = m.Int64Counter("sluice.llm.usage.unread", metric.WithUnit("{request}"),

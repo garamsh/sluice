@@ -155,7 +155,7 @@ func (s *usageScan) count(u *usageFields, final bool) {
 	// the cache's tokens. An answer that names a count under both names gives it once.
 	if u.InputTokens != nil || u.PromptTokens != nil {
 		in := deref(u.InputTokens)
-		if u.PromptTokens == nil {
+		if deref(u.PromptTokens) <= 0 {
 			in += u.CacheCreationTokens + u.CacheReadTokens
 		}
 		s.hasIn, s.in = true, max(s.in, in, deref(u.PromptTokens))

@@ -81,10 +81,11 @@ func TestLLM_RefusesAKeyAnObjectHeldBefore(t *testing.T) {
 	}
 }
 
-// waiting starts to take a turn for the workspace id, and returns a channel closed once it has one.
-func waiting(ctx context.Context, f *fixture, id string, until <-chan struct{}) <-chan struct{} {
+// waiting starts to take a turn for the workspace id to have a body of size bytes read, and returns a
+// channel closed once it has one.
+func waiting(ctx context.Context, f *fixture, id string, size int, until <-chan struct{}) <-chan struct{} {
 	has := make(chan struct{})
-	go f.gw.TakeTurn(ctx, id, func() { close(has); <-until })
+	go f.gw.TakeTurn(ctx, id, size, func() { close(has); <-until })
 	return has
 }
 
@@ -97,30 +98,50 @@ func isClosed(c <-chan struct{}, within time.Duration) bool {
 	}
 }
 
-func TestLLM_ReadsAFewBodiesAtOnceAndOneOfAWorkspace(t *testing.T) {
-	const soon, short = 5 * time.Second, 50 * time.Millisecond
-	f, u := llmBodies(t)
-	ctx := t.Context()
-	end, endOthers := make(chan struct{}), make(chan struct{})
-	require.True(t, isClosed(waiting(ctx, f, workspaceID, end), soon))
-	secondOfIt := waiting(ctx, f, workspaceID, end)
-	assert.False(t, isClosed(secondOfIt, short), "a workspace has one turn")
-	for i := range 3 {
-		require.True(t, isClosed(waiting(ctx, f, fmt.Sprint("other-", i), endOthers), soon), "and leaves the others theirs")
+func TestLLM_ReadsAFewBodiesAtOnceAndOneOfAWorkspaceSmallOnesApart(t *testing.T) {
+	const soon, short, mib = 5 * time.Second, 50 * time.Millisecond, 1 << 20
+	for name, size := range map[string]struct{ body, other int }{"small": {mib, mib + 1}, "larger": {mib + 1, mib}} {
+		t.Run(name, func(t *testing.T) {
+			f, u := llmBodies(t)
+			ctx := t.Context()
+			end, endOthers := make(chan struct{}), make(chan struct{})
+			require.True(t, isClosed(waiting(ctx, f, workspaceID, size.body, end), soon))
+			secondOfIt := waiting(ctx, f, workspaceID, size.body, end)
+			assert.False(t, isClosed(secondOfIt, short), "a workspace has one turn")
+			for i := range 3 {
+				require.True(t, isClosed(waiting(ctx, f, fmt.Sprint("other-", i), size.body, endOthers), soon), "and leaves the others theirs")
+			}
+			p := f.post(second, size.body)
+			p.send(size.body)
+			fifth := waiting(ctx, f, "other-4", size.body, end)
+			assert.False(t, isClosed(fifth, short), "a fifth waits")
+			assert.Empty(t, u.sent(), "and so does a request at the listener")
+			apart := f.post(second, size.other)
+			apart.send(size.other)
+			assert.Equal(t, http.StatusOK, apart.status(), "one of the other size does not")
+
+			done, cancel := context.WithCancel(ctx)
+			cancel()
+			assert.False(t, f.gw.TakeTurn(done, "other-5", size.body, func() { t.Error("read without a turn") }))
+
+			close(endOthers)
+			assert.True(t, isClosed(fifth, soon))
+			assert.Equal(t, http.StatusOK, p.status())
+			close(end)
+			assert.True(t, isClosed(secondOfIt, soon))
+		})
 	}
-	p := f.post(second, 100)
-	p.send(100)
-	fifth := waiting(ctx, f, "other-4", end)
-	assert.False(t, isClosed(fifth, short), "a fifth waits")
-	assert.Empty(t, u.sent(), "and so does a request at the listener")
+}
 
-	done, cancel := context.WithCancel(ctx)
-	cancel()
-	assert.False(t, f.gw.TakeTurn(done, "other-5", func() { t.Error("read without a turn") }))
-
-	close(endOthers)
-	assert.True(t, isClosed(fifth, soon))
-	assert.Equal(t, http.StatusOK, p.status())
-	close(end)
-	assert.True(t, isClosed(secondOfIt, soon))
+func TestLLM_RefusesABodyThatIsNotUTF8(t *testing.T) {
+	f, u := llmBodies(t)
+	for text, status := range map[string]int{"\u00e9": http.StatusOK, "\xe9": http.StatusBadRequest} {
+		resp := f.llmSend(loopback, "claude", "X-Api-Key", llmPlaceholder, http.MethodPost, `{"model":"m-a","a":"`+text+`"}`)
+		got := body(t, resp)
+		assert.Equal(t, status, resp.StatusCode, "%q: %s", text, got)
+		if status != http.StatusOK {
+			assert.Contains(t, got, "not UTF-8")
+		}
+	}
+	assert.Len(t, u.sent(), 1)
 }

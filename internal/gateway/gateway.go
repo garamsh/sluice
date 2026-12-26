@@ -112,7 +112,7 @@ type Config struct {
 	// HalfClosedTimeout is IdleTimeout for a tunnel one side of which has ended: 4 minutes when 0.
 	HalfClosedTimeout time.Duration
 	// MaxLLMBodies is how many bytes of requests' bodies a workspace may have the gateway hold at once,
-	// at the LLM listener and to send a request twice, beside one body that came when it held none:
+	// at the LLM listener, to put a secret in and to send a request twice, beside one body that came when it held none:
 	// DefaultMaxLLMBodies when 0.
 	MaxLLMBodies int
 	// LLMBodyTimeout is how long the gateway waits for a body it holds: a minute when 0.
@@ -181,8 +181,9 @@ type Gateway struct {
 
 	// holding is what the gateway holds open for the workspaces.
 	holding *holding
-	// turns bounds the bodies the LLM listener reads for what they ask at once.
-	turns *turns
+	// turns bounds the bodies the LLM listener reads for what they ask at once, and smallTurns those
+	// of at most smallBody bytes.
+	turns, smallTurns *turns
 	// limits are the log lines of what the workspaces asked for above their limits.
 	limits limitedLog
 
@@ -285,7 +286,7 @@ func New(conf Config) *Gateway {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: core.NewMeter(), cas: core.NewCAs(conf.Authorities, time.Now),
-		ledger: conf.Ledger, metrics: conf.Metrics, checkAddress: core.CheckAddress, sockets: map[string]openSocket{}, holding: holding, turns: newTurns(), limits: limitedLog{m: map[string]*limitedCount{}}}
+		ledger: conf.Ledger, metrics: conf.Metrics, checkAddress: core.CheckAddress, sockets: map[string]openSocket{}, holding: holding, turns: newTurns(), smallTurns: newTurns(), limits: limitedLog{m: map[string]*limitedCount{}}}
 	if conf.Dialer != nil {
 		conf.Dialer.gw.Store(g)
 	}

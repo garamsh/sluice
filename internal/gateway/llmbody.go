@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 )
 
@@ -17,7 +19,10 @@ const (
 	DefaultMaxLLMBodies = 128 << 20
 	// firstBuffer is what the gateway takes for a body before it knows its size.
 	firstBuffer = 64 << 10
-	// maxTurns is how many bodies the gateway reads for what they ask at once.
+	// smallBody is the most bytes of a body that is read in a turn beside the larger ones'.
+	smallBody = 1 << 20
+	// maxTurns is how many bodies the gateway reads for what they ask at once, small and larger ones
+	// each.
 	maxTurns = 4
 )
 
@@ -26,8 +31,8 @@ var (
 	errBodiesFull   = errors.New("the workspace's bodies are as many as they may be")
 )
 
-// llmBody is the body of a request at the LLM listener, or of one the gateway may send twice, whose
-// bytes count against its workspace until free gives them back.
+// llmBody is the body of a request at the LLM listener, of one the gateway puts a secret in the body
+// of, or of one it may send twice, whose bytes count against its workspace until free gives them back.
 type llmBody struct {
 	o         *holding
 	workspace string
@@ -38,8 +43,8 @@ type llmBody struct {
 	mu   sync.Mutex
 	b    []byte
 	held int
-	// sent is whether a reader of the body has read it to its end.
-	sent bool
+	// last reads the body for the request it was put in last.
+	last *bodyReader
 }
 
 // readBody reads a body of at most limit bytes from r for workspace. With errBodyTooLarge,
@@ -71,12 +76,13 @@ func (o *holding) readBody(r io.Reader, workspace string, limit int) (*llmBody, 
 	}
 }
 
-// take counts n bytes more, and returns false when the workspace may not hold them.
+// take counts n bytes more, and returns false when the workspace may not hold them: more than it may
+// together, unless the body came alone and is no larger than the largest request.
 func (b *llmBody) take(n int) bool {
 	b.o.mu.Lock()
 	defer b.o.mu.Unlock()
 	b.alone = b.alone || b.o.bodies[b.workspace] == 0
-	if !b.alone && b.o.bodies[b.workspace]+n > b.o.maxBodies {
+	if !(b.alone && b.held+n <= maxLLMBody+1) && b.o.bodies[b.workspace]+n > b.o.maxBodies {
 		return false
 	}
 	b.o.bodies[b.workspace] += n
@@ -97,10 +103,26 @@ func (b *llmBody) free() {
 	b.held = 0
 }
 
-// freeSent is free for a body that was sent whole, which its request needs no more.
+// replace puts in old's place in the body, for each pair old and new of pairs, new, and returns false
+// when the workspace may not hold what that adds.
+func (b *llmBody) replace(pairs []string) bool {
+	size := len(b.b)
+	for i := 0; i+1 < len(pairs); i += 2 {
+		size += bytes.Count(b.b, []byte(pairs[i])) * max(0, len(pairs[i+1])-len(pairs[i]))
+	}
+	if size > b.held && !b.take(size-b.held) {
+		return false
+	}
+	out := bytes.NewBuffer(make([]byte, 0, size))
+	_, _ = strings.NewReplacer(pairs...).WriteString(out, string(b.b))
+	b.b = out.Bytes()
+	return true
+}
+
+// freeSent is free for a body whose last request was sent whole, which needs it no more.
 func (b *llmBody) freeSent() {
 	b.mu.Lock()
-	sent := b.sent
+	sent := b.last != nil && b.last.sent
 	b.mu.Unlock()
 	if sent {
 		b.free()
@@ -113,19 +135,26 @@ func (b *llmBody) reader() io.Reader { return &bodyReader{b: b, size: len(b.b)} 
 // putIn makes b the body of req, which may read it again from its start for a second connection.
 func (b *llmBody) putIn(req *http.Request) {
 	size := len(b.b)
-	if size == 0 {
-		b.sent = true
-		return
+	req.Body, req.ContentLength, req.TransferEncoding = http.NoBody, int64(size), nil
+	req.Header.Del("Content-Length")
+	again := func() (io.ReadCloser, error) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		b.last = &bodyReader{b: b, size: size, sent: size == 0}
+		return io.NopCloser(b.last), nil
 	}
-	req.ContentLength = int64(size)
-	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(&bodyReader{b: b, size: size}), nil }
-	req.Body, _ = req.GetBody()
+	body, _ := again()
+	if size != 0 {
+		req.Body, req.GetBody = body, again
+	}
 }
 
 // bodyReader reads an llmBody of size bytes.
 type bodyReader struct {
 	b        *llmBody
 	at, size int
+	// sent is whether it was read to its end. It is guarded by b's mu.
+	sent bool
 }
 
 func (r *bodyReader) Read(p []byte) (int, error) {
@@ -136,7 +165,7 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 	}
 	n := copy(p, r.b.b[r.at:])
 	if r.at += n; r.at == r.size {
-		r.b.sent = true
+		r.sent = true
 		return n, io.EOF
 	}
 	return n, nil
@@ -188,4 +217,12 @@ func (t *turns) take(ctx context.Context, workspace string, read func()) bool {
 	}
 	read()
 	return true
+}
+
+// turnsFor returns the turns a body of size bytes is read in.
+func (g *Gateway) turnsFor(size int) *turns {
+	if size <= smallBody {
+		return g.smallTurns
+	}
+	return g.turns
 }

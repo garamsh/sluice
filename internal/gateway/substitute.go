@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/garamsh/sluice/internal/core"
 )
@@ -42,14 +43,38 @@ type destination struct {
 // connection was made.
 var unbound = refusal{http.StatusForbidden, "the workspace no longer binds a secret the request carries the placeholder of, or binds it otherwise"}
 
+// full refuses a request the gateway puts a secret in the body of when its workspace may not have
+// that body held.
+var full = refusal{http.StatusTooManyRequests, "the workspace's requests hold as many bytes of bodies as they may"}
+
 // relay carries req to up and the answer back to w, unchanged, putting in each secret the
 // workspace binds where it may be put (mvmd ADR 0081 item 7, mvmd ADR 0083 item 5, sluice ADR 0002). It refuses req instead,
 // and forwards none of it, when req carries a bound placeholder that cannot be put in, and records
 // the request either way. A request that carries a DPoP proof is sent by relayProved, which may
 // send it once more over a second connection. h is the connection w answers.
 func (g *Gateway) relay(w io.Writer, h *held, req *http.Request, up net.Conn, st *state, ws core.Workspace, to destination, rec record) {
-	put, proof, r := prepare(w, req, ws.Bindings, to, func(b core.Binding) (putIn, refusal) { return g.value(ws, b, to) },
+	var body *llmBody
+	defer func() {
+		if body != nil {
+			body.free()
+		}
+	}()
+	read := func() (*llmBody, error) {
+		var err error
+		body, err = g.readHeld(w, h, req)
+		return body, err
+	}
+	put, proof, r := prepare(req, ws.Bindings, to, read, g.unread, func(b core.Binding) (putIn, refusal) { return g.value(ws, b, to) },
 		func(bs []core.Binding) bool { return g.binds(h, ws, bs...) })
+	if r == full {
+		body.free()
+		g.limited(rec, r.reason)
+		// The rest is read and dropped, since a client that still sends it may miss the answer.
+		_ = h.SetReadDeadline(time.Now().Add(g.conf.LLMBodyTimeout))
+		_, _ = io.Copy(io.Discard, io.LimitReader(req.Body, maxBody))
+		answerRefusal(w, r)
+		return
+	}
 	if r.status != 0 {
 		g.refuse(w, rec, r)
 		return
@@ -61,19 +86,22 @@ func (g *Gateway) relay(w io.Writer, h *held, req *http.Request, up net.Conn, st
 			g.metrics.SecretUse(u, to.host)
 		}
 		g.metrics.Connection(rec.workspace, rec.via, "forwarded")
+		if body != nil {
+			body.freeSent()
+		}
 	}}
 	req.Close = true // one request a connection upstream, so the answer ends where the connection does
 	var status int
 	var answered bool
 	var err error
 	if proof == nil {
-		if req.Body != nil && req.Body != http.NoBody {
+		if body == nil && req.Body != nil && req.Body != http.NoBody {
 			req.Body = &bodyOf{ReadCloser: req.Body, h: h}
 		}
 		go h.sendOn(req, up)
 		status, answered, err = relayAnswer(answer, bufio.NewReaderSize(up, 64<<10))
 	} else {
-		status, answered, err, r = g.relayProved(answer, h, req, up, proof, func() (net.Conn, refusal) { return g.dialTLS(h, to.host, to.port, st, ws) })
+		status, answered, err, r = g.relayProved(answer, h, req, body, up, proof, func() (net.Conn, refusal) { return g.dialTLS(h, to.host, to.port, st, ws) })
 		if r.status != 0 {
 			g.refuse(w, rec, r)
 			return
@@ -123,10 +151,10 @@ func (a *answerWriter) Write(p []byte) (int, error) {
 // placeholder of it is not in that header is refused (sluice ADR 0008); for a token the broker
 // bound to a proof key prepare returns what proves it, which relay signs the DPoP proof with, and
 // a request with two such tokens is refused, since a request carries one proof (sluice ADR 0014);
-// and a broker's User-Agent comment is appended to the request's User-Agent (sluice ADR 0015). w
-// takes the interim answer to a request that waits for one before it sends its body, when prepare
-// reads the body.
-func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, value func(core.Binding) (putIn, refusal), bound func([]core.Binding) bool) ([]string, *proofPlan, refusal) {
+// and a broker's User-Agent comment is appended to the request's User-Agent (sluice ADR 0015). read
+// has the gateway hold the body, which the caller frees, and unread is the refusal of one it could
+// not read; a body the workspace may not have held is full.
+func prepare(req *http.Request, bs []core.Binding, to destination, read func() (*llmBody, error), unread func(error) refusal, value func(core.Binding) (putIn, refusal), bound func([]core.Binding) bool) ([]string, *proofPlan, refusal) {
 	if req.Header.Get("Upgrade") != "" {
 		return nil, nil, refusal{http.StatusNotImplemented, "the gateway does not carry a request to change protocol"}
 	}
@@ -148,6 +176,7 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 	}
 
 	applies := func(b core.Binding) bool { return to.verified && b.Allows(to.host, to.port) && b.AllowsPath(path) }
+	var held *llmBody
 	var body []byte
 	readBody := false
 	for _, b := range bs {
@@ -157,17 +186,17 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 		if enc := req.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
 			return nil, nil, refusal{http.StatusUnsupportedMediaType, "the gateway does not put a secret in a body with a Content-Encoding"}
 		}
-		if continueBody(w, req) != nil {
-			return nil, nil, refusal{http.StatusBadRequest, "the request's body could not be read"}
-		}
 		var err error
-		body, err = io.ReadAll(io.LimitReader(req.Body, maxBody+1))
+		held, err = read()
 		switch {
-		case err != nil:
-			return nil, nil, refusal{http.StatusBadRequest, "the request's body could not be read"}
-		case len(body) > maxBody:
+		case errors.Is(err, errBodyTooLarge):
 			return nil, nil, refusal{http.StatusRequestEntityTooLarge, fmt.Sprintf("the gateway puts a secret in a body of at most %d bytes", maxBody)}
+		case errors.Is(err, errBodiesFull):
+			return nil, nil, full
+		case err != nil:
+			return nil, nil, unread(err)
 		}
+		body = held.b
 	}
 
 	var headers, query, inBody, set []string
@@ -252,12 +281,11 @@ func prepare(w io.Writer, req *http.Request, bs []core.Binding, to destination, 
 	if len(query) != 0 {
 		req.URL.RawQuery = strings.NewReplacer(query...).Replace(req.URL.RawQuery)
 	}
-	if body != nil {
-		if len(inBody) != 0 {
-			body = []byte(strings.NewReplacer(inBody...).Replace(string(body)))
+	if held != nil {
+		if len(inBody) != 0 && !held.replace(inBody) {
+			return nil, nil, full
 		}
-		req.Body, req.ContentLength, req.TransferEncoding = io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil
-		req.Header.Del("Content-Length")
+		held.putIn(req)
 	}
 	keep(req, path)
 	if prover == nil {

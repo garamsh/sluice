@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/core"
@@ -109,7 +110,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	mu := core.Use{Workspace: ws.ID, Secret: b.Secret}
 	var no refusal
-	if !g.turns.take(r.Context(), ws.ID, func() { rec.model, no = judge(held.b, b.LLM) }) {
+	if !g.turnsFor(len(held.b)).take(r.Context(), ws.ID, func() { rec.model, no = judge(held.b, b.LLM) }) {
 		g.refuseLLM(w, rec, refusal{http.StatusServiceUnavailable, "the request ended before the gateway read its body"})
 		return
 	}
@@ -235,6 +236,9 @@ func placeholderOf(r *http.Request, placeholder string) bool {
 // The bodies refused because an upstream could run another model than the one the gateway checks, or
 // because the gateway does not read them to their end.
 var (
+	// errNotUTF8 is a body that is not in UTF-8, as JSON must be (RFC 8259 section 8.1), which two
+	// readers could take for different text.
+	errNotUTF8 = errors.New("the body is not UTF-8")
 	// errPreset is a body that names a preset, which the upstream stores and which can set the model.
 	errPreset = errors.New("the body names a preset, whose model the gateway cannot check")
 	// errFallbacks is a body whose fallback models are in a form the gateway cannot read.
@@ -252,6 +256,9 @@ var modelFields = []string{"model", "models", "fallbacks", "preset"}
 // judge returns the model body names, as modelsOf does, and why a secret with the settings l refuses
 // body, a refusal with no status for one it allows.
 func judge(body []byte, l *core.LLM) (string, refusal) {
+	if !utf8.Valid(body) {
+		return "", refusal{http.StatusBadRequest, errNotUTF8.Error()}
+	}
 	exact := modelFields
 	if l.DeniesRemoteTools {
 		exact = slices.Concat(modelFields, toolFields)

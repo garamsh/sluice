@@ -243,3 +243,116 @@ func provedTo(t *testing.T, h http.Handler) *fixture {
 	f.serveTLSWith(is, "api.github.com", h)
 	return f
 }
+
+// The destination asks for the first request again once it has read it, and begins to answer the
+// second before it reads its body.
+func TestGateway_SendsABodyWholeTheSecondTimeWhenItsAnswerBeginsFirst(t *testing.T) {
+	const size = 1 << 20
+	requests, read := make(chan struct{}, 2), make(chan struct{})
+	f := provedTo(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- struct{}{}
+		if len(requests) == 1 {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("DPoP-Nonce", "n-1")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		rc := http.NewResponseController(w)
+		assert.NoError(t, rc.EnableFullDuplex())
+		assert.NoError(t, rc.Flush())
+		<-read
+		assert.NoError(t, rc.SetReadDeadline(time.Now().Add(5*time.Second)))
+		n, _ := io.Copy(io.Discard, r.Body)
+		_, _ = fmt.Fprint(w, "read ", n)
+	}))
+	_, end := f.proved(size, 1)
+	resp := end()
+	close(read)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Len(t, requests, 2)
+	assert.Equal(t, fmt.Sprint("read ", size), body(t, resp))
+}
+
+// filled starts a POST of the body to api.github.com, a secret's host that is put in the body, and
+// sends all but its last byte.
+func (f *fixture) filled(body string) func() *http.Response {
+	c := f.tlsInside("api.github.com")
+	last := len(body) - 1
+	_, err := fmt.Fprintf(c, "POST /x HTTP/1.1\r\nHost: api.github.com\r\nContent-Length: %d\r\n\r\n%s", len(body), body[:last])
+	require.NoError(f.t, err)
+	return func() *http.Response {
+		_, _ = io.WriteString(c, body[last:])
+		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+		require.NoError(f.t, err)
+		return resp
+	}
+}
+
+// bodySecret is a fixture whose workspace binds GH_TOKEN to a secret put in a body, too.
+func bodySecret(t *testing.T, conf func(*gateway.Config)) *fixture {
+	f := newFixtureIn(t, t.TempDir(), conf)
+	is := newIssuer(t)
+	f.roots.AddCert(is.cert)
+	f.names["api.github.com"] = []netip.Addr{publicAddr}
+	f.serveEchoTLS(is, "api.github.com")
+	require.NoError(t, f.gw.SetTable(secretTable([]string{"api.github.com"}, secret{Value: value, Body: true})))
+	return f
+}
+
+func TestGateway_BoundsTheBodiesItPutsASecretIn(t *testing.T) {
+	f := bodySecret(t, func(c *gateway.Config) { c.MaxLLMBodies = 300 << 10 })
+	none := func() bool { return f.gw.HeldBodies(workspaceID) == 0 }
+	large, small := strings.Repeat("a", 250<<10), strings.Repeat("a", 100<<10)
+	first := f.filled(large)
+	require.Eventually(t, func() bool { return f.gw.HeldBodies(workspaceID) >= len(large) }, 5*time.Second, time.Millisecond)
+	resp := f.filled(small)()
+	assert.Equal(t, http.StatusTooManyRequests, resp.StatusCode)
+	assert.Contains(t, body(t, resp), "as many bytes of bodies as they may")
+	f.gw.LogLimited()
+	assert.Len(t, f.limitedLines(), 1)
+	assert.Equal(t, http.StatusOK, first().StatusCode, "the one under way goes on")
+	require.Eventually(t, none, 5*time.Second, time.Millisecond, "and gives its bytes back")
+	assert.Equal(t, http.StatusOK, f.filled(small)().StatusCode, "control: it goes when the workspace holds no other")
+	require.Eventually(t, none, 5*time.Second, time.Millisecond)
+}
+
+func TestGateway_CountsWhatASecretAddsToABody(t *testing.T) {
+	f := bodySecret(t, func(c *gateway.Config) { c.MaxLLMBodies = 400 << 10 })
+	first := f.filled(strings.Repeat("a", 200<<10))
+	require.Eventually(t, func() bool { return f.gw.HeldBodies(workspaceID) >= 200<<10 }, 5*time.Second, time.Millisecond)
+	const n = 7 << 10
+	for placeholder, status := range map[string]int{"GH_TOKEN": http.StatusTooManyRequests, "GH_OTHER": http.StatusOK} {
+		assert.Equal(t, status, f.filled(strings.Repeat(placeholder, n))().StatusCode, placeholder)
+	}
+	assert.Equal(t, http.StatusOK, first().StatusCode)
+}
+
+func TestGateway_WaitsABoundedTimeForABodyItPutsASecretIn(t *testing.T) {
+	f := bodySecret(t, func(c *gateway.Config) { c.LLMBodyTimeout = 300 * time.Millisecond })
+	c := f.tlsInside("api.github.com")
+	_, err := io.WriteString(c, "POST /x HTTP/1.1\r\nHost: api.github.com\r\n"+part)
+	require.NoError(t, err)
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusRequestTimeout, resp.StatusCode)
+	f.waitHeld(workspaceID, 0)
+	assert.Zero(t, f.gw.HeldBodies(workspaceID))
+}
+
+func TestGateway_GivesTheBytesOfABodyItPutASecretInBackOnceItsAnswerBegins(t *testing.T) {
+	end := make(chan struct{})
+	f, _ := secretFixture(t, []string{"api.github.com"}, secret{Value: value, Body: true})
+	is := newIssuer(t)
+	f.roots.AddCert(is.cert)
+	f.serveTLSWith(is, "api.github.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.(http.Flusher).Flush()
+		<-end
+	}))
+	defer close(end)
+	finish := f.filled("GH_TOKEN")
+	require.Eventually(t, func() bool { return f.gw.HeldBodies(workspaceID) > 0 }, 5*time.Second, time.Millisecond)
+	assert.Equal(t, http.StatusOK, finish().StatusCode)
+	assert.Eventually(t, func() bool { return f.gw.HeldBodies(workspaceID) == 0 }, 5*time.Second, time.Millisecond)
+	assert.Equal(t, 1, f.held(workspaceID), "while the answer still comes")
+}

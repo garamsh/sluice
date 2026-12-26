@@ -80,6 +80,11 @@ func (r refusal) told() string {
 func (g *Gateway) refuse(c io.Writer, rec record, r refusal) {
 	g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "refused", "status", r.status, "reason", r.reason)...)
 	g.metrics.Connection(rec.workspace, rec.via, "refused")
+	answerRefusal(c, r)
+}
+
+// answerRefusal writes the answer of r to c.
+func answerRefusal(c io.Writer, r refusal) {
 	body := r.told() + "\n"
 	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
 		r.status, http.StatusText(r.status), len(body), body)

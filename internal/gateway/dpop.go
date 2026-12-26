@@ -75,21 +75,35 @@ func asksForNonce(status int, h http.Header) bool {
 		status == http.StatusUnauthorized && strings.Contains(strings.Join(h.Values("WWW-Authenticate"), ","), "use_dpop_nonce")
 }
 
-// holdBody reads h's request's body, up to maxBody and what h's workspace may still have the gateway
-// hold, so the request can be sent twice, and reports whether it can be: any other body is left to
-// be read once, the part read first. The caller frees the body it returns, nil for a request with
-// none. w takes the interim answer to a request that waits for one before it sends its body.
+// readHeld reads h's request's body, up to maxBody and what h's workspace may still have the gateway
+// hold, in the time a held body has. It returns the part it read with readBody's error, and the
+// caller frees it either way. w takes the interim answer to a request that waits for one before it
+// sends its body.
+func (g *Gateway) readHeld(w io.Writer, h *held, req *http.Request) (*llmBody, error) {
+	if err := continueBody(w, req); err != nil {
+		return &llmBody{o: g.holding, workspace: h.workspace}, err
+	}
+	_ = h.SetReadDeadline(time.Now().Add(g.conf.LLMBodyTimeout))
+	defer func() { _ = h.SetReadDeadline(time.Time{}) }()
+	return g.holding.readBody(req.Body, h.workspace, maxBody)
+}
+
+// unread is the refusal of a request whose body readHeld could not read.
+func (g *Gateway) unread(err error) refusal {
+	if errors.Is(err, os.ErrDeadlineExceeded) {
+		return refusal{http.StatusRequestTimeout, "the request's body did not come in " + g.conf.LLMBodyTimeout.String()}
+	}
+	return refusal{http.StatusBadRequest, "the request's body could not be read"}
+}
+
+// holdBody has the gateway hold h's request's body, so the request can be sent twice, and reports
+// whether it can be: a body readHeld does not read whole is left to be read once, the part read
+// first. The caller frees the body it returns, nil for a request with none.
 func (g *Gateway) holdBody(w io.Writer, h *held, req *http.Request) (*llmBody, bool, refusal) {
 	if req.Body == nil || req.Body == http.NoBody {
 		return nil, true, refusal{}
 	}
-	unread := refusal{http.StatusBadRequest, "the request's body could not be read"}
-	if continueBody(w, req) != nil {
-		return nil, false, unread
-	}
-	_ = h.SetReadDeadline(time.Now().Add(g.conf.LLMBodyTimeout))
-	b, err := g.holding.readBody(req.Body, h.workspace, maxBody)
-	_ = h.SetReadDeadline(time.Time{})
+	b, err := g.readHeld(w, h, req)
 	switch {
 	case err == nil:
 		return b, true, refusal{}
@@ -101,22 +115,24 @@ func (g *Gateway) holdBody(w io.Writer, h *held, req *http.Request) (*llmBody, b
 		}
 		req.Body = rest
 		return b, false, refusal{}
-	case errors.Is(err, os.ErrDeadlineExceeded):
-		unread = refusal{http.StatusRequestTimeout, "the request's body did not come in " + g.conf.LLMBodyTimeout.String()}
 	}
 	b.free()
-	return nil, false, unread
+	return nil, false, g.unread(err)
 }
 
 // relayProved sends req to up with a DPoP proof that p's prover signs at the gateway's clock and
 // that holds the latest nonce its origin answered, and copies the answer to w. An answer that asks
 // for a nonce is not copied: the request is sent once more, over a connection redial opens, with a
 // proof that holds it, when its body could be held (sluice ADR 0014). It keeps the nonce of every
-// answer. It returns what relayAnswer does, or the refusal of a request it could not send.
-func (g *Gateway) relayProved(w *answerWriter, h *held, req *http.Request, up net.Conn, p *proofPlan, redial func() (net.Conn, refusal)) (int, bool, error, refusal) {
-	body, replayable, r := g.holdBody(w.w, h, req) // the gateway's own interim answer is none of the destination's
-	if r.status != 0 {
-		return 0, false, nil, r
+// answer. body is req's when the gateway holds it already, and nil when it does not. It returns what
+// relayAnswer does, or the refusal of a request it could not send.
+func (g *Gateway) relayProved(w *answerWriter, h *held, req *http.Request, body *llmBody, up net.Conn, p *proofPlan, redial func() (net.Conn, refusal)) (int, bool, error, refusal) {
+	replayable := true
+	if body == nil {
+		var r refusal
+		if body, replayable, r = g.holdBody(w.w, h, req); r.status != 0 { // the gateway's own interim answer is none of the destination's
+			return 0, false, nil, r
+		}
 	}
 	if body != nil {
 		defer body.free()
@@ -134,10 +150,7 @@ func (g *Gateway) relayProved(w *answerWriter, h *held, req *http.Request, up ne
 		send.Header = req.Header.Clone()
 		send.Header.Set("DPoP", proof)
 		if replayable && body != nil {
-			send.ContentLength, send.TransferEncoding = 0, nil
-			send.Body = http.NoBody
 			body.putIn(send)
-			send.Header.Del("Content-Length")
 		}
 		go h.sendOn(send, up)
 		br := bufio.NewReaderSize(up, 64<<10)

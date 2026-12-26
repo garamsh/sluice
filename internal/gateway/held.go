@@ -1,0 +1,361 @@
+package gateway
+
+import (
+	"net"
+	"net/netip"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/garamsh/sluice/internal/core"
+)
+
+const (
+	// DefaultMaxConnections is how many connections a workspace may hold at once, Config's
+	// MaxConnections when it is 0: above the 900 a browser opens at most, and far above a package
+	// manager or git (sluice ADR 0022).
+	DefaultMaxConnections = 1024
+	// DefaultIdleTimeout is how long a connection may carry no byte, Config's IdleTimeout when it is
+	// 0: the shortest a translator may keep a silent TCP connection (RFC 5382, REQ-5).
+	DefaultIdleTimeout = 2*time.Hour + 4*time.Minute
+	// maxQueries is how many DNS queries a workspace may have the gateway resolve at once.
+	maxQueries = 128
+	// reservedFiles are the file descriptors no workspace's connection takes: the control API's, the
+	// listeners' and the gateway's own files.
+	reservedFiles = 256
+	// filesPerConnection is the most descriptors a connection or a query holds at once: its own and
+	// two while it resolves a name.
+	filesPerConnection = 3
+	// maxFiles is the most descriptors counted on, for a process with no limit.
+	maxFiles = 1 << 20
+)
+
+// keepAlive finds a peer that is gone within two minutes, so that the idle timeout is left to end
+// only the connections whose both ends are there.
+var keepAlive = net.KeepAliveConfig{Enable: true, Idle: time.Minute, Interval: 15 * time.Second, Count: 4}
+
+// fileLimit returns how many file descriptors the process may hold.
+func fileLimit() uint64 {
+	var l syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &l); err != nil {
+		return maxFiles
+	}
+	return min(l.Cur, maxFiles)
+}
+
+// holding is what the gateway holds open for the workspaces, and how much of it each may hold.
+type holding struct {
+	// each is the most connections of one workspace, and all the most connections and queries of
+	// every workspace, which leaves reservedFiles free.
+	each, all int
+
+	mu      sync.Mutex
+	total   int
+	counts  map[string]int
+	queries map[string]int
+	conns   map[*held]struct{}
+	dialed  map[*dialed]struct{}
+}
+
+// newHolding returns the holding of a process that may open files descriptors, where a workspace
+// holds at most each connections, and never more than half of what the process can.
+func newHolding(each int, files uint64) *holding {
+	all := int((files - min(reservedFiles, files/2)) / filesPerConnection)
+	return &holding{each: min(each, max(1, all/2)), all: all, counts: map[string]int{}, queries: map[string]int{},
+		conns: map[*held]struct{}{}, dialed: map[*dialed]struct{}{}}
+}
+
+// add counts one more of workspace's in counts, at most limit, and returns why it cannot. It is
+// called with mu held.
+func (o *holding) add(counts map[string]int, workspace string, limit int) string {
+	switch {
+	case counts[workspace] >= limit:
+		return "the workspace holds as many connections as it may"
+	case o.total >= o.all:
+		return "the gateway holds as many connections as its file limit allows"
+	}
+	counts[workspace]++
+	o.total++
+	return ""
+}
+
+// remove takes back what add counted. It is called with mu held.
+func (o *holding) remove(counts map[string]int, workspace string) {
+	if counts[workspace]--; counts[workspace] == 0 {
+		delete(counts, workspace)
+	}
+	o.total--
+}
+
+// query counts one query of workspace's, and returns false when it may have no more now, or what
+// ends the query.
+func (o *holding) query(workspace string) (done func(), ok bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.add(o.queries, workspace, maxQueries) != "" {
+		return nil, false
+	}
+	return func() {
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.remove(o.queries, workspace)
+	}, true
+}
+
+// held is a connection of a workspace that the gateway accepted. It counts against the workspace
+// until it is closed, and ends when it carries nothing for Config.IdleTimeout or when a table takes
+// away its workspace or its right to where it goes.
+type held struct {
+	net.Conn
+	g      *Gateway
+	source netip.Addr
+	tag    *socketTag
+	quiet  *time.Timer
+
+	// workspace is the id of the workspace of source or tag when it was accepted, "" for none.
+	workspace string
+	// The rest is guarded by the holding's mu. right is whether ws may go on to where the connection
+	// goes, nil while it goes nowhere, and up the connection there.
+	host   string
+	port   uint16
+	right  right
+	up     net.Conn
+	ended  bool
+	closed bool
+}
+
+// right reports whether ws may go on to where a connection of its goes, under a table that admits
+// an address for a reach as admits says.
+type right func(ws core.Workspace, admits func(netip.Addr, core.Reach) bool) bool
+
+// heldListener accepts the connections of a listener as held ones.
+type heldListener struct {
+	net.Listener
+	g   *Gateway
+	via string
+	tag *socketTag
+}
+
+// next returns the next connection the holding has room for, closing and recording each it has not.
+func (l heldListener) next() (*held, error) {
+	for {
+		c, err := l.Listener.Accept()
+		if err != nil {
+			return nil, err
+		}
+		if h := l.g.hold(c, l.via, l.tag); h != nil {
+			return h, nil
+		}
+	}
+}
+
+// Accept is next, for the servers that take a net.Listener.
+func (l heldListener) Accept() (net.Conn, error) {
+	h, err := l.next()
+	if err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+// hold takes c, accepted by the listener via, or closes and records it and returns nil when its
+// workspace or the gateway holds as many as it may.
+func (g *Gateway) hold(c net.Conn, via string, tag *socketTag) *held {
+	h := &held{Conn: c, g: g, tag: tag}
+	rec := record{via: via}
+	if tag != nil {
+		rec.socket = tag.path
+	} else {
+		h.source = addrOf(c.RemoteAddr())
+		rec.source = h.source
+	}
+	o := g.holding
+	o.mu.Lock()
+	// The state is read under mu, so that a table taken since finds h among conns.
+	h.workspace = g.state.Load().idOf(h)
+	reason := o.add(o.counts, h.workspace, o.each)
+	if reason == "" {
+		o.conns[h] = struct{}{}
+		h.quiet = time.AfterFunc(g.conf.IdleTimeout, func() { h.end("the connection carried nothing for " + g.conf.IdleTimeout.String()) })
+	}
+	o.mu.Unlock()
+	if reason != "" {
+		_ = c.Close()
+		rec.workspace = h.workspace
+		g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "limited", "reason", reason)...)
+		g.metrics.Connection(rec.workspace, via, "limited")
+		return nil
+	}
+	return h
+}
+
+// idOf returns the id of the workspace h belongs to under st, and "" when it is none's.
+func (st *state) idOf(h *held) string {
+	if st == nil {
+		return ""
+	}
+	ws, _, ok := st.workspaceOf(h.source, h.tag)
+	if !ok {
+		return ""
+	}
+	return ws.ID
+}
+
+func (h *held) Read(p []byte) (int, error) {
+	n, err := h.Conn.Read(p)
+	if n > 0 {
+		h.quiet.Reset(h.g.conf.IdleTimeout)
+	}
+	return n, err
+}
+
+func (h *held) Write(p []byte) (int, error) {
+	n, err := h.Conn.Write(p)
+	if n > 0 {
+		h.quiet.Reset(h.g.conf.IdleTimeout)
+	}
+	return n, err
+}
+
+// CloseWrite ends the connection's sending side, which the embedded net.Conn's method set hides.
+func (h *held) CloseWrite() error {
+	if cw, ok := h.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return h.Conn.Close()
+}
+
+// Close closes the connection and gives back its place.
+func (h *held) Close() error {
+	o := h.g.holding
+	o.mu.Lock()
+	if !h.closed {
+		h.closed = true
+		delete(o.conns, h)
+		o.remove(o.counts, h.workspace)
+	}
+	o.mu.Unlock()
+	h.quiet.Stop()
+	return h.Conn.Close()
+}
+
+// end closes both sides of the connection and records why, once. Whoever serves it reads the end
+// and closes it.
+func (h *held) end(reason string) {
+	o := h.g.holding
+	o.mu.Lock()
+	if h.ended || h.closed {
+		o.mu.Unlock()
+		return
+	}
+	h.ended = true
+	up := h.up
+	rec := record{source: h.source, workspace: h.workspace, host: h.host, port: h.port}
+	o.mu.Unlock()
+	if h.tag != nil {
+		rec.socket = h.tag.path
+	}
+	h.g.conf.Log.Warn("egress ended", append(rec.attrs(), "outcome", "ended", "reason", reason)...)
+	_ = h.Conn.Close()
+	if up != nil {
+		_ = up.Close()
+	}
+}
+
+// to says where h goes from now on, by r and over up, which is nil when another connection of the
+// gateway's carries it, and returns false when h has ended or the table the gateway holds gives no
+// such right.
+func (h *held) to(host string, port uint16, up net.Conn, r right) bool {
+	o := h.g.holding
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	h.host, h.port, h.up, h.right = host, port, up, r
+	return !h.ended && !h.closed && h.g.stands(h.g.state.Load(), h)
+}
+
+// nowhere takes back to: h waits for its workspace's next request.
+func (h *held) nowhere() {
+	o := h.g.holding
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	h.host, h.port, h.up, h.right = "", 0, nil, nil
+}
+
+// stands reports whether st holds h's workspace and lets it go on to where h goes. It is called
+// with the holding's mu held.
+func (g *Gateway) stands(st *state, h *held) bool {
+	if st.idOf(h) != h.workspace {
+		return false
+	}
+	if h.right == nil {
+		return true
+	}
+	ws, _, ok := st.workspaceOf(h.source, h.tag)
+	return ok && h.right(ws, func(a netip.Addr, reach core.Reach) bool { return g.admits(st, a, reach) })
+}
+
+// admits reports whether st's own ranges admit a, an address the check admitted for a connection
+// when it was made. The host's addresses are not a table's, so they are left out.
+func (g *Gateway) admits(st *state, a netip.Addr, reach core.Reach) bool {
+	return g.checkAddress(a, st.Networks(nil), reach) == nil
+}
+
+// endRevoked ends each connection st, which the gateway has just taken, no longer allows, and leaves
+// the others as they are.
+func (g *Gateway) endRevoked(st *state) {
+	var conns []*held
+	var dials []*dialed
+	o := g.holding
+	o.mu.Lock()
+	for h := range o.conns {
+		if !g.stands(st, h) {
+			conns = append(conns, h)
+		}
+	}
+	for d := range o.dialed {
+		if !g.admits(st, d.addr, d.reach) {
+			dials = append(dials, d)
+		}
+	}
+	o.mu.Unlock()
+	for _, h := range conns {
+		h.end("the table no longer holds the workspace, or its way to the destination")
+	}
+	for _, d := range dials {
+		g.conf.Log.Warn("egress ended", "outcome", "ended", "address", d.addr.String(), "reason", "the table no longer admits the provider's address")
+		_ = d.Close()
+	}
+}
+
+// dialed is a connection of the gateway's own to a token provider or a model API, which its client
+// may keep for the next request.
+type dialed struct {
+	net.Conn
+	o     *holding
+	addr  netip.Addr
+	reach core.Reach
+}
+
+// keep returns up, at addr, as a dialed one, or closes it and returns nil when the table the gateway
+// holds does not admit addr for reach.
+func (g *Gateway) keep(up net.Conn, addr netip.Addr, reach core.Reach) *dialed {
+	d := &dialed{Conn: up, o: g.holding, addr: addr, reach: reach}
+	d.o.mu.Lock()
+	ok := g.admits(g.state.Load(), addr, reach)
+	if ok {
+		d.o.dialed[d] = struct{}{}
+	}
+	d.o.mu.Unlock()
+	if !ok {
+		_ = up.Close()
+		return nil
+	}
+	return d
+}
+
+func (d *dialed) Close() error {
+	d.o.mu.Lock()
+	delete(d.o.dialed, d)
+	d.o.mu.Unlock()
+	return d.Conn.Close()
+}

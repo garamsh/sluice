@@ -52,6 +52,8 @@ func run() error {
 	tlsPort := flag.Uint("transparent-tls-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 443; 0 opens no transparent TLS listener")
 	tcpPort := flag.Uint("transparent-tcp-port", 0, "the TCP port at the table's listen address where the host's firewall redirects the other TCP ports of a workspace on the internet (sluice ADR 0020); 0 opens no transparent TCP listener, and it works on Linux alone")
 	dnsPort := flag.Uint("transparent-dns-port", 0, "the port, UDP and TCP, at the table's listen address where the host's firewall sends a workspace's port 53; 0 opens no DNS listener")
+	maxConnections := flag.Int("max-connections", gateway.DefaultMaxConnections, "the connections one workspace may hold at once, at every listener together; one more is closed")
+	idleTimeout := flag.Duration("idle-timeout", gateway.DefaultIdleTimeout, "how long a workspace's connection may carry nothing before the gateway ends it")
 	metricsAt := flag.String("metrics", "", "the TCP address, host:port, where the gateway's OpenTelemetry metrics are served for Prometheus at /metrics; empty serves none")
 	createKey := flag.Bool("create-key", false, "make an X25519 key where --key-store keeps it, PKCS#8 PEM, when none is held there, as a gateway run on its own on a PC needs: in the --keys directory, mode 0600, or in the OS keychain's item")
 	keyStore := flag.String("key-store", keys.StoreFile, "where the private keys are kept: \"file\", the --keys directory, or \"keychain\", one key in the OS keychain's item "+keys.KeychainService+"/--keychain-account (the Secret Service on Linux, the login keychain on macOS), or the --keys directory, with a warning, when there is no keychain")
@@ -101,6 +103,12 @@ func run() error {
 	dnsAt, err := optionalPort("transparent-dns-port", *dnsPort)
 	if err != nil {
 		return err
+	}
+	if *maxConnections <= 0 {
+		return fmt.Errorf("--max-connections %d is not above 0", *maxConnections)
+	}
+	if *idleTimeout <= 0 {
+		return fmt.Errorf("--idle-timeout %v is not above 0", *idleTimeout)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -157,18 +165,20 @@ func run() error {
 	}
 	dialer := gateway.NewDialer()
 	g := gateway.New(gateway.Config{Metrics: metrics.New(meter), Log: log, Authorities: ca.NewStore(*state), ControlSocket: *control,
-		ProxyPort: proxyAt,
-		LLMPort:   llmAt,
-		HTTPPort:  httpAt,
-		TLSPort:   tlsAt,
-		TCPPort:   tcpAt,
-		DNSPort:   dnsAt,
-		Keys:      src.Load,
-		Ledger:    core.NewLedger(epoch, sink),
-		Dialer:    dialer,
-		Tokens:    provider.NewTokens(gateway.TokenClient(dialer, nil)),
-		LLMClient: gateway.LLMClient(dialer, nil),
-		Broker:    tokenBrokerPort})
+		ProxyPort:      proxyAt,
+		LLMPort:        llmAt,
+		HTTPPort:       httpAt,
+		TLSPort:        tlsAt,
+		TCPPort:        tcpAt,
+		DNSPort:        dnsAt,
+		MaxConnections: *maxConnections,
+		IdleTimeout:    *idleTimeout,
+		Keys:           src.Load,
+		Ledger:         core.NewLedger(epoch, sink),
+		Dialer:         dialer,
+		Tokens:         provider.NewTokens(gateway.TokenClient(dialer, nil)),
+		LLMClient:      gateway.LLMClient(dialer, nil),
+		Broker:         tokenBrokerPort})
 	srv := &http.Server{Handler: g.ControlHandler(), ReadHeaderTimeout: 5 * time.Second}
 	errs := make(chan error, 1)
 	go func() { errs <- srv.Serve(l) }()

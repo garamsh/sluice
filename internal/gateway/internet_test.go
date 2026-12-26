@@ -32,9 +32,9 @@ type online struct {
 	dst atomic.Pointer[netip.AddrPort]
 }
 
-func newOnline(t *testing.T, on bool) *online {
+func newOnline(t *testing.T, on bool, with ...func(*gateway.Config)) *online {
 	o := &online{}
-	o.checked = newChecked(t, on, ok, func(c *gateway.Config) {
+	o.checked = newChecked(t, on, ok, append([]func(*gateway.Config){func(c *gateway.Config) {
 		c.TCPPort = tcpPort
 		c.OriginalDst = func(net.Conn) (netip.AddrPort, error) {
 			if d := o.dst.Load(); d != nil {
@@ -42,7 +42,7 @@ func newOnline(t *testing.T, on bool) *online {
 			}
 			return netip.AddrPort{}, errors.New("no original destination")
 		}
-	})
+	}}, with...)...)
 	return o
 }
 

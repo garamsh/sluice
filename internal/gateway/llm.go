@@ -36,22 +36,20 @@ var llmHeaders = []string{"X-Api-Key", "Authorization"}
 func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	now := g.conf.Now()
 	rec := llmRecord{record: record{method: r.Method, port: g.conf.LLMPort}}
-	tag, onSocket := socketOfRequest(r)
-	if onSocket {
-		rec.socket, rec.port = tag.path, 0
-	} else if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
-		rec.source = ap.Addr().Unmap()
+	c, ok := heldOf(r)
+	if !ok {
+		g.refuseLLM(w, rec, refusal{http.StatusInternalServerError, "the request came in on no connection of the gateway's"})
+		return
+	}
+	if rec.source = c.source; c.tag != nil {
+		rec.socket, rec.port = c.tag.path, 0
 	}
 	st := g.state.Load()
 	if st == nil {
 		g.refuseLLM(w, rec, refusal{http.StatusServiceUnavailable, "the gateway holds no table"})
 		return
 	}
-	var at *socketTag
-	if onSocket {
-		at = &tag
-	}
-	ws, reason, ok := st.workspaceOf(rec.source, at)
+	ws, reason, ok := st.workspaceOf(c.source, c.tag)
 	if !ok {
 		g.refuseLLM(w, rec, refusal{http.StatusForbidden, reason})
 		return
@@ -161,6 +159,15 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	} else {
 		req.Header.Set("X-Api-Key", string(b.Value))
 	}
+	bound := func(ws core.Workspace, _ func(netip.Addr, core.Reach) bool) bool {
+		now, ok := ws.LLMBinding(name)
+		return ok && now.Secret == b.Secret && now.Hosts[0] == to
+	}
+	if !c.to(to.Name(), to.Port(), nil, bound) {
+		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the workspace no longer binds the secret"})
+		return
+	}
+	defer c.nowhere()
 	resp, err := g.conf.LLMClient.Do(req)
 	if err != nil {
 		g.meter.Count(mu, rec.model, now, 0, 0)

@@ -11,3 +11,11 @@ import (
 func (g *Gateway) SkipAddressCheck() {
 	g.checkAddress = func(netip.Addr, core.Networks, core.Reach) error { return nil }
 }
+
+// Held returns how many connections and how many DNS queries g holds for the workspace id, so that a
+// test waits for the gateway to have taken what it sent.
+func (g *Gateway) Held(id string) (conns, queries int) {
+	g.holding.mu.Lock()
+	defer g.holding.mu.Unlock()
+	return g.holding.counts[id], g.holding.queries[id]
+}

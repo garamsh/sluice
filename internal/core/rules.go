@@ -200,9 +200,12 @@ func (w Workspace) ReachOfName(name string) Reach {
 // PermitsName reports whether w may ask for name on some port, as the DNS listener answers a name
 // (sluice ADR 0007).
 func (w Workspace) PermitsName(name string) bool {
-	if w.Internet && isHost(name) {
-		return true
-	}
+	return w.Internet && isHost(name) || w.NamesHost(name)
+}
+
+// NamesHost reports whether one of w's destinations matches name on some port. A workspace is told
+// why such a name leads nowhere, and not why another one does.
+func (w Workspace) NamesHost(name string) bool {
 	for _, d := range w.Destinations {
 		if d.Matches(name, d.Port()) {
 			return true

@@ -202,6 +202,8 @@ What such a program, a desktop app or a node agent, changes when it takes the re
 3. **List each private service a workspace reaches** in that workspace's `internal`, as `<name>:<port>` with the port written, 443 too, and no `*.`. Name the same destination in its `hosts`: `internal` alone opens nothing, and neither does a wildcard in `hosts`. There is no list for the whole table.
 4. **Expect no way to loopback, link-local, a cloud's metadata service, the host's own addresses or another workspace** through `internal`. A service on the gateway's own host that a workspace needs moves to another address.
 5. **Give a token provider a public address.** A GitHub App's `api` and an OAuth `tokenUrl` at a private address are refused. An `llm` secret's host may be private with nothing listed, and the workspace reaches it at the LLM listener alone.
+6. **Expect a table to end connections.** One whose workspace the new table no longer holds, or whose destination it no longer lets the workspace reach, is closed as the table is taken, a transfer under way among them. A table set again, or changed elsewhere, ends none ([ADR 0022](../architecture/adr/0022-a-workspace-holds-at-most-1024-connections-and-a-new-table-ends-those-it-gives-no-right-to.md)).
+7. **Expect a workspace to hold at most 1024 connections**, and a silent one to be ended after 2 hours and 4 minutes. `--max-connections` and `--idle-timeout` change them. `egress holds fewer connections than it is asked to` in the log means that the process's file limit is low: raise `LimitNOFILE` in the unit, or `ulimit -n`.
 6. **Take `limits` out of each `llm` secret.** Seal again the value of a secret that stated one above 0: the value sealed with it does not open. A value sealed with none, or with zeros, opens as before. Stop reading `llmLimit` records, the event `sh.garam.sluice.llm.limit` and the metric `sluice.llm.limits`.
 7. **Take an `llm` secret's host out of the workspace's `hosts`** unless the workspace is to reach that host itself. The LLM listener no longer needs it there.
 8. **Set `internet` to true** for a workspace that may reach every public address ([below](#give-a-workspace-the-internet)). Leave it out for one that reaches its `hosts` alone.
@@ -209,7 +211,7 @@ What such a program, a desktop app or a node agent, changes when it takes the re
 
 ## Read what the gateway did
 
-`journalctl -u sluice` on the Machine's host holds one line for each tunnel (`egress tunnel`), each request it forwarded (`egress request`) and each refusal (`egress refused`). Each line has the source address, `workspace=<the Machine's id>`, the method, the host and port, and the outcome. A forwarded request also names the secrets put in, as `secrets=[<caller>/<name>]`, and a refusal its status and reason. No line holds a value, a sealed value, a header value, a path or a query. The LLM listener adds a line for each request (`egress llm`, with the secret, the model, the status and the tokens) and, once each minute ends, the minute's counts of each Machine, secret and model (`egress llm usage`: `requests`, `inputTokens`, `outputTokens` and `refused`). No line holds a prompt, an answer or the key.
+`journalctl -u sluice` on the Machine's host holds one line for each tunnel (`egress tunnel`), each request it forwarded (`egress request`) and each refusal (`egress refused`), and one for each connection the gateway ended before its two sides did (`egress ended`). Each line has the source address, `workspace=<the Machine's id>`, the method, the host and port, and the outcome. A forwarded request also names the secrets put in, as `secrets=[<caller>/<name>]`, and a refusal its status and reason. No line holds a value, a sealed value, a header value, a path or a query. The LLM listener adds a line for each request (`egress llm`, with the secret, the model, the status and the tokens) and, once each minute ends, the minute's counts of each Machine, secret and model (`egress llm usage`: `requests`, `inputTokens`, `outputTokens` and `refused`). No line holds a prompt, an answer or the key.
 
 With `--metrics 127.0.0.1:9464`, the same counts are OpenTelemetry metrics at `http://127.0.0.1:9464/metrics` in Prometheus's format: `sluice_connections_total`, `sluice_secret_uses_total`, `sluice_llm_requests_total` and `sluice_llm_tokens_total`, by workspace and secret and never by value, path or query. Bind it where only the collector reaches it.
 
@@ -244,12 +246,20 @@ A program that uses the proxy needs nothing more: `CONNECT` takes any name or ad
        tcp dport 443 dnat to 10.88.0.1:8443
        meta l4proto tcp dnat to 10.88.0.1:9000
      }
+     chain forward {
+       type filter hook forward priority filter;
+       ip saddr 10.88.0.0/16 drop
+     }
    }
    ```
 
-3. Drop the workspace's other UDP, ICMP and IPv6, which the gateway does not take.
+   The `forward` chain drops everything the host would route on for a workspace. The redirects above send a connection to the gateway's own address, so none of them passes it; what does is what they leave: UDP, ICMP and every other protocol, and TCP that the kernel's connection tracking calls invalid, such as a segment with SYN and FIN both, which no redirect applies to. Without the chain those packets reach the network with no check and no record.
+
+3. Drop the workspace's IPv6 as well, which the gateway does not take and the table above, an `ip` one, does not see.
 
 The gateway asks the kernel where each redirected connection was going, checks that address and connects to it. It closes a connection on port 9000 from a workspace without `internet`, to port 25, or to an address it refuses, with an `egress refused` line that names the address and port. An `internal` destination on a port other than 80 and 443 is reached through the proxy alone.
+
+A name its `hosts` do not hold that resolves inside is answered as one that does not exist, `NXDOMAIN` or 502; the `egress refused` line says which it was.
 
 ## Show the token broker the cluster's SVID
 

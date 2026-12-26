@@ -103,6 +103,15 @@ type Config struct {
 	// LLMClient sends the LLM listener's requests on to a model API: LLMClient's client. It is
 	// required.
 	LLMClient *http.Client
+	// MaxConnections is how many connections a workspace may hold at once, at every listener
+	// together: DefaultMaxConnections when 0. One more is closed.
+	MaxConnections int
+	// IdleTimeout is how long a workspace's connection may carry no byte either way before the
+	// gateway ends it: DefaultIdleTimeout when 0.
+	IdleTimeout time.Duration
+	// Files is how many file descriptors the process may hold, which bounds the connections of every
+	// workspace together: its RLIMIT_NOFILE when 0.
+	Files uint64
 	// Broker asks the caller's token broker for a broker secret's token (sluice ADR 0008): none
 	// when nil, and a request that needs one is refused. The caller closes it after the gateway.
 	Broker core.Broker
@@ -158,6 +167,9 @@ type Gateway struct {
 	wide sync.Map
 	// nonces are the latest DPoP-Nonce of each origin, for the proofs of bound tokens.
 	nonces nonces
+
+	// holding is what the gateway holds open for the workspaces.
+	holding *holding
 
 	mu sync.Mutex // held while a table is set; guards tcp and sockets
 	// tcp are the listeners at the table's address.
@@ -230,15 +242,30 @@ func New(conf Config) *Gateway {
 	if conf.Metrics == nil {
 		conf.Metrics = uncounted{}
 	}
+	if conf.MaxConnections == 0 {
+		conf.MaxConnections = DefaultMaxConnections
+	}
+	if conf.IdleTimeout == 0 {
+		conf.IdleTimeout = DefaultIdleTimeout
+	}
+	if conf.Files == 0 {
+		conf.Files = fileLimit()
+	}
+	holding := newHolding(conf.MaxConnections, conf.Files)
+	if holding.each < conf.MaxConnections {
+		conf.Log.Warn("egress holds fewer connections than it is asked to: the process's file limit is low",
+			"files", conf.Files, "maxConnections", conf.MaxConnections, "each", holding.each, "all", holding.all)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: core.NewMeter(), cas: core.NewCAs(conf.Authorities, time.Now),
-		ledger: conf.Ledger, metrics: conf.Metrics, checkAddress: core.CheckAddress, sockets: map[string]openSocket{}}
+		ledger: conf.Ledger, metrics: conf.Metrics, checkAddress: core.CheckAddress, sockets: map[string]openSocket{}, holding: holding}
 	if conf.Dialer != nil {
 		conf.Dialer.gw.Store(g)
 	}
 	g.secrets = core.NewSecrets(conf.Tokens, conf.Broker, time.Now)
 	g.llm = &http.Server{Handler: http.HandlerFunc(g.serveLLM), ReadHeaderTimeout: requestTimeout,
-		BaseContext: func(net.Listener) context.Context { return ctx }, ConnContext: socketContext}
+		IdleTimeout: idleLLM,
+		BaseContext: func(net.Listener) context.Context { return ctx }, ConnContext: heldContext}
 	tick := conf.UsageTick
 	if tick == nil {
 		t := time.NewTicker(time.Minute)
@@ -260,7 +287,7 @@ func (uncounted) LLM(core.Use, string, int64, int64) {}
 // once and admitted by the address check for reach. It is how the gateway reaches a token provider,
 // whose API URL a secret names, and a model API, so a secret cannot lead the gateway to the host or
 // another workspace either. A refusal is a *core.AddressRefusal with its reason.
-func (g *Gateway) dialChecked(addr string, reach core.Reach) (net.Conn, error) {
+func (g *Gateway) dialChecked(addr string, reach core.Reach) (*dialed, error) {
 	host, port, ok := splitAuthority(addr)
 	if !ok {
 		return nil, &core.AddressRefusal{Reason: "the provider's address is not a host and a port"}
@@ -269,19 +296,23 @@ func (g *Gateway) dialChecked(addr string, reach core.Reach) (net.Conn, error) {
 	if st == nil {
 		return nil, &core.AddressRefusal{Reason: "the gateway holds no table"}
 	}
-	up, r := g.connect(host, port, &st.Rules, reach)
+	up, at, r := g.dial(host, port, &st.Rules, reach)
 	if up == nil {
 		return nil, &core.AddressRefusal{Reason: r.reason}
 	}
-	return up, nil
+	d := g.keep(up, at, reach)
+	if d == nil {
+		return nil, &core.AddressRefusal{Reason: insideOnly.reason}
+	}
+	return d, nil
 }
 
 // SetTable replaces the gateway's whole table. A table that does not check is refused with
 // ErrInvalid, and one whose listen address or sockets cannot be opened, or whose CAs cannot be read
 // or made, with that error; either way the gateway keeps the table and the listeners it had. A
 // table with a new listen address opens the new listener before it closes the old one, and one
-// with no listen address closes it. A tunnel already carried goes on under the table it was
-// checked against.
+// with no listen address closes it. A connection already open goes on when the new table holds its
+// workspace and lets it go where it goes, and is ended when it does not (sluice ADR 0022).
 //
 // Each workspace known by its sockets has its two sockets opened, mode 0600 (mvmd ADR 0124 item 5): a
 // table opens the sockets it adds before it is taken, keeps open the ones the table before held
@@ -352,7 +383,10 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 			return err
 		}
 	}
-	g.state.Store(&state{Rules: rules, authorities: authorities})
+	taken := &state{Rules: rules, authorities: authorities}
+	g.state.Store(taken)
+	g.endRevoked(taken)
+	g.conf.LLMClient.CloseIdleConnections()
 	for path, s := range g.sockets {
 		if _, kept := want[path]; !kept {
 			_ = s.l.Close()
@@ -362,9 +396,9 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 	for path, s := range opened {
 		g.sockets[path] = s
 		if s.tag.llm {
-			g.serveLLMListener(s.l, path)
+			g.serveLLMListener(heldListener{s.l, g, "llm", &s.tag}, path)
 		} else {
-			g.conns.Go(func() { g.accept(s.l, func(c net.Conn) { g.serve(c, &s.tag) }) })
+			g.conns.Go(func() { g.accept(heldListener{s.l, g, "proxy", &s.tag}, g.serve) })
 		}
 	}
 	if moved {
@@ -373,16 +407,16 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 		}
 		g.tcp = tcp
 		if tcp != nil {
-			g.conns.Go(func() { g.accept(tcp.proxy, func(c net.Conn) { g.serve(c, nil) }) })
-			g.serveLLMListener(tcp.llm, tcp.llm.Addr().String())
+			g.conns.Go(func() { g.accept(heldListener{tcp.proxy, g, "proxy", nil}, g.serve) })
+			g.serveLLMListener(heldListener{tcp.llm, g, "llm", nil}, tcp.llm.Addr().String())
 			if tcp.http != nil {
-				g.conns.Go(func() { g.accept(tcp.http, g.serveHTTP) })
+				g.conns.Go(func() { g.accept(heldListener{tcp.http, g, "http", nil}, g.serveHTTP) })
 			}
 			if tcp.tls != nil {
-				g.conns.Go(func() { g.accept(tcp.tls, g.serveTLS) })
+				g.conns.Go(func() { g.accept(heldListener{tcp.tls, g, "tls", nil}, g.serveTLS) })
 			}
 			if tcp.tcp != nil {
-				g.conns.Go(func() { g.accept(tcp.tcp, g.serveTCP) })
+				g.conns.Go(func() { g.accept(heldListener{tcp.tcp, g, "tcp", nil}, g.serveTCP) })
 			}
 			if tcp.dns != nil {
 				g.serveDNSServers(tcp.dns)
@@ -506,9 +540,6 @@ func (g *Gateway) openSockets(want map[string]socketTag) (map[string]openSocket,
 		if err != nil {
 			closeSockets(opened)
 			return nil, fmt.Errorf("listen on the socket %s of workspace %s: %w", path, t.workspace, err)
-		}
-		if t.llm {
-			l = socketListener{Listener: l, tag: t}
 		}
 		opened[path] = openSocket{tag: t, l: l}
 	}
@@ -638,10 +669,13 @@ func (g *Gateway) Close() error {
 // acceptRetry is how long the gateway waits after an accept that failed before it accepts again.
 const acceptRetry = 100 * time.Millisecond
 
+// idleLLM is how long the LLM listener keeps a workspace's connection for its next request.
+const idleLLM = 5 * time.Minute
+
 // accept serves each connection l accepts with serve until l is closed.
-func (g *Gateway) accept(l net.Listener, serve func(net.Conn)) {
+func (g *Gateway) accept(l heldListener, serve func(*held)) {
 	for {
-		c, err := l.Accept()
+		c, err := l.next()
 		if errors.Is(err, net.ErrClosed) {
 			return
 		}

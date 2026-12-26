@@ -7,7 +7,8 @@ package core
 // a placeholder, a header, a path or a query, as no record holds one.
 type Metrics interface {
 	// Connection counts one connection or request of workspace's that came in on the listener via,
-	// with its outcome: carried, intercepted, forwarded, failed or refused.
+	// with its outcome: carried, intercepted, forwarded, failed or refused, or limited
+	// for one closed because the workspace, or the gateway, holds as many as it may.
 	Connection(workspace, via, outcome string)
 	// SecretUse counts one value of u's secret put in a request to host.
 	SecretUse(u Use, host string)

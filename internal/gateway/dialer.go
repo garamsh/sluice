@@ -42,12 +42,23 @@ func (d *Dialer) dial(addr string, reach core.Reach) (net.Conn, error) {
 	if g == nil {
 		return nil, &core.AddressRefusal{Reason: "the gateway holds no table"}
 	}
-	return g.dialChecked(addr, reach)
+	c, err := g.dialChecked(addr, reach)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
 }
 
 // noRedirect keeps an answer that redirects as the provider's answer, not a place to send a key or
 // a token to.
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// A client of a token provider or a model API keeps a connection for its next request for
+// idleProvider, and at most maxIdleProvider of them.
+const (
+	idleProvider    = 90 * time.Second
+	maxIdleProvider = 32
+)
 
 // dialFunc is http.Transport's DialContext.
 type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -57,6 +68,8 @@ type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 func transport(dial dialFunc, roots *x509.CertPool) *http.Transport {
 	return &http.Transport{
 		DialContext:     dial,
+		MaxIdleConns:    maxIdleProvider,
+		IdleConnTimeout: idleProvider,
 		TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
 	}
 }

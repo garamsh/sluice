@@ -42,12 +42,12 @@ func (g *Gateway) goingTo(c net.Conn, ws core.Workspace) (host string, port uint
 // whose Host names its destination on port 80. It goes where the proxy sends the same request in
 // absolute form, http://Host/path, so a bound secret's host gets it over verified TLS with the
 // secret put in, and another of the workspace's hosts gets it as plain HTTP.
-func (g *Gateway) serveHTTP(c net.Conn) {
+func (g *Gateway) serveHTTP(c *held) {
 	defer func() { _ = c.Close() }()
 	stop := context.AfterFunc(g.ctx, func() { _ = c.Close() })
 	defer stop()
 
-	rec := record{source: addrOf(c.RemoteAddr()), via: "http"}
+	rec := record{source: c.source, via: "http"}
 	_ = c.SetReadDeadline(time.Now().Add(requestTimeout))
 	limited := &io.LimitedReader{R: c, N: maxRequestHeader}
 	req, err := http.ReadRequest(bufio.NewReader(limited))
@@ -77,7 +77,7 @@ func (g *Gateway) serveHTTP(c net.Conn) {
 	rec.host = host
 	if ws.Internet && !named(host) {
 		var reason string
-		if rec.host, rec.port, reason = g.goingTo(c, ws); reason != "" {
+		if rec.host, rec.port, reason = g.goingTo(c.Conn, ws); reason != "" {
 			g.refuse(c, rec, refusal{http.StatusForbidden, reason})
 			return
 		}
@@ -137,12 +137,12 @@ func readHello(ctx context.Context, c net.Conn) (string, []byte) {
 // name, unless the workspace is on the internet.
 // To a destination the workspace's CA was made for, the gateway opens TLS inside as it does inside a
 // CONNECT; to another, it carries the ClientHello and what follows unread.
-func (g *Gateway) serveTLS(c net.Conn) {
+func (g *Gateway) serveTLS(c *held) {
 	defer func() { _ = c.Close() }()
 	stop := context.AfterFunc(g.ctx, func() { _ = c.Close() })
 	defer stop()
 
-	rec := record{source: addrOf(c.RemoteAddr()), via: "tls", method: "TLS", port: 443}
+	rec := record{source: c.source, via: "tls", method: "TLS", port: 443}
 	_ = c.SetReadDeadline(time.Now().Add(requestTimeout))
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	host, hello := readHello(ctx, c)
@@ -161,7 +161,7 @@ func (g *Gateway) serveTLS(c net.Conn) {
 	rec.workspace = ws.ID
 	switch {
 	case ws.Internet && len(hello) != 0 && !named(host):
-		if rec.host, rec.port, reason = g.goingTo(c, ws); reason != "" {
+		if rec.host, rec.port, reason = g.goingTo(c.Conn, ws); reason != "" {
 			g.drop(rec, reason)
 			return
 		}
@@ -177,12 +177,12 @@ func (g *Gateway) serveTLS(c net.Conn) {
 
 // serveTCP answers one connection of the transparent TCP listener: it carries a workspace on the
 // internet's connection to where it was going, unread, and closes any other.
-func (g *Gateway) serveTCP(c net.Conn) {
+func (g *Gateway) serveTCP(c *held) {
 	defer func() { _ = c.Close() }()
 	stop := context.AfterFunc(g.ctx, func() { _ = c.Close() })
 	defer stop()
 
-	rec := record{source: addrOf(c.RemoteAddr()), via: "tcp", method: "TCP"}
+	rec := record{source: c.source, via: "tcp", method: "TCP"}
 	st := g.state.Load()
 	if st == nil {
 		g.drop(rec, "the gateway holds no table")
@@ -194,7 +194,7 @@ func (g *Gateway) serveTCP(c net.Conn) {
 		return
 	}
 	rec.workspace = ws.ID
-	if rec.host, rec.port, reason = g.goingTo(c, ws); reason != "" {
+	if rec.host, rec.port, reason = g.goingTo(c.Conn, ws); reason != "" {
 		g.drop(rec, reason)
 		return
 	}
@@ -203,8 +203,8 @@ func (g *Gateway) serveTCP(c net.Conn) {
 
 // carry connects c to rec's host and port, which ws may ask for, and carries read, what was read of
 // c, and what follows. To a destination of ws's hosts its CA was made for it opens TLS inside.
-func (g *Gateway) carry(c net.Conn, read []byte, st *state, ws core.Workspace, rec record) {
-	up, r := g.connect(rec.host, rec.port, &st.Rules, ws.Reach(rec.host, rec.port))
+func (g *Gateway) carry(c *held, read []byte, st *state, ws core.Workspace, rec record) {
+	up, r := g.connect(c, rec.host, rec.port, st, ws)
 	if up == nil {
 		g.drop(rec, r.reason)
 		return
@@ -216,7 +216,7 @@ func (g *Gateway) carry(c net.Conn, read []byte, st *state, ws core.Workspace, r
 	_ = c.SetReadDeadline(time.Time{})
 	from := io.MultiReader(bytes.NewReader(read), c)
 	if a := st.authorities[ws.ID]; a != nil && a.Covers(rec.host, rec.port) && ws.Names(rec.host, rec.port) {
-		g.intercept(&bufferedConn{Conn: c, r: from}, up, ws, a, rec, true, &st.Rules)
+		g.intercept(&bufferedConn{Conn: c, r: from}, up, ws, a, rec, true, func() (net.Conn, refusal) { return g.dialTLS(c, rec.host, rec.port, st, ws) })
 		return
 	}
 	sent, received := tunnel(c, from, up)

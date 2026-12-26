@@ -34,9 +34,9 @@ func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
 // CONNECT's host or is refused, and relay it with the secrets put in (item 7). The upstream
 // connection carries that one request; the workspace sends its next one in a CONNECT of its own.
 // A transparent connection (sluice ADR 0003) sent no CONNECT, so it is answered nothing before its
-// TLS and closed unanswered where a CONNECT would be refused. rules admit the addresses of a second
-// connection to the destination, which a request sent again opens.
-func (g *Gateway) intercept(c, up net.Conn, ws core.Workspace, a core.Authority, rec record, transparent bool, rules *core.Rules) {
+// TLS and closed unanswered where a CONNECT would be refused. redial opens a second connection to the
+// destination, for a request sent again.
+func (g *Gateway) intercept(c, up net.Conn, ws core.Workspace, a core.Authority, rec record, transparent bool, redial func() (net.Conn, refusal)) {
 	refuse := func(r refusal) {
 		if transparent {
 			g.drop(rec, r.reason)
@@ -86,7 +86,7 @@ func (g *Gateway) intercept(c, up net.Conn, ws core.Workspace, a core.Authority,
 	}
 	_ = in.SetReadDeadline(time.Time{})
 	limited.N = math.MaxInt64
-	g.relay(in, req, upTLS, ws, destination{rec.host, rec.port, true}, rec, func() (net.Conn, refusal) { return g.dialTLS(rec.host, rec.port, rules, ws.Reach(rec.host, rec.port)) })
+	g.relay(in, req, upTLS, ws, destination{rec.host, rec.port, true}, rec, redial)
 	_ = in.CloseWrite()
 }
 

@@ -44,7 +44,7 @@ func New(m metric.Meter) *Metrics {
 }
 
 // Connection counts one connection or request of workspace's that came in on via with its
-// outcome: carried, intercepted, forwarded, failed or refused.
+// outcome: carried, intercepted, forwarded, failed, refused or limited.
 func (t *Metrics) Connection(workspace, via, outcome string) {
 	t.connections.Add(context.Background(), 1, metric.WithAttributes(
 		attribute.String("workspace", workspace), attribute.String("via", via), attribute.String("outcome", outcome)))

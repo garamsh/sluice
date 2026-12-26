@@ -53,33 +53,47 @@ func (r record) attrs() []any {
 }
 
 // refusal is an answer the gateway gives instead of a tunnel: its status and the reason, which the
-// workspace reads and the log records.
+// log records and the workspace reads as told gives it.
 type refusal struct {
 	status int
 	reason string
 }
 
+// The refusals of a name that leads nowhere: for one the workspace's hosts name, unresolved and
+// insideOnly; for another, unnamed and unnamedInside, which the log tells apart and the workspace is
+// told the same of, so that it cannot learn which names exist inside.
+var (
+	unresolved    = refusal{http.StatusBadGateway, "the destination did not resolve"}
+	insideOnly    = refusal{http.StatusForbidden, "the destination resolves only to addresses a workspace may not reach"}
+	unnamed       = refusal{http.StatusBadGateway, "the destination, which the hosts do not name, did not resolve"}
+	unnamedInside = refusal{http.StatusBadGateway, "the destination, which the hosts do not name, resolves only to addresses a workspace may not reach"}
+)
+
+// told is the reason the workspace reads.
+func (r refusal) told() string {
+	if r == unnamed || r == unnamedInside {
+		return "the destination did not resolve to an address the workspace may reach"
+	}
+	return r.reason
+}
+
 func (g *Gateway) refuse(c io.Writer, rec record, r refusal) {
 	g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "refused", "status", r.status, "reason", r.reason)...)
 	g.metrics.Connection(rec.workspace, rec.via, "refused")
-	body := r.reason + "\n"
+	body := r.told() + "\n"
 	_, _ = fmt.Fprintf(c, "HTTP/1.1 %d %s\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
 		r.status, http.StatusText(r.status), len(body), body)
 }
 
 // serve answers one connection: one request, and for a CONNECT it carries, the tunnel after it.
-// The connection's workspace is the one of the socket tag names, or when tag is nil the one of its
-// source address.
-func (g *Gateway) serve(c net.Conn, tag *socketTag) {
+func (g *Gateway) serve(c *held) {
 	defer func() { _ = c.Close() }()
 	stop := context.AfterFunc(g.ctx, func() { _ = c.Close() })
 	defer stop()
 
-	rec := record{via: "proxy"}
-	if tag != nil {
-		rec.socket = tag.path
-	} else {
-		rec.source = addrOf(c.RemoteAddr())
+	rec := record{via: "proxy", source: c.source}
+	if c.tag != nil {
+		rec.socket = c.tag.path
 	}
 	_ = c.SetReadDeadline(time.Now().Add(requestTimeout))
 	limited := &io.LimitedReader{R: c, N: maxRequestHeader}
@@ -96,7 +110,7 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 		g.refuse(c, rec, refusal{http.StatusServiceUnavailable, "the gateway holds no table"})
 		return
 	}
-	ws, reason, ok := st.workspaceOf(rec.source, tag)
+	ws, reason, ok := st.workspaceOf(c.source, c.tag)
 	if !ok {
 		rec.host = hostOf(req)
 		g.refuse(c, rec, refusal{http.StatusForbidden, reason})
@@ -117,7 +131,7 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 		g.refuse(c, rec, refusal{http.StatusForbidden, "the destination is not one of the workspace's hosts"})
 		return
 	}
-	up, r := g.connect(host, port, &st.Rules, ws.Reach(host, port))
+	up, r := g.connect(c, host, port, st, ws)
 	if up == nil {
 		g.refuse(c, rec, r)
 		return
@@ -129,7 +143,7 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 	_ = c.SetReadDeadline(time.Time{})
 	limited.N = math.MaxInt64
 	if a := st.authorities[ws.ID]; a != nil && a.Covers(host, port) && ws.Names(host, port) {
-		g.intercept(&bufferedConn{Conn: c, r: br}, up, ws, a, rec, false, &st.Rules)
+		g.intercept(&bufferedConn{Conn: c, r: br}, up, ws, a, rec, false, func() (net.Conn, refusal) { return g.dialTLS(c, host, port, st, ws) })
 		return
 	}
 	if _, err := io.WriteString(c, established); err != nil {
@@ -146,7 +160,7 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 // of the workspace's hosts, as plain HTTP with nothing put in. A URL that names no port is the
 // entry of port 443 when a bound secret is allowed for it, and of port 80 otherwise
 // (docs/architecture/egress.md). limited bounds what is read of c until the request is taken.
-func (g *Gateway) forward(c net.Conn, req *http.Request, limited *io.LimitedReader, st *state, ws core.Workspace, rec record) {
+func (g *Gateway) forward(c *held, req *http.Request, limited *io.LimitedReader, st *state, ws core.Workspace, rec record) {
 	rec.host = hostOf(req)
 	if req.URL == nil || req.URL.Scheme != "http" || req.URL.Host == "" {
 		g.refuse(c, rec, refusal{http.StatusBadRequest, "a request other than CONNECT names an http:// URL in absolute form"})
@@ -162,8 +176,8 @@ func (g *Gateway) forward(c net.Conn, req *http.Request, limited *io.LimitedRead
 }
 
 // send connects to to, which ws may ask for, and carries req there.
-func (g *Gateway) send(c net.Conn, req *http.Request, limited *io.LimitedReader, st *state, ws core.Workspace, rec record, to destination) {
-	up, r := g.connect(to.host, to.port, &st.Rules, ws.Reach(to.host, to.port))
+func (g *Gateway) send(c *held, req *http.Request, limited *io.LimitedReader, st *state, ws core.Workspace, rec record, to destination) {
+	up, r := g.connect(c, to.host, to.port, st, ws)
 	if up == nil {
 		g.refuse(c, rec, r)
 		return
@@ -181,7 +195,7 @@ func (g *Gateway) send(c net.Conn, req *http.Request, limited *io.LimitedReader,
 	}
 	_ = c.SetReadDeadline(time.Time{})
 	limited.N = math.MaxInt64
-	g.relay(c, req, up, ws, to, rec, func() (net.Conn, refusal) { return g.dialTLS(to.host, to.port, &st.Rules, ws.Reach(to.host, to.port)) })
+	g.relay(c, req, up, ws, to, rec, func() (net.Conn, refusal) { return g.dialTLS(c, to.host, to.port, st, ws) })
 }
 
 // route returns where an http:// URL goes for the workspace ws, and false when ws may not reach it.
@@ -204,23 +218,48 @@ func route(u *url.URL, ws core.Workspace) (destination, bool) {
 // established is the answer to a CONNECT the gateway carries.
 const established = "HTTP/1.1 200 Connection established\r\n\r\n"
 
-// connect resolves host once, or takes the IP address it is, and connects to the first of its addresses that the check admits for
-// reach, trying the next admitted one when a connection fails. It returns nil and the refusal when no
-// admitted address answers or none is admitted.
-func (g *Gateway) connect(host string, port uint16, rules *core.Rules, reach core.Reach) (net.Conn, refusal) {
+// connect connects c's workspace ws, which may ask for host and port, to them as dial does, and c
+// ends when a table no longer lets it go there.
+func (g *Gateway) connect(c *held, host string, port uint16, st *state, ws core.Workspace) (net.Conn, refusal) {
+	up, addr, r := g.dial(host, port, &st.Rules, ws.Reach(host, port))
+	if up == nil {
+		if named(host) && !ws.NamesHost(host) {
+			switch r {
+			case unresolved:
+				r = unnamed
+			case insideOnly:
+				r = unnamedInside
+			}
+		}
+		return nil, r
+	}
+	if !c.to(host, port, up, func(ws core.Workspace, admits func(netip.Addr, core.Reach) bool) bool {
+		return ws.Permits(host, port) && admits(addr, ws.Reach(host, port))
+	}) {
+		_ = up.Close()
+		return nil, refusal{http.StatusForbidden, "the workspace may no longer reach the destination"}
+	}
+	return up, refusal{}
+}
+
+// dial resolves host once, or takes the IP address it is, and connects to the first of its
+// addresses that the check admits for reach, trying the next admitted one when a connection fails.
+// It returns the address it connected to, or nil and the refusal when no admitted address answers
+// or none is admitted.
+func (g *Gateway) dial(host string, port uint16, rules *core.Rules, reach core.Reach) (net.Conn, netip.Addr, refusal) {
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
 	var addrs []netip.Addr
 	if a, err := netip.ParseAddr(host); err == nil {
 		addrs = []netip.Addr{a}
 	} else if addrs, err = g.conf.Resolve(ctx, host); err != nil || len(addrs) == 0 {
-		return nil, refusal{http.StatusBadGateway, "the destination did not resolve"}
+		return nil, netip.Addr{}, unresolved
 	}
 	networks, err := g.networks(rules)
 	if err != nil {
-		return nil, refusal{http.StatusServiceUnavailable, "the host's own addresses could not be read"}
+		return nil, netip.Addr{}, refusal{http.StatusServiceUnavailable, "the host's own addresses could not be read"}
 	}
-	r := refusal{http.StatusForbidden, "the destination resolves only to addresses a workspace may not reach"}
+	r := insideOnly
 	for _, a := range addrs {
 		if g.checkAddress(a, networks, reach) != nil {
 			continue
@@ -229,11 +268,11 @@ func (g *Gateway) connect(host string, port uint16, rules *core.Rules, reach cor
 		up, err := g.conf.Dial(dctx, netip.AddrPortFrom(a.Unmap(), port))
 		dcancel()
 		if err == nil {
-			return up, refusal{}
+			return up, a, refusal{}
 		}
 		r = refusal{http.StatusBadGateway, "the destination did not answer"}
 	}
-	return nil, r
+	return nil, netip.Addr{}, r
 }
 
 // tunnel copies bytes both ways until each side has ended, and returns how many went to the

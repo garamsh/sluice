@@ -14,7 +14,7 @@ import (
 	"github.com/garamsh/sluice/internal/metrics"
 )
 
-// instrument is what a collector reads of one counter: its unit, its description and its points,
+// instrument is what a collector reads of one counter or gauge: its unit, its description and its points,
 // by the attributes of the point written as key=value joined by commas in their sorted order.
 type instrument struct {
 	unit, description string
@@ -27,10 +27,17 @@ func collect(t *testing.T, r sdkmetric.Reader) map[string]instrument {
 	out := map[string]instrument{}
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
-			sum, ok := m.Data.(metricdata.Sum[int64])
-			require.True(t, ok, "%s is not a sum of int64", m.Name)
+			var points []metricdata.DataPoint[int64]
+			switch d := m.Data.(type) {
+			case metricdata.Sum[int64]:
+				points = d.DataPoints
+			case metricdata.Gauge[int64]:
+				points = d.DataPoints
+			default:
+				require.Fail(t, "not a sum or a gauge of int64", m.Name)
+			}
 			in := instrument{unit: m.Unit, description: m.Description, points: map[string]int64{}}
-			for _, p := range sum.DataPoints {
+			for _, p := range points {
 				var kvs []string
 				for _, kv := range p.Attributes.ToSlice() {
 					kvs = append(kvs, string(kv.Key)+"="+kv.Value.Emit())
@@ -52,6 +59,9 @@ func TestMetrics_CountEachCrossingOfThePortUnderTheNamesUnitsAndAttributesOfADR0
 	m.Connection("ws-1", "dns", "refused")
 	m.SecretUse(u, "api.github.com")
 	m.LLM(u, "m-a", 10, 5, true)
+	m.LimitedName("www.example.com", false)
+	m.LimitedName("www.example.com", true)
+	m.LimitedName("www.example.net", false)
 
 	at := "model=m-a,secret=alice/claude,workspace=ws-1"
 	assert.Equal(t, map[string]instrument{
@@ -65,6 +75,8 @@ func TestMetrics_CountEachCrossingOfThePortUnderTheNamesUnitsAndAttributesOfADR0
 			map[string]int64{"direction=input," + at: 10, "direction=output," + at: 5}},
 		"sluice.llm.usage.unread": {"{request}", "Requests of the LLM listener, sent to a model API, whose usage was not read whole.",
 			map[string]int64{at: 1}},
+		"sluice.limited_name.known": {"{name}", "Whether the addresses of a limited name are known, 1, or not, 0, when a destination on the internet that no hosts name is refused.",
+			map[string]int64{"name=www.example.com": 1, "name=www.example.net": 0}},
 	}, collect(t, reader))
 }
 
@@ -75,5 +87,6 @@ func TestMetrics_MadeFromNoMeterCountWithOneThatRecordsNothing(t *testing.T) {
 		m.Connection("ws-1", "proxy", "carried")
 		m.SecretUse(u, "api.github.com")
 		m.LLM(u, "m-a", 1, 1, true)
+		m.LimitedName("www.example.com", true)
 	})
 }

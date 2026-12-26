@@ -15,4 +15,6 @@ type Metrics interface {
 	// LLM counts one request of u's to model and the input and output tokens the model API
 	// reported for it, and the request as one whose usage was not read whole when unread.
 	LLM(u Use, model string, in, out int64, unread bool)
+	// LimitedName says whether the addresses of the limited name are known (sluice ADR 0026).
+	LimitedName(name string, known bool)
 }

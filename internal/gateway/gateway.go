@@ -44,6 +44,14 @@ type Config struct {
 	// names, its host written as a name: a workspace's hosts, and a token provider's or a model
 	// API's host. None when zero (sluice ADR 0024).
 	FakeIP netip.Prefix
+	// LimitedNames are the names whose addresses are reached on the ports each lists alone (sluice ADR
+	// 0026): none when empty.
+	LimitedNames []core.LimitedName
+	// LookupLimited returns a limited name's addresses of network, "ip4" or "ip6", and an error that is a
+	// *net.DNSError with IsNotFound when it has none: DefaultLookupLimited, the host's resolvers.
+	LookupLimited func(ctx context.Context, network, name string) ([]netip.Addr, error)
+	// LimitedTick is when the gateway looks the limited names up again: every 30 seconds when nil.
+	LimitedTick <-chan time.Time
 	// Dial connects to the address the gateway checked: DefaultDial, admitting FakeIP.
 	Dial func(ctx context.Context, to netip.AddrPort) (net.Conn, error)
 	// HostAddrs returns the host's own addresses, which no destination may resolve to, each with the
@@ -62,7 +70,8 @@ type Config struct {
 	Keys func() (map[string]*ecdh.PrivateKey, []error)
 	// ListenLLM opens the LLM listener at the table's address: ListenFreebind on LLMPort.
 	ListenLLM func(addr netip.Addr) (net.Listener, error)
-	// Now is the time an LLM secret's usage is counted at: time.Now.
+	// Now is the time an LLM secret's usage is counted at and a limited name's addresses are found at:
+	// time.Now.
 	Now func() time.Time
 	// UsageTick is when the gateway logs the LLM usage of each minute that ended: every minute
 	// when nil.
@@ -178,6 +187,8 @@ type Gateway struct {
 	metrics core.Metrics
 	// checkAddress is core.CheckAddress, which every address the gateway connects to or answers passes.
 	checkAddress func(netip.Addr, core.Networks, core.Reach) error
+	// limitedNames are Config.LimitedNames and where they lead.
+	limitedNames *core.LimitedNames
 	// wide holds the host's interface prefixes that networks logged as too wide.
 	wide sync.Map
 	// nonces are the latest DPoP-Nonce of each origin, for the proofs of bound tokens.
@@ -227,6 +238,9 @@ func New(conf Config) *Gateway {
 	}
 	if conf.Resolve == nil {
 		conf.Resolve = DefaultResolve
+	}
+	if conf.LookupLimited == nil {
+		conf.LookupLimited = DefaultLookupLimited
 	}
 	if conf.Dial == nil {
 		conf.Dial = dialAdmitting(conf.FakeIP)
@@ -290,7 +304,7 @@ func New(conf Config) *Gateway {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: core.NewMeter(), cas: core.NewCAs(conf.Authorities, time.Now),
-		ledger: conf.Ledger, metrics: conf.Metrics, checkAddress: core.CheckAddress, sockets: map[string]openSocket{}, holding: holding, turns: newTurns(), smallTurns: newTurns(), limits: limitedLog{m: map[string]*limitedCount{}}}
+		ledger: conf.Ledger, metrics: conf.Metrics, checkAddress: core.CheckAddress, limitedNames: core.NewLimitedNames(conf.LimitedNames), sockets: map[string]openSocket{}, holding: holding, turns: newTurns(), smallTurns: newTurns(), limits: limitedLog{m: map[string]*limitedCount{}}}
 	if conf.Dialer != nil {
 		conf.Dialer.gw.Store(g)
 	}
@@ -305,6 +319,7 @@ func New(conf Config) *Gateway {
 		context.AfterFunc(ctx, t.Stop)
 	}
 	g.conns.Go(func() { g.logUsage(tick) })
+	g.followLimitedNames()
 	return g
 }
 
@@ -314,6 +329,7 @@ type uncounted struct{}
 func (uncounted) Connection(string, string, string)        {}
 func (uncounted) SecretUse(core.Use, string)               {}
 func (uncounted) LLM(core.Use, string, int64, int64, bool) {}
+func (uncounted) LimitedName(string, bool)                 {}
 
 // dialChecked connects to addr, a host and port, as the gateway connects for a workspace: resolved
 // once and admitted by the address check for reach. It is how the gateway reaches a token provider,
@@ -332,7 +348,7 @@ func (g *Gateway) dialChecked(addr string, reach core.Reach) (*dialed, error) {
 	if up == nil {
 		return nil, &core.AddressRefusal{Reason: r.reason}
 	}
-	d := g.keep(up, at, reach)
+	d := g.keep(up, netip.AddrPortFrom(at, port), reach)
 	if d == nil {
 		return nil, &core.AddressRefusal{Reason: insideOnly.reason}
 	}
@@ -417,7 +433,7 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 	}
 	taken := &state{Rules: rules, authorities: authorities}
 	g.state.Store(taken)
-	g.endRevoked(taken)
+	g.endRevoked(taken, "the table no longer holds the workspace, or its way to the destination", "the table no longer admits the provider's address")
 	if old == nil || !old.Equal(rules) {
 		g.conf.LLMClient.CloseIdleConnections()
 	}

@@ -22,6 +22,7 @@ type Metrics struct {
 	llmRequests metric.Int64Counter
 	llmTokens   metric.Int64Counter
 	llmUnread   metric.Int64Counter
+	nameKnown   metric.Int64Gauge
 }
 
 var _ core.Metrics = (*Metrics)(nil)
@@ -43,6 +44,8 @@ func New(m metric.Meter) *Metrics {
 		metric.WithDescription("Tokens a model API reported for the LLM listener's requests, by direction."))
 	t.llmUnread, _ = m.Int64Counter("sluice.llm.usage.unread", metric.WithUnit("{request}"),
 		metric.WithDescription("Requests of the LLM listener, sent to a model API, whose usage was not read whole."))
+	t.nameKnown, _ = m.Int64Gauge("sluice.limited_name.known", metric.WithUnit("{name}"),
+		metric.WithDescription("Whether the addresses of a limited name are known, 1, or not, 0, when a destination on the internet that no hosts name is refused."))
 	return t
 }
 
@@ -69,4 +72,13 @@ func (t *Metrics) LLM(u core.Use, model string, in, out int64, unread bool) {
 	if unread {
 		t.llmUnread.Add(ctx, 1, metric.WithAttributes(ws, sec, mod))
 	}
+}
+
+// LimitedName records whether the addresses of the limited name are known.
+func (t *Metrics) LimitedName(name string, known bool) {
+	var v int64
+	if known {
+		v = 1
+	}
+	t.nameKnown.Record(context.Background(), v, metric.WithAttributes(attribute.String("name", name)))
 }

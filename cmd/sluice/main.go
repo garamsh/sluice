@@ -16,6 +16,9 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -58,6 +61,11 @@ func run() error {
 	maxLLMBodies := flag.Int("max-llm-bodies-mib", gateway.DefaultMaxLLMBodies>>20, "the MiB of requests' bodies one workspace may have the gateway hold at once, beside one that came when it held none; a request to the LLM listener, or one whose body a secret is put in, above it is answered 429")
 	metricsAt := flag.String("metrics", "", "the TCP address, host:port, where the gateway's OpenTelemetry metrics are served for Prometheus at /metrics; empty serves none")
 	fakeIP := flag.String("fake-ip-range", "", "a range within "+core.FakeIPs.String()+" that a destination a table names by name may resolve into, for a PC whose VPN or proxy answers names from it (sluice ADR 0024); empty, as in a cluster, admits none")
+	var limitedNames []core.LimitedName
+	flag.Func("limited-name", "a `<name>=<port>[,<port>...]`, such as www.example.com=80,443: each public address the host's resolvers give for the name is reached on those ports alone, by whatever name or address a workspace asks for it (sluice ADR 0026); while the name cannot be found, a public destination no hosts entry names is refused; give the flag once for each name", func(s string) (err error) {
+		limitedNames, err = addLimitedName(limitedNames, s)
+		return err
+	})
 	createKey := flag.Bool("create-key", false, "make an X25519 key where --key-store keeps it, PKCS#8 PEM, when none is held there, as a gateway run on its own on a PC needs: in the --keys directory, mode 0600, or in the OS keychain's item")
 	keyStore := flag.String("key-store", keys.StoreFile, "where the private keys are kept: \"file\", the --keys directory, or \"keychain\", one key in the OS keychain's item "+keys.KeychainService+"/--keychain-account (the Secret Service on Linux, the login keychain on macOS), or the --keys directory, with a warning, when there is no keychain")
 	keychainAccount := flag.String("keychain-account", keys.DefaultKeychainAccount, "the account of the OS keychain's item the key is kept in with --key-store keychain")
@@ -182,6 +190,7 @@ func run() error {
 		TCPPort:        tcpAt,
 		DNSPort:        dnsAt,
 		FakeIP:         fake,
+		LimitedNames:   limitedNames,
 		MaxConnections: *maxConnections,
 		MaxLLMBodies:   *maxLLMBodies << 20,
 		IdleTimeout:    *idleTimeout,
@@ -289,6 +298,28 @@ func fakeIPRange(s string) (netip.Prefix, error) {
 		return netip.Prefix{}, fmt.Errorf("--fake-ip-range %q is not a range within %v", s, core.FakeIPs)
 	}
 	return p.Masked(), nil
+}
+
+// addLimitedName returns names with the one a --limited-name flag's value gives, <name>=<port>[,<port>...],
+// or an error when it gives none or a name names already holds.
+func addLimitedName(names []core.LimitedName, s string) ([]core.LimitedName, error) {
+	name, list, _ := strings.Cut(s, "=")
+	var ports []uint16
+	for p := range strings.SplitSeq(list, ",") {
+		n, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || n == 0 {
+			return nil, fmt.Errorf("%q is not a TCP port", p)
+		}
+		ports = append(ports, uint16(n))
+	}
+	n, err := core.NewLimitedName(name, ports...)
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(names, func(o core.LimitedName) bool { return o.Name() == n.Name() }) {
+		return nil, fmt.Errorf("%s is given twice", n.Name())
+	}
+	return append(names, n), nil
 }
 
 // serveMetrics serves the gateway's OpenTelemetry metrics in Prometheus's format at /metrics on

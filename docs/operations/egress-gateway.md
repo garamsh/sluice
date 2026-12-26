@@ -265,6 +265,13 @@ The gateway asks the kernel where each redirected connection was going, checks t
 
 A name its `hosts` do not hold that resolves inside is answered as one that does not exist, `NXDOMAIN` or 502; the `egress refused` line says which it was.
 
+**When the installation stands behind one public address that publishes a few ports**, that address is public, so such a workspace may try its other ports too. Start the gateway with a name that always leads to the address and the ports it publishes, such as `--limited-name=www.example.com=80,443`, once for each name ([ADR 0026](../architecture/adr/0026-a-limited-names-addresses-are-reached-on-its-ports-alone-and-while-they-are-not-known-only-a-tables-named-destinations-are-amending-adr-0019.md)). The name's address is then reached on those ports alone, by whatever name or address a workspace asks for it.
+
+- **Give the name a short TTL,** and change its record no later than the address: until the gateway finds a new address, the address is open on every port.
+- **Check that the name resolves to its public address where the gateway runs.** One that resolves to private addresses alone there, or not at all, counts as not found.
+- **Watch `sluice.limited_name.known`,** 0 for a name that is not found, and the log line `egress limited name`. A name not found at the start, or for 10 minutes, has every public destination refused that a workspace's `hosts` do not name, until it is found.
+- **List in `forbidden` the installation's public addresses the name does not lead to.**
+
 ## Show the token broker the cluster's SVID
 
 On a cluster the gateway can prove to a `dns:///` token broker that it runs on that cluster with the cluster's X.509-SVID ([ADR 0016](../architecture/adr/0016-on-a-cluster-the-gateway-shows-a-dns-broker-the-clusters-x509-svid-as-its-client-certificate-read-from-files-and-names-the-bot-in-the-request-amending-adr-0008-item-5.md)).

@@ -134,9 +134,7 @@ func CheckAddress(a netip.Addr, n Networks, reach Reach) error {
 	if err := n.check(a, reach); err != nil {
 		return err
 	}
-	if nat64.Contains(a) {
-		b := a.As16()
-		v4 := netip.AddrFrom4([4]byte(b[12:]))
+	if v4 := plainV4(a); v4 != a {
 		n.FakeIP = netip.Prefix{}
 		if err := n.check(v4, reach); err != nil {
 			return fmt.Errorf("%v carries an IPv4 address: %w", a, err)

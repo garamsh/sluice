@@ -13,11 +13,18 @@ import (
 // destination by its kind alone, loopback among them, so that a caller that skipped the check still
 // reaches none of them.
 func DefaultDial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
-	if err := core.CheckAddress(to.Addr(), core.Networks{}, core.ReachInternal); err != nil {
-		return nil, fmt.Errorf("dial %v: %w", to, err)
+	return dialAdmitting(netip.Prefix{})(ctx, to)
+}
+
+// dialAdmitting returns DefaultDial for a gateway whose Config.FakeIP is fake.
+func dialAdmitting(fake netip.Prefix) func(context.Context, netip.AddrPort) (net.Conn, error) {
+	return func(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+		if err := core.CheckAddress(to.Addr(), core.Networks{FakeIP: fake}, core.ReachInternal); err != nil {
+			return nil, fmt.Errorf("dial %v: %w", to, err)
+		}
+		d := net.Dialer{KeepAliveConfig: keepAlive}
+		return d.DialContext(ctx, "tcp", to.String())
 	}
-	d := net.Dialer{KeepAliveConfig: keepAlive}
-	return d.DialContext(ctx, "tcp", to.String())
 }
 
 // DefaultResolve returns host's addresses from the host's resolvers.

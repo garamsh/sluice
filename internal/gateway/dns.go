@@ -153,6 +153,9 @@ func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string, stri
 	if err != nil {
 		return dns.RcodeServerFailure, "failed", ""
 	}
+	if ws.NamesHost(rec.host) && named(rec.host) {
+		networks.FakeIP = g.conf.FakeIP
+	}
 	reach, admitted := ws.ReachOfName(rec.host), false
 	for _, a := range addrs {
 		if g.checkAddress(a, networks, reach) != nil {

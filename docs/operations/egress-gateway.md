@@ -191,6 +191,8 @@ On a PC there is no hostd: garam starts `sluice` as the user's process and sets 
 
    The bot's proxy is its `socket`, and its model API's base URL `http://egress/llm/<secret>/` over its `llmSocket` ([Call a model API with an API key](#call-a-model-api-with-an-api-key)). The sandbox around the bot lets it reach its own two sockets and nothing else of these directories, which is garam's to do (mvmd ADR 0124 item 6).
 
+**On a PC whose VPN or proxy answers names from `198.18.0.0/15`** (fake IPs), every request by name is refused, and the gateway's line says the address `is benchmarking`. Start it with `--fake-ip-range 198.18.0.0/15`, or the narrower range the tool is set to. That admits the range for the names each bot's `hosts` lists and for a token provider's and a model API's host, and for nothing else: a bot on the `internet` still reaches no other name. The gateway cannot see the address behind a fake IP, so a listed name may then lead wherever the VPN or proxy takes it, inside among other places ([ADR 0024](../architecture/adr/0024-a-flag-admits-a-fake-ip-range-for-the-destinations-a-table-names-and-for-no-other-amending-adr-0019.md)). Do not set the flag in a cluster.
+
 The gateway logs to its standard error, one line per tunnel, request and refusal as [below](#read-what-the-gateway-did), with `socket=<path>` in place of the source address.
 
 ## Change a caller that sets the table itself

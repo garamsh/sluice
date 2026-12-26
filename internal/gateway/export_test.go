@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"net"
 	"net/netip"
 
 	"github.com/garamsh/sluice/internal/core"
@@ -11,6 +12,11 @@ import (
 // shows the check refuses it. It is called before g is given a table.
 func (g *Gateway) SkipAddressCheck() {
 	g.checkAddress = func(netip.Addr, core.Networks, core.Reach) error { return nil }
+}
+
+// Dial is the dial g makes to an address its check admitted: Config.Dial or its default.
+func (g *Gateway) Dial(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+	return g.conf.Dial(ctx, to)
 }
 
 // Held returns how many connections and how many DNS queries g holds for the workspace id, so that a

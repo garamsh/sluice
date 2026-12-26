@@ -52,3 +52,4 @@ Decisions:
 - [ADR 0021](./adr/0021-an-llm-secret-has-no-limits-and-its-seal-binds-the-limits-member-as-zero-amending-adr-0006.md) — an llm secret has no limits, and its seal binds the limits member as zero, amending ADR 0006
 - [ADR 0022](./adr/0022-a-workspace-holds-at-most-1024-connections-and-a-new-table-ends-those-it-gives-no-right-to.md) — a workspace holds at most 1024 connections, and a new table ends those it gives no right to
 - [ADR 0023](./adr/0023-a-successful-answer-whose-usage-the-gateway-cannot-read-is-counted-as-unread-and-not-as-zero.md) — a successful answer whose usage the gateway cannot read is counted as unread, and not as zero
+- [ADR 0024](./adr/0024-a-flag-admits-a-fake-ip-range-for-the-destinations-a-table-names-and-for-no-other-amending-adr-0019.md) — a flag admits a fake-IP range for the destinations a table names, and for no other, amending ADR 0019

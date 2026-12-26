@@ -20,13 +20,19 @@ const (
 
 // Networks are the addresses the address check knows of where the gateway runs: Own, the host's own;
 // Neighbours, the networks the host's interfaces are in; Workspaces, the prefixes the workspaces' own
-// addresses are in, on this host and others; and Forbidden, the caller's other ranges.
+// addresses are in, on this host and others; and Forbidden, the caller's other ranges. FakeIP is the part of FakeIPs the check admits, which the
+// caller sets only for a destination named in a table (sluice ADR 0024).
 type Networks struct {
 	Own        []netip.Addr
 	Neighbours []netip.Prefix
 	Workspaces []netip.Prefix
 	Forbidden  []netip.Prefix
+	FakeIP     netip.Prefix
 }
+
+// FakeIPs is the range a VPN or a proxy on a PC answers names from in place of their addresses:
+// IPv4's benchmarking range.
+var FakeIPs = netip.MustParsePrefix("198.18.0.0/15")
 
 // Neighbours returns the network of an interface whose address and prefix length are p, and false
 // for a length no network has, below 8 in IPv4 or 16 in IPv6: one such as 0.0.0.0/0 is a mistake
@@ -59,7 +65,7 @@ var closed = []addressRange{
 	{netip.MustParsePrefix("192.0.0.0/24"), "IETF protocol assignments"},
 	{netip.MustParsePrefix("192.0.2.0/24"), "documentation"},
 	{netip.MustParsePrefix("192.88.99.0/24"), "6to4 relay anycast"},
-	{netip.MustParsePrefix("198.18.0.0/15"), "benchmarking"},
+	{FakeIPs, "benchmarking"},
 	{netip.MustParsePrefix("198.51.100.0/24"), "documentation"},
 	{netip.MustParsePrefix("203.0.113.0/24"), "documentation"},
 	{netip.MustParsePrefix("224.0.0.0/4"), "multicast"},
@@ -117,6 +123,8 @@ var private = []addressRange{
 // global6 nor unique local, the metadata services, n's Own and n's Workspaces; for ReachPublic, the
 // private ranges, n's Neighbours and n's Forbidden as well. An IPv4 address mapped into IPv6 is
 // checked as the IPv4 address, and one in nat64 both as it is and as the IPv4 address it carries.
+// An address in both n's FakeIP and FakeIPs is admitted though FakeIPs is closed and though it is
+// on a network of the host's, as a VPN's own interface is; nat64 carries none.
 func CheckAddress(a netip.Addr, n Networks, reach Reach) error {
 	a = plain(a)
 	if !a.IsValid() {
@@ -128,6 +136,7 @@ func CheckAddress(a netip.Addr, n Networks, reach Reach) error {
 	if nat64.Contains(a) {
 		b := a.As16()
 		v4 := netip.AddrFrom4([4]byte(b[12:]))
+		n.FakeIP = netip.Prefix{}
 		if err := n.check(v4, reach); err != nil {
 			return fmt.Errorf("%v carries an IPv4 address: %w", a, err)
 		}
@@ -144,8 +153,9 @@ func (n Networks) check(a netip.Addr, reach Reach) error {
 	if slices.ContainsFunc(metadata, inside) {
 		return fmt.Errorf("%v is a cloud's metadata or platform service", a)
 	}
+	fake := FakeIPs.Contains(a) && n.FakeIP.Contains(a)
 	for _, r := range closed {
-		if r.prefix.Contains(a) {
+		if r.prefix.Contains(a) && !fake {
 			return fmt.Errorf("%v is %s", a, r.name)
 		}
 	}
@@ -168,7 +178,7 @@ func (n Networks) check(a netip.Addr, reach Reach) error {
 		}
 	}
 	for _, p := range n.Neighbours {
-		if p.Contains(a) {
+		if p.Contains(a) && !fake {
 			return fmt.Errorf("%v is on a network of the host's, %v", a, p)
 		}
 	}

@@ -19,6 +19,10 @@ import (
 // inNamespace is set in the process TestDefaultOriginalDst runs itself as, in namespaces of its own.
 const inNamespace = "SLUICE_TEST_IN_NAMESPACE"
 
+// redirectRequired, set to 1, makes the test fail where it would be skipped, as CI sets it so that its
+// pass says the test ran.
+const redirectRequired = "SLUICE_TEST_REDIRECT_REQUIRED"
+
 // redirects are the network of that process: a public address on the loopback interface, whose port
 // 5432 the firewall redirects to 9000, as a host's firewall redirects a workspace's connections.
 const redirects = `set -e
@@ -33,9 +37,13 @@ nft add rule ip t out tcp dport 5432 redirect to :9000`
 // ip or nft.
 func TestDefaultOriginalDst_IsWhereTheFirewallRedirectedTheConnectionFrom(t *testing.T) {
 	if os.Getenv(inNamespace) == "" {
+		skip := t.Skipf
+		if os.Getenv(redirectRequired) == "1" {
+			skip = t.Fatalf
+		}
 		for _, tool := range []string{"ip", "nft"} {
 			if _, err := exec.LookPath(tool); err != nil {
-				t.Skipf("the host has no %s: %v", tool, err)
+				skip("the host has no %s: %v", tool, err)
 			}
 		}
 		spawn := func(name string, args ...string) *exec.Cmd {
@@ -47,7 +55,7 @@ func TestDefaultOriginalDst_IsWhereTheFirewallRedirectedTheConnectionFrom(t *tes
 			return cmd
 		}
 		if out, err := spawn("sh", "-c", redirects).CombinedOutput(); err != nil {
-			t.Skipf("the host lets no user redirect in a namespace of its own: %v: %s", err, out)
+			skip("the host lets no user redirect in a namespace of its own: %v: %s", err, out)
 		}
 		out, err := spawn(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v").CombinedOutput()
 		require.NoError(t, err, "%s", out)

@@ -45,4 +45,5 @@ jobs:
       - name: Run the whole check set
         env:
           TEST_TIMEOUT: 15m
+          SLUICE_TEST_REDIRECT_REQUIRED: "1"
         run: make ci

@@ -52,8 +52,13 @@ func brokerFixture(t *testing.T, s *brokertest.Server, tcp bool, secretHosts []s
 
 // brokerFixtureOf is brokerFixture whose gateway asks b.
 func brokerFixtureOf(t *testing.T, b *provider.Broker, secretHosts []string, hosts ...string) (*fixture, *atomic.Int32) {
+	return brokerFixtureWith(t, b, nil, secretHosts, hosts...)
+}
+
+// brokerFixtureWith is brokerFixtureOf whose gateway's Config each of with changes.
+func brokerFixtureWith(t *testing.T, b *provider.Broker, with []func(*gateway.Config), secretHosts []string, hosts ...string) (*fixture, *atomic.Int32) {
 	t.Cleanup(func() { _ = b.Close() })
-	f := newFixtureIn(t, t.TempDir(), func(c *gateway.Config) { c.Broker = b })
+	f := newFixtureIn(t, t.TempDir(), append(with, func(c *gateway.Config) { c.Broker = b })...)
 	is := newIssuer(t)
 	f.roots.AddCert(is.cert)
 	f.names["api.github.com"] = []netip.Addr{publicAddr}

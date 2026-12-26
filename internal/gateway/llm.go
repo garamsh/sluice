@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bytes"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -85,7 +84,8 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	// The server lifts the deadline itself once the body has come whole.
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(g.conf.LLMBodyTimeout))
-	held, err := g.holding.readBody(r.Body, ws.ID)
+	held, err := g.holding.readBody(r.Body, ws.ID, maxLLMBody)
+	defer held.free()
 	switch {
 	case errors.Is(err, errBodyTooLarge):
 		g.refuseLLM(w, rec, refusal{http.StatusRequestEntityTooLarge, "the request's body is above " + strconv.Itoa(maxLLMBody) + " bytes"})
@@ -94,6 +94,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		limited := rec.record
 		limited.via = "llm"
 		g.limited(limited, "the workspace's requests at the LLM listener hold as many bytes as they may")
+		held.free()
 		// The rest is read and dropped, since a client that still sends it may miss the answer.
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxLLMBody))
 		http.Error(w, "the workspace has too many large requests under way", http.StatusTooManyRequests)
@@ -106,38 +107,16 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		g.refuseLLM(w, rec, refusal{http.StatusBadRequest, "the request's body could not be read"})
 		return
 	}
-	defer held.free()
-	body := held.b
 	mu := core.Use{Workspace: ws.ID, Secret: b.Secret}
-	var fallbacks []string
-	rec.model, fallbacks, err = modelsOf(body)
-	if err != nil {
-		g.meter.Refuse(mu, "", now)
-		g.refuseLLM(w, rec, refusal{http.StatusBadRequest, err.Error()})
+	var no refusal
+	if !g.turns.take(r.Context(), ws.ID, func() { rec.model, no = judge(held.b, b.LLM) }) {
+		g.refuseLLM(w, rec, refusal{http.StatusServiceUnavailable, "the request ended before the gateway read its body"})
 		return
 	}
-	if !b.LLM.Allows(rec.model) {
+	if no.status != 0 {
 		g.meter.Refuse(mu, rec.model, now)
-		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the request names no model the secret allows"})
+		g.refuseLLM(w, rec, no)
 		return
-	}
-	if slices.ContainsFunc(fallbacks, func(m string) bool { return !b.LLM.Allows(m) }) {
-		g.meter.Refuse(mu, rec.model, now)
-		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the request names a fallback model the secret does not allow"})
-		return
-	}
-	if b.LLM.DeniesRemoteTools {
-		field, err := remoteToolIn(body)
-		if err != nil {
-			g.meter.Refuse(mu, rec.model, now)
-			g.refuseLLM(w, rec, refusal{http.StatusBadRequest, err.Error()})
-			return
-		}
-		if field != "" {
-			g.meter.Refuse(mu, rec.model, now)
-			g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the request's " + field + " asks the model API to run, fetch or store something itself, which the secret denies"})
-			return
-		}
 	}
 	authority := to.Name()
 	if to.Port() != 443 {
@@ -253,109 +232,102 @@ func placeholderOf(r *http.Request, placeholder string) bool {
 	return false
 }
 
-// The bodies refused because an upstream could run another model than the one the gateway checks.
+// The bodies refused because an upstream could run another model than the one the gateway checks, or
+// because the gateway does not read them to their end.
 var (
-	// errAmbiguous is a body, or an object in it the gateway reads, that holds a key twice, or a key
-	// that is one of those the gateway reads under case folding alone. encoding/json matches a
-	// field's name without case and takes the last match, while a model API reads the exact key, so
-	// such a body would pass the check with one model and run another.
-	errAmbiguous = errors.New("the body holds a key the gateway reads more than once or under another case")
 	// errPreset is a body that names a preset, which the upstream stores and which can set the model.
 	errPreset = errors.New("the body names a preset, whose model the gateway cannot check")
 	// errFallbacks is a body whose fallback models are in a form the gateway cannot read.
 	errFallbacks = errors.New("the body's models or fallbacks is not a list of model names or of objects that name a model")
+	// errTooMany is a body with a list longer than the gateway reads.
+	errTooMany = errors.New("the body lists more models, fallbacks or tools than the gateway takes")
 )
 
-// modelsOf returns the model a request's JSON body names at its exact top-level key "model", and
-// the fallback models it names at "models" and "fallbacks", none for null, as they are written. The model is ""
-// for a body that is not one JSON object, names none, or names what is not a model's name, so that
-// no record holds what a workspace put there. A body the upstream could run another model from is
-// errAmbiguous, errPreset or errFallbacks.
-func modelsOf(body []byte) (model string, fallbacks []string, err error) {
-	o, err := objectOf(body, "model", "models", "fallbacks", "preset")
-	if err != nil || o == nil {
-		return "", nil, err
+// maxFallbacks bounds each list of a body's fallback models.
+const maxFallbacks = 100
+
+// modelFields are the top-level fields modelsOf reads.
+var modelFields = []string{"model", "models", "fallbacks", "preset"}
+
+// judge returns the model body names, as modelsOf does, and why a secret with the settings l refuses
+// body, a refusal with no status for one it allows.
+func judge(body []byte, l *core.LLM) (string, refusal) {
+	exact := modelFields
+	if l.DeniesRemoteTools {
+		exact = slices.Concat(modelFields, toolFields)
 	}
+	var o map[string][]byte
+	if json.Valid(body) {
+		var err error
+		if o, err = fieldsOf(body, exact...); err != nil {
+			return "", refusal{http.StatusBadRequest, err.Error()}
+		}
+	}
+	model, fallbacks, err := modelsOf(o, l.Allows)
+	switch {
+	case err != nil:
+		return "", refusal{http.StatusBadRequest, err.Error()}
+	case !l.Allows(model):
+		return model, refusal{http.StatusForbidden, "the request names no model the secret allows"}
+	case !fallbacks:
+		return model, refusal{http.StatusForbidden, "the request names a fallback model the secret does not allow"}
+	case !l.DeniesRemoteTools:
+		return model, refusal{}
+	}
+	field, err := remoteToolIn(o)
+	if err != nil {
+		return model, refusal{http.StatusBadRequest, err.Error()}
+	}
+	if field != "" {
+		return model, refusal{http.StatusForbidden, "the request's " + field + " asks the model API to run, fetch or store something itself, which the secret denies"}
+	}
+	return model, refusal{}
+}
+
+// modelsOf returns the model that o, the top-level fields of a request's JSON body, names at
+// "model", and whether allows holds for every fallback model it names at "models" and "fallbacks",
+// none for null. It reads neither list past the first model that is not allowed. The model is "" for
+// a body that names none, or names what is not a model's name, so that no record holds what a
+// workspace put there. A body the upstream could run another model from is errAmbiguous, errPreset
+// or errFallbacks, and one with a list above maxFallbacks errTooMany.
+func modelsOf(o map[string][]byte, allows func(string) bool) (model string, fallbacks bool, err error) {
 	if _, ok := o["preset"]; ok {
-		return "", nil, errPreset
+		return "", false, errPreset
+	}
+	if name, _ := textOf(o["model"]); egressapi.IsModel(string(name)) {
+		model = string(name)
 	}
 	for _, key := range []string{"models", "fallbacks"} {
 		v, ok := o[key]
-		if !ok {
+		if !ok || string(v) == "null" {
 			continue
 		}
-		var entries []json.RawMessage
-		if json.Unmarshal(v, &entries) != nil {
-			return "", nil, errFallbacks
+		c := &cursor{b: v}
+		if c.next() != '[' {
+			return "", false, errFallbacks
 		}
-		for _, e := range entries {
+		for n := 0; c.more(']'); n++ {
+			if n == maxFallbacks {
+				return "", false, errTooMany
+			}
+			e := c.value()
 			if e[0] == '{' {
-				entry, err := objectOf(e, "model")
+				entry, err := fieldsOf(e, "model")
 				if err != nil {
-					return "", nil, err
+					return "", false, err
 				}
 				e = entry["model"]
 			}
-			name, ok := stringOf(e)
+			name, ok := textOf(e)
 			if !ok {
-				return "", nil, errFallbacks
+				return "", false, errFallbacks
 			}
-			fallbacks = append(fallbacks, name)
+			if !allows(string(name)) {
+				return model, false, nil
+			}
 		}
 	}
-	model, _ = stringOf(o["model"])
-	if !egressapi.IsModel(model) {
-		return "", fallbacks, nil
-	}
-	return model, fallbacks, nil
-}
-
-// stringOf returns the JSON string v is, and false for any other value, null and none included.
-func stringOf(v json.RawMessage) (string, bool) {
-	var s *string
-	if json.Unmarshal(v, &s) != nil || s == nil {
-		return "", false
-	}
-	return *s, true
-}
-
-// objectOf returns the members of the one JSON object b is, or nil when it is not one. An object
-// that holds a key twice, or a key that is one of exact under case folding and not as it is
-// written, is errAmbiguous.
-func objectOf(b []byte, exact ...string) (map[string]json.RawMessage, error) {
-	dec := json.NewDecoder(bytes.NewReader(b))
-	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
-		return nil, nil
-	}
-	o := map[string]json.RawMessage{}
-	for dec.More() {
-		t, err := dec.Token()
-		if err != nil {
-			return nil, nil
-		}
-		key, _ := t.(string)
-		_, twice := o[key]
-		if twice || foldsTo(key, exact) {
-			return nil, errAmbiguous
-		}
-		var v json.RawMessage
-		if err := dec.Decode(&v); err != nil {
-			return nil, nil
-		}
-		o[key] = v
-	}
-	if t, err := dec.Token(); err != nil || t != json.Delim('}') {
-		return nil, nil
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, nil
-	}
-	return o, nil
-}
-
-// foldsTo reports whether key is one of exact under case folding and not as it is written.
-func foldsTo(key string, exact []string) bool {
-	return slices.ContainsFunc(exact, func(k string) bool { return key != k && strings.EqualFold(key, k) })
+	return model, true, nil
 }
 
 // connectionHeaders returns the hop-by-hop headers of h, with those its Connection header names.

@@ -67,14 +67,21 @@ func (g *Gateway) relay(w io.Writer, h *held, req *http.Request, up net.Conn, st
 	var answered bool
 	var err error
 	if proof == nil {
-		go func() { _ = req.Write(up) }()
+		if req.Body != nil && req.Body != http.NoBody {
+			req.Body = &bodyOf{ReadCloser: req.Body, h: h}
+		}
+		go h.sendOn(req, up)
 		status, answered, err = relayAnswer(answer, bufio.NewReaderSize(up, 64<<10))
 	} else {
-		status, answered, err, r = g.relayProved(answer, req, up, proof, func() (net.Conn, refusal) { return g.dialTLS(h, to.host, to.port, st, ws) })
+		status, answered, err, r = g.relayProved(answer, h, req, up, proof, func() (net.Conn, refusal) { return g.dialTLS(h, to.host, to.port, st, ws) })
 		if r.status != 0 {
 			g.refuse(w, rec, r)
 			return
 		}
+	}
+	if !answered && h.hasLeft() {
+		g.refuse(w, rec, refusal{http.StatusBadRequest, "the workspace closed the connection before the answer came"})
+		return
 	}
 	if !answered {
 		g.refuse(w, rec, refusal{http.StatusBadGateway, "the destination did not answer the request"})

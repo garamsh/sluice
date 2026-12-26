@@ -427,8 +427,8 @@ func (u *nonceUpstream) seen() ([]map[string]any, []string) {
 }
 
 // nonceFixture is brokerFixture with a broker that binds its tokens and a destination u, which
-// learns the key the broker bound from s.
-func nonceFixture(t *testing.T, u *nonceUpstream) (*fixture, *brokertest.Server) {
+// learns the key the broker bound from s. Each of with changes its gateway's Config.
+func nonceFixture(t *testing.T, u *nonceUpstream, with ...func(*gateway.Config)) (*fixture, *brokertest.Server) {
 	u.t = t
 	s := &brokertest.Server{Answer: func(n int, req *tokenv1.IssueTokenRequest) (*tokenv1.IssueTokenResponse, error) {
 		u.mu.Lock()
@@ -436,7 +436,9 @@ func nonceFixture(t *testing.T, u *nonceUpstream) (*fixture, *brokertest.Server)
 		u.mu.Unlock()
 		return dpopAnswer(n, req)
 	}}
-	f, _ := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	b, err := provider.NewBroker(brokertest.ServeUnix(t, s), "", "", discard)
+	require.NoError(t, err)
+	f, _ := brokerFixtureWith(t, b, with, []string{"api.github.com"}, "api.github.com")
 	is := newIssuer(t)
 	f.roots.AddCert(is.cert)
 	f.serveTLSWith(is, "api.github.com", u)

@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -11,11 +12,13 @@ const (
 	// maxLLMBody bounds a request the LLM listener reads to find its model; a larger one is refused
 	// 413.
 	maxLLMBody = 32 << 20
-	// DefaultMaxLLMBodies is how many bytes of requests' bodies a workspace may have the LLM listener
-	// hold at once, Config's MaxLLMBodies when it is 0.
+	// DefaultMaxLLMBodies is how many bytes of requests' bodies a workspace may have the gateway hold
+	// at once, Config's MaxLLMBodies when it is 0.
 	DefaultMaxLLMBodies = 128 << 20
 	// firstBuffer is what the gateway takes for a body before it knows its size.
 	firstBuffer = 64 << 10
+	// maxTurns is how many bodies the gateway reads for what they ask at once.
+	maxTurns = 4
 )
 
 var (
@@ -23,8 +26,8 @@ var (
 	errBodiesFull   = errors.New("the workspace's bodies are as many as they may be")
 )
 
-// llmBody is the body of a request at the LLM listener, whose memory counts against its workspace
-// until free gives it back.
+// llmBody is the body of a request at the LLM listener, or of one the gateway may send twice, whose
+// bytes count against its workspace until free gives them back.
 type llmBody struct {
 	o         *holding
 	workspace string
@@ -39,20 +42,19 @@ type llmBody struct {
 	sent bool
 }
 
-// readBody reads a body of at most maxLLMBody bytes from r for workspace, or returns errBodyTooLarge,
-// errBodiesFull when the workspace would hold more than it may, or r's error.
-func (o *holding) readBody(r io.Reader, workspace string) (*llmBody, error) {
+// readBody reads a body of at most limit bytes from r for workspace. With errBodyTooLarge,
+// errBodiesFull when the workspace would hold more than it may, or r's error, it returns the part
+// it read. The caller frees the body either way.
+func (o *holding) readBody(r io.Reader, workspace string, limit int) (*llmBody, error) {
 	b := &llmBody{o: o, workspace: workspace}
 	for {
 		if len(b.b) == cap(b.b) {
-			if len(b.b) > maxLLMBody {
-				b.free()
-				return nil, errBodyTooLarge
+			if len(b.b) > limit {
+				return b, errBodyTooLarge
 			}
-			size := min(max(2*cap(b.b), firstBuffer), maxLLMBody+1)
+			size := min(max(2*cap(b.b), firstBuffer), limit+1)
 			if !b.take(size - b.held) {
-				b.free()
-				return nil, errBodiesFull
+				return b, errBodiesFull
 			}
 			grown := make([]byte, len(b.b), size)
 			copy(grown, b.b)
@@ -60,12 +62,11 @@ func (o *holding) readBody(r io.Reader, workspace string) (*llmBody, error) {
 		}
 		n, err := r.Read(b.b[len(b.b):cap(b.b)])
 		b.b = b.b[:len(b.b)+n]
-		if err == io.EOF && len(b.b) <= maxLLMBody {
+		if err == io.EOF && len(b.b) <= limit {
 			return b, nil
 		}
 		if err != nil && err != io.EOF {
-			b.free()
-			return nil, err
+			return b, err
 		}
 	}
 }
@@ -106,6 +107,9 @@ func (b *llmBody) freeSent() {
 	}
 }
 
+// reader returns a reader of the whole body from its start.
+func (b *llmBody) reader() io.Reader { return &bodyReader{b: b, size: len(b.b)} }
+
 // putIn makes b the body of req, which may read it again from its start for a second connection.
 func (b *llmBody) putIn(req *http.Request) {
 	size := len(b.b)
@@ -136,4 +140,52 @@ func (r *bodyReader) Read(p []byte) (int, error) {
 		return n, io.EOF
 	}
 	return n, nil
+}
+
+// turns bounds how many bodies the gateway reads for what they ask at once. A workspace has one turn
+// at a time, and only one of its requests waits beside the other workspaces', so however many it
+// sends, another's waits for one body of it at most.
+type turns struct {
+	all chan struct{}
+	mu  sync.Mutex
+	// each has the workspaces with a request that has or waits for a turn.
+	each map[string]*turn
+}
+
+type turn struct {
+	one      chan struct{}
+	requests int
+}
+
+func newTurns() *turns {
+	return &turns{all: make(chan struct{}, maxTurns), each: map[string]*turn{}}
+}
+
+// take runs read once workspace has a turn, or returns false when ctx is done first.
+func (t *turns) take(ctx context.Context, workspace string, read func()) bool {
+	t.mu.Lock()
+	own := t.each[workspace]
+	if own == nil {
+		own = &turn{one: make(chan struct{}, 1)}
+		t.each[workspace] = own
+	}
+	own.requests++
+	t.mu.Unlock()
+	defer func() {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if own.requests--; own.requests == 0 {
+			delete(t.each, workspace)
+		}
+	}()
+	for _, slots := range []chan struct{}{own.one, t.all} {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		case <-ctx.Done():
+			return false
+		}
+	}
+	read()
+	return true
 }

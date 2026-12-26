@@ -4,11 +4,14 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/garamsh/sluice/internal/core"
 )
@@ -72,25 +75,37 @@ func asksForNonce(status int, h http.Header) bool {
 		status == http.StatusUnauthorized && strings.Contains(strings.Join(h.Values("WWW-Authenticate"), ","), "use_dpop_nonce")
 }
 
-// holdBody reads req's body, up to maxBody, so the request can be sent twice, and reports whether
-// it can be: a larger body is left to be read once, the part read first. w takes the interim
-// answer to a request that waits for one before it sends its body.
-func holdBody(w io.Writer, req *http.Request) ([]byte, bool, refusal) {
+// holdBody reads h's request's body, up to maxBody and what h's workspace may still have the gateway
+// hold, so the request can be sent twice, and reports whether it can be: any other body is left to
+// be read once, the part read first. The caller frees the body it returns, nil for a request with
+// none. w takes the interim answer to a request that waits for one before it sends its body.
+func (g *Gateway) holdBody(w io.Writer, h *held, req *http.Request) (*llmBody, bool, refusal) {
 	if req.Body == nil || req.Body == http.NoBody {
 		return nil, true, refusal{}
 	}
+	unread := refusal{http.StatusBadRequest, "the request's body could not be read"}
 	if continueBody(w, req) != nil {
-		return nil, false, refusal{http.StatusBadRequest, "the request's body could not be read"}
+		return nil, false, unread
 	}
-	body, err := io.ReadAll(io.LimitReader(req.Body, maxBody+1))
-	if err != nil {
-		return nil, false, refusal{http.StatusBadRequest, "the request's body could not be read"}
+	_ = h.SetReadDeadline(time.Now().Add(g.conf.LLMBodyTimeout))
+	b, err := g.holding.readBody(req.Body, h.workspace, maxBody)
+	_ = h.SetReadDeadline(time.Time{})
+	switch {
+	case err == nil:
+		return b, true, refusal{}
+	case errors.Is(err, errBodyTooLarge), errors.Is(err, errBodiesFull):
+		rest := &bodyOf{ReadCloser: req.Body, h: h}
+		if len(b.b) != 0 {
+			rest.first = b
+			rest.from = b.reader()
+		}
+		req.Body = rest
+		return b, false, refusal{}
+	case errors.Is(err, os.ErrDeadlineExceeded):
+		unread = refusal{http.StatusRequestTimeout, "the request's body did not come in " + g.conf.LLMBodyTimeout.String()}
 	}
-	if len(body) > maxBody {
-		req.Body = io.NopCloser(io.MultiReader(bytes.NewReader(body), req.Body))
-		return nil, false, refusal{}
-	}
-	return body, true, refusal{}
+	b.free()
+	return nil, false, unread
 }
 
 // relayProved sends req to up with a DPoP proof that p's prover signs at the gateway's clock and
@@ -98,10 +113,13 @@ func holdBody(w io.Writer, req *http.Request) ([]byte, bool, refusal) {
 // for a nonce is not copied: the request is sent once more, over a connection redial opens, with a
 // proof that holds it, when its body could be held (sluice ADR 0014). It keeps the nonce of every
 // answer. It returns what relayAnswer does, or the refusal of a request it could not send.
-func (g *Gateway) relayProved(w *answerWriter, req *http.Request, up net.Conn, p *proofPlan, redial func() (net.Conn, refusal)) (int, bool, error, refusal) {
-	body, replayable, r := holdBody(w.w, req) // the gateway's own interim answer is none of the destination's
+func (g *Gateway) relayProved(w *answerWriter, h *held, req *http.Request, up net.Conn, p *proofPlan, redial func() (net.Conn, refusal)) (int, bool, error, refusal) {
+	body, replayable, r := g.holdBody(w.w, h, req) // the gateway's own interim answer is none of the destination's
 	if r.status != 0 {
 		return 0, false, nil, r
+	}
+	if body != nil {
+		defer body.free()
 	}
 	for retried := false; ; retried = true {
 		proof, err := p.prover.Prove(req.Method, p.uri, g.nonces.get(p.origin), g.conf.Now())
@@ -116,17 +134,19 @@ func (g *Gateway) relayProved(w *answerWriter, req *http.Request, up net.Conn, p
 		send.Header = req.Header.Clone()
 		send.Header.Set("DPoP", proof)
 		if replayable && body != nil {
-			send.Body, send.ContentLength, send.TransferEncoding = io.NopCloser(bytes.NewReader(body)), int64(len(body)), nil
+			send.ContentLength, send.TransferEncoding = 0, nil
+			send.Body = http.NoBody
+			body.putIn(send)
 			send.Header.Del("Content-Length")
 		}
-		go func() { _ = send.Write(up) }()
+		go h.sendOn(send, up)
 		br := bufio.NewReaderSize(up, 64<<10)
 		var head bytes.Buffer
-		status, answered, h, err := relayHead(&head, br)
-		if n := nonceOf(h); n != "" {
+		status, answered, header, err := relayHead(&head, br)
+		if n := nonceOf(header); n != "" {
 			g.nonces.put(p.origin, n)
 		}
-		if err == nil && !retried && replayable && asksForNonce(status, h) {
+		if err == nil && !retried && replayable && asksForNonce(status, header) {
 			_ = up.Close()
 			next, r := redial()
 			if next == nil {
@@ -137,6 +157,9 @@ func (g *Gateway) relayProved(w *answerWriter, req *http.Request, up net.Conn, p
 			defer stop()
 			up = next
 			continue
+		}
+		if body != nil {
+			body.freeSent()
 		}
 		if _, werr := w.Write(head.Bytes()); werr != nil && err == nil {
 			err = werr

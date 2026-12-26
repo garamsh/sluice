@@ -1,7 +1,9 @@
 package gateway
 
 import (
+	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"slices"
 	"sync"
@@ -54,8 +56,8 @@ type holding struct {
 	// each is the most connections of one workspace, half the most connections and queries of one
 	// together, and all those of every workspace, which leaves reservedFiles free.
 	each, half, all int
-	// maxBodies is the most bytes of requests' bodies one workspace holds at the LLM listener, beside
-	// a body that came alone.
+	// maxBodies is the most bytes of requests' bodies one workspace holds, beside a body that came
+	// alone.
 	maxBodies int
 
 	mu      sync.Mutex
@@ -138,6 +140,8 @@ type held struct {
 	up     net.Conn
 	ended  bool
 	closed bool
+	// left is whether it ended because the workspace closed it.
+	left bool
 }
 
 // right reports whether ws may go on to where a connection of its goes, under a table that admits
@@ -276,24 +280,88 @@ func (h *held) Close() error {
 // end closes both sides of the connection and records why, once. Whoever serves it reads the end
 // and closes it.
 func (h *held) end(reason string) {
+	h.cut(false, func(rec record) {
+		h.g.conf.Log.Warn("egress ended", append(rec.attrs(), "outcome", "ended", "reason", reason)...)
+	})
+}
+
+// leave is end for a connection the workspace itself closed, which its request's own record says.
+func (h *held) leave() { h.cut(true, func(record) {}) }
+
+// cut gives log the connection's record and closes both sides, unless it has ended. left is whether
+// the workspace closed it.
+func (h *held) cut(left bool, log func(record)) {
 	o := h.g.holding
 	o.mu.Lock()
 	if h.ended || h.closed {
 		o.mu.Unlock()
 		return
 	}
-	h.ended = true
+	h.ended, h.left = true, left
 	up := h.up
 	rec := record{source: h.source, workspace: h.workspace, host: h.host, port: h.port}
 	o.mu.Unlock()
 	if h.tag != nil {
 		rec.socket = h.tag.path
 	}
-	h.g.conf.Log.Warn("egress ended", append(rec.attrs(), "outcome", "ended", "reason", reason)...)
+	log(rec)
 	_ = h.Conn.Close()
 	if up != nil {
 		_ = up.Close()
 	}
+}
+
+// hasLeft reports whether the workspace closed the connection.
+func (h *held) hasLeft() bool {
+	o := h.g.holding
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return h.left
+}
+
+// sendOn writes h's request req to up, and then waits for the workspace to close the connection,
+// which ends the request, or for its answer to end. A workspace that has ended its sending side
+// alone still waits for the answer.
+func (h *held) sendOn(req *http.Request, up net.Conn) {
+	_ = req.Write(up)
+	sc, ok := h.Conn.(syscall.Conn)
+	if !ok {
+		return
+	}
+	raw, err := sc.SyscallConn()
+	if err != nil {
+		return
+	}
+	gone := false
+	if err := raw.Read(func(fd uintptr) bool { gone = hungUp(fd); return gone }); err == nil && gone {
+		h.leave()
+	}
+}
+
+// bodyOf is the body of h's request as it is sent on: first, which the gateway held, when there is
+// one, and then the rest, read from the workspace. One that ends before it is whole can never be
+// sent whole, so it ends the request.
+type bodyOf struct {
+	io.ReadCloser
+	h     *held
+	first *llmBody
+	from  io.Reader
+}
+
+func (b *bodyOf) Read(p []byte) (int, error) {
+	if b.first != nil {
+		n, err := b.from.Read(p)
+		if err == io.EOF {
+			b.first.free()
+			b.first, err = nil, nil
+		}
+		return n, err
+	}
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		b.h.leave()
+	}
+	return n, err
 }
 
 // to says where h goes from now on, by r and over up, which is nil when another connection of the

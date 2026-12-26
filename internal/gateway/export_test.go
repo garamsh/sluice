@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"net/netip"
 
 	"github.com/garamsh/sluice/internal/core"
@@ -29,3 +30,9 @@ func (g *Gateway) HeldBodies(id string) int {
 
 // LogLimited writes the lines of what was above a limit that g still gathers.
 func (g *Gateway) LogLimited() { g.logEveryLimited() }
+
+// TakeTurn runs read once the workspace id has a turn to have a body read, or returns false when ctx
+// is done first.
+func (g *Gateway) TakeTurn(ctx context.Context, id string, read func()) bool {
+	return g.turns.take(ctx, id, read)
+}

@@ -79,7 +79,7 @@ type Secret struct {
 	// OAuth is the OAuth 2.0 client and token endpoint of a ProviderOAuthRefresh secret, whose
 	// value is the refresh token.
 	OAuth *OAuthRefresh `json:"oauthRefresh,omitempty"`
-	// LLM is the model API, the models and the limits of a ProviderLLM secret.
+	// LLM is the model API, and the models of a ProviderLLM secret.
 	LLM *LLM `json:"llm,omitempty"`
 	// Connection is the name of the app connection a ProviderBroker secret asks the token broker
 	// for, and empty for any other.
@@ -139,8 +139,7 @@ const (
 )
 
 // LLM is a ProviderLLM secret's model API, LLMAnthropic or LLMOpenAI; the models a request may
-// name; and the most requests a minute and tokens a day (UTC) one workspace's requests through it
-// may take, 0 for no limit.
+// name.
 //
 // BasePath is the path on the secret's host below which the model API is, as IsBasePath takes it:
 // a workspace's /v1/messages goes to BasePath + "/v1/messages"; empty, to /v1/messages. KeyHeader is
@@ -148,18 +147,11 @@ const (
 // (sluice ADR 0017). RemoteTools is RemoteToolsAllow or RemoteToolsDeny; empty, RemoteToolsAllow
 // (sluice ADR 0018).
 type LLM struct {
-	Provider      string    `json:"provider"`
-	BasePath      string    `json:"basePath,omitempty"`
-	KeyHeader     string    `json:"keyHeader,omitempty"`
-	RemoteTools   string    `json:"remoteTools,omitempty"`
-	AllowedModels []string  `json:"allowedModels"`
-	Limits        LLMLimits `json:"limits,omitzero"`
-}
-
-// LLMLimits are an LLM secret's limits on one workspace's use of it.
-type LLMLimits struct {
-	RequestsPerMinute int64 `json:"requestsPerMinute,omitempty"`
-	TokensPerDay      int64 `json:"tokensPerDay,omitempty"`
+	Provider      string   `json:"provider"`
+	BasePath      string   `json:"basePath,omitempty"`
+	KeyHeader     string   `json:"keyHeader,omitempty"`
+	RemoteTools   string   `json:"remoteTools,omitempty"`
+	AllowedModels []string `json:"allowedModels"`
 }
 
 // Allows reports whether model is one l allows.
@@ -466,7 +458,7 @@ func checkBroker(s Secret) error {
 // no llm, other than one host or a host led by "*.", the body or query opt-in, a model API that is
 // neither of the two, a base path IsBasePath refuses, a key header or a remoteTools
 // that is neither of its two, models that are not 1 to MaxAllowedModels distinct names IsModel
-// takes, or a limit below 0: the Machine API's checks, stated again as checkBindings states its own.
+// takes: the Machine API's checks, stated again as checkBindings states its own.
 // A path prefix, which checkBindings has already checked, it takes: the LLM listener puts the key in
 // only for a path under it (sluice ADR 0002).
 func checkLLM(s Secret) (*LLM, error) {
@@ -491,8 +483,6 @@ func checkLLM(s Secret) (*LLM, error) {
 		return nil, fmt.Errorf("the llm's remoteTools %q is neither %s nor %s", l.RemoteTools, RemoteToolsAllow, RemoteToolsDeny)
 	case len(l.AllowedModels) == 0 || len(l.AllowedModels) > MaxAllowedModels:
 		return nil, fmt.Errorf("the llm allows no model or more than %d", MaxAllowedModels)
-	case l.Limits.RequestsPerMinute < 0 || l.Limits.TokensPerDay < 0:
-		return nil, errors.New("the llm's limits are below 0")
 	}
 	for i, m := range l.AllowedModels {
 		if !IsModel(m) || slices.Contains(l.AllowedModels[:i], m) {
@@ -585,8 +575,7 @@ func (s Secret) Fields() sealed.Fields {
 		f.OAuthRefresh = &sealed.OAuthRefresh{TokenURL: o.TokenURL, ClientID: o.ClientID, ClientAuth: o.ClientAuth, Scope: o.Scope}
 	}
 	if l := s.LLM; l != nil {
-		f.LLM = &sealed.LLM{Provider: l.Provider, BasePath: l.BasePath, KeyHeader: l.KeyHeader, RemoteTools: l.RemoteTools, AllowedModels: slices.Clone(l.AllowedModels),
-			RequestsPerMinute: l.Limits.RequestsPerMinute, TokensPerDay: l.Limits.TokensPerDay}
+		f.LLM = &sealed.LLM{Provider: l.Provider, BasePath: l.BasePath, KeyHeader: l.KeyHeader, RemoteTools: l.RemoteTools, AllowedModels: slices.Clone(l.AllowedModels)}
 	}
 	return f
 }

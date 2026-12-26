@@ -1,5 +1,5 @@
 // Package events is the events sink's adapter (sluice ADR 0006, docs/architecture/structure.md
-// §Ports): it takes the LLM usage and limits the inside's ledger numbers, holds them in an outbox
+// §Ports): it takes the LLM usage the inside's ledger numbers, holds them in an outbox
 // of its own and posts them to one sink as CloudEvents in batches, translated to egressapi's
 // records.
 package events
@@ -117,17 +117,13 @@ func (e *Sink) Hold(rec core.Record) {
 	e.hold(recordOf(rec))
 }
 
-// recordOf returns the control API's record of the ledger's LLM record rec, and one with neither
-// LLMUsage nor LLMLimit for any other.
+// recordOf returns the control API's record of the ledger's LLM record rec, and one with no
+// LLMUsage for any other.
 func recordOf(rec core.Record) egressapi.Record {
 	out := egressapi.Record{Seq: rec.Seq}
 	if u := rec.LLMUsage; u != nil {
 		out.LLMUsage = &egressapi.LLMUsage{Workspace: u.Workspace, Secret: refOf(u.Secret), Model: u.Model, Minute: u.Minute,
 			Requests: u.Requests, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, Refused: u.Refused}
-	}
-	if l := rec.LLMLimit; l != nil {
-		out.LLMLimit = &egressapi.LLMLimit{Workspace: l.Workspace, Secret: refOf(l.Secret), Model: l.Model, Limit: limitOf(l.Limit),
-			At: l.At, RetryAfter: l.RetryAfter}
 	}
 	return out
 }
@@ -137,20 +133,9 @@ func refOf(r core.SecretRef) egressapi.SecretRef {
 	return egressapi.SecretRef{Caller: r.Caller, Name: r.Name}
 }
 
-// limitOf returns the control API's name of the limit l.
-func limitOf(l core.Limit) string {
-	switch l {
-	case core.LimitRequestsPerMinute:
-		return egressapi.LimitRequestsPerMinute
-	case core.LimitTokensPerDay:
-		return egressapi.LimitTokensPerDay
-	}
-	return string(l)
-}
-
 // hold takes rec when it is an LLM record, dropping the oldest held past maxOutbox.
 func (e *Sink) hold(rec egressapi.Record) {
-	if rec.LLMUsage == nil && rec.LLMLimit == nil {
+	if rec.LLMUsage == nil {
 		return
 	}
 	e.mu.Lock()
@@ -271,20 +256,10 @@ func (e *Sink) eventOf(rec egressapi.Record) (event.Event, error) {
 	ev := event.New()
 	ev.SetID(e.epoch + "-" + strconv.FormatInt(rec.Seq, 10))
 	ev.SetSource(e.conf.Source)
-	var data any
-	switch {
-	case rec.LLMUsage != nil:
-		ev.SetType(egressapi.EventTypeLLMUsage)
-		ev.SetSubject(rec.LLMUsage.Workspace)
-		ev.SetTime(rec.LLMUsage.Minute.UTC())
-		data = rec.LLMUsage
-	default:
-		ev.SetType(egressapi.EventTypeLLMLimit)
-		ev.SetSubject(rec.LLMLimit.Workspace)
-		ev.SetTime(rec.LLMLimit.At.UTC())
-		data = rec.LLMLimit
-	}
-	if err := ev.SetData(event.ApplicationJSON, data); err != nil {
+	ev.SetType(egressapi.EventTypeLLMUsage)
+	ev.SetSubject(rec.LLMUsage.Workspace)
+	ev.SetTime(rec.LLMUsage.Minute.UTC())
+	if err := ev.SetData(event.ApplicationJSON, rec.LLMUsage); err != nil {
 		return event.Event{}, fmt.Errorf("encode an event's data: %w", err)
 	}
 	if err := ev.Validate(); err != nil {

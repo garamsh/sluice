@@ -29,9 +29,9 @@ var llmHeaders = []string{"X-Api-Key", "Authorization"}
 
 // serveLLM answers a request at the LLM listener (mvmd ADR 0111): /llm/<secret>/<path> from a workspace
 // that binds its caller's LLM secret of that name, with the binding's placeholder in place of the
-// key, goes to the secret's one host at <path> below the secret's base path (sluice ADR 0017), over
-// TLS that verifies the host, with the key put in, for a path under the secret's path prefix (sluice
-// ADR 0002) and models the secret allows, within its limits; its answer comes back as it is, and its usage is counted. Its record, like
+// key, goes to the secret's one host at <path> below the secret's base path (sluice ADR 0017), whatever the
+// workspace's hosts, over TLS that verifies the host, with the key put in, for a path under the secret's path prefix (sluice
+// ADR 0002) and models the secret allows; its answer comes back as it is, and its usage is counted. Its record, like
 // every record of the gateway, holds no path, header value, prompt or answer.
 func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	now := g.conf.Now()
@@ -78,10 +78,6 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	to := b.Hosts[0]
 	rec.host = to.Name()
-	if !ws.Permits(to.Name(), to.Port()) {
-		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the secret's host is not one of the workspace's hosts"})
-		return
-	}
 	// The path as the host gets it: a prefix and a base path are judged on it.
 	path = b.LLM.BasePath + "/" + path
 	if !b.LLM.HoldsPath(path) {
@@ -132,17 +128,6 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if l, until := g.meter.Admit(mu, rec.model, b.LLM.Limits, now); l != "" {
-		limit := limitOf(l)
-		g.conf.Log.Warn("egress llm limit", "workspace", ws.ID, "secret", rec.secret, "model", rec.model,
-			"limit", limit, "at", now.UTC(), "retryAfter", until.UTC())
-		g.metrics.Limit(mu, rec.model, l)
-		g.ledger.Add(core.Record{LLMLimit: &core.LimitHit{Workspace: ws.ID, Secret: b.Secret, Model: rec.model, Limit: l, At: now.UTC(), RetryAfter: until.UTC()}})
-		w.Header().Set("Retry-After", strconv.FormatInt(int64(until.Sub(now).Round(time.Second)/time.Second), 10))
-		g.refuseLLM(w, rec, refusal{http.StatusTooManyRequests, "the request is past the secret's " + limit + " limit"})
-		return
-	}
-
 	authority := to.Name()
 	if to.Port() != 443 {
 		authority += ":" + strconv.Itoa(int(to.Port()))

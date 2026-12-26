@@ -9,15 +9,34 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
+
+	"github.com/garamsh/sluice/internal/core"
 )
 
 // The transparent listeners take a workspace's TCP ports 80 and 443 that the host's firewall sends
 // to the gateway, so a program that ignores the proxy variables still leaves through it (sluice ADR
 // 0003, mvmd ADR 0118 item 7). A connection's workspace is its source address, as at the proxy
 // listener; its destination is the name the connection itself gives, the Host header on port 80
-// and the TLS server name on port 443, never the address the program connected to.
+// and the TLS server name on port 443, not the address the program connected to. A workspace on the
+// internet also reaches that address (sluice ADR 0020): on 80 and 443 when the connection gives no
+// name, and on the other ports always. It passes the address check as a resolved address does.
+
+// goingTo returns where the redirected connection c was going, when ws may ask for it, or the reason
+// it goes nowhere. No host of a workspace is an address, so only one on the internet may.
+func (g *Gateway) goingTo(c net.Conn, ws core.Workspace) (host string, port uint16, reason string) {
+	dst, err := g.conf.OriginalDst(c)
+	if err != nil {
+		return "", 0, "the connection's original destination could not be read"
+	}
+	host, port = dst.Addr().Unmap().String(), dst.Port()
+	if !ws.Permits(host, port) {
+		return host, port, "the workspace may not reach the connection's original destination"
+	}
+	return host, port, ""
+}
 
 // serveHTTP answers one connection of the transparent HTTP listener: one request in origin form,
 // whose Host names its destination on port 80. It goes where the proxy sends the same request in
@@ -56,12 +75,28 @@ func (g *Gateway) serveHTTP(c net.Conn) {
 	}
 	host, port, ok := authority(req.Host, 80)
 	rec.host = host
+	if ws.Internet && !named(host) {
+		var reason string
+		if rec.host, rec.port, reason = g.goingTo(c, ws); reason != "" {
+			g.refuse(c, rec, refusal{http.StatusForbidden, reason})
+			return
+		}
+		req.URL.Scheme, req.URL.Host = "http", rec.host
+		g.send(c, req, limited, st, ws, rec, destination{rec.host, rec.port, false})
+		return
+	}
 	if !ok || port != 80 {
 		g.refuse(c, rec, refusal{http.StatusBadRequest, "the request's Host does not name a host on port 80"})
 		return
 	}
 	req.URL.Scheme, req.URL.Host = "http", host
 	g.forward(c, req, limited, st, ws, rec)
+}
+
+// named reports whether host is a name, and not empty or an IP address.
+func named(host string) bool {
+	_, err := netip.ParseAddr(host)
+	return host != "" && err != nil
 }
 
 // errHelloRead stops a handshake once the ClientHello is read.
@@ -98,7 +133,8 @@ func readHello(ctx context.Context, c net.Conn) (string, []byte) {
 
 // serveTLS answers one connection of the transparent TLS listener. Its ClientHello's server name
 // is its destination on port 443, admitted as the proxy admits CONNECT name:443: one the workspace
-// may not reach, or no name, closes the connection, since no HTTP answer can be given before TLS.
+// may not reach closes the connection, since no HTTP answer can be given before TLS, and so does no
+// name, unless the workspace is on the internet.
 // To a destination the workspace's CA was made for, the gateway opens TLS inside as it does inside a
 // CONNECT; to another, it carries the ClientHello and what follows unread.
 func (g *Gateway) serveTLS(c net.Conn) {
@@ -123,15 +159,52 @@ func (g *Gateway) serveTLS(c net.Conn) {
 		return
 	}
 	rec.workspace = ws.ID
-	if host == "" {
+	switch {
+	case ws.Internet && len(hello) != 0 && !named(host):
+		if rec.host, rec.port, reason = g.goingTo(c, ws); reason != "" {
+			g.drop(rec, reason)
+			return
+		}
+	case host == "":
 		g.drop(rec, "the TLS ClientHello names no server")
 		return
-	}
-	if !ws.Permits(host, 443) {
+	case !ws.Permits(host, 443):
 		g.drop(rec, "the destination is not one of the workspace's hosts")
 		return
 	}
-	up, r := g.connect(host, 443, &st.Rules, ws.Reach(host, 443))
+	g.carry(c, hello, st, ws, rec)
+}
+
+// serveTCP answers one connection of the transparent TCP listener: it carries a workspace on the
+// internet's connection to where it was going, unread, and closes any other.
+func (g *Gateway) serveTCP(c net.Conn) {
+	defer func() { _ = c.Close() }()
+	stop := context.AfterFunc(g.ctx, func() { _ = c.Close() })
+	defer stop()
+
+	rec := record{source: addrOf(c.RemoteAddr()), via: "tcp", method: "TCP"}
+	st := g.state.Load()
+	if st == nil {
+		g.drop(rec, "the gateway holds no table")
+		return
+	}
+	ws, reason, ok := st.workspaceOf(rec.source, nil)
+	if !ok {
+		g.drop(rec, reason)
+		return
+	}
+	rec.workspace = ws.ID
+	if rec.host, rec.port, reason = g.goingTo(c, ws); reason != "" {
+		g.drop(rec, reason)
+		return
+	}
+	g.carry(c, nil, st, ws, rec)
+}
+
+// carry connects c to rec's host and port, which ws may ask for, and carries read, what was read of
+// c, and what follows. To a destination of ws's hosts its CA was made for it opens TLS inside.
+func (g *Gateway) carry(c net.Conn, read []byte, st *state, ws core.Workspace, rec record) {
+	up, r := g.connect(rec.host, rec.port, &st.Rules, ws.Reach(rec.host, rec.port))
 	if up == nil {
 		g.drop(rec, r.reason)
 		return
@@ -141,8 +214,8 @@ func (g *Gateway) serveTLS(c net.Conn) {
 	defer stopUp()
 
 	_ = c.SetReadDeadline(time.Time{})
-	from := io.MultiReader(bytes.NewReader(hello), c)
-	if a := st.authorities[ws.ID]; a != nil && a.Covers(host, 443) {
+	from := io.MultiReader(bytes.NewReader(read), c)
+	if a := st.authorities[ws.ID]; a != nil && a.Covers(rec.host, rec.port) && ws.Names(rec.host, rec.port) {
 		g.intercept(&bufferedConn{Conn: c, r: from}, up, ws, a, rec, true, &st.Rules)
 		return
 	}
@@ -151,7 +224,7 @@ func (g *Gateway) serveTLS(c net.Conn) {
 	g.metrics.Connection(rec.workspace, rec.via, "carried")
 }
 
-// drop records a transparent TLS connection the gateway closes unanswered, and why.
+// drop records a transparent TLS or TCP connection the gateway closes unanswered, and why.
 func (g *Gateway) drop(rec record, reason string) {
 	g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "refused", "reason", reason)...)
 	g.metrics.Connection(rec.workspace, rec.via, "refused")

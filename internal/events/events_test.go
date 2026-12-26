@@ -73,8 +73,7 @@ func TestEvents_PostsTheLLMRecordsAsCloudEventsAndForgetsWhatTheSinkTook(t *test
 	r.Use(core.Use{Workspace: "ns/sb", Secret: core.SecretRef{Caller: "c", Name: "gh"}}, "a.example", minute)
 	r.Close(minute.Add(time.Minute), []core.Usage{{Workspace: "ns/sb", Secret: core.SecretRef{Caller: "c", Name: "anthropic"},
 		Model: "claude-sonnet", Minute: minute, Requests: 3, InputTokens: 100, OutputTokens: 40, Refused: 1}})
-	r.Add(core.Record{LLMLimit: &core.LimitHit{Workspace: "ns/sb", Model: "claude-sonnet",
-		Limit: core.LimitRequestsPerMinute, At: minute.Add(90 * time.Second), RetryAfter: minute.Add(2 * time.Minute)}})
+	r.Close(minute.Add(2*time.Minute), []core.Usage{{Workspace: "ns/sb", Model: "claude-opus", Minute: minute.Add(time.Minute)}})
 
 	require.NoError(t, e.post(context.Background()))
 	require.Equal(t, 1, s.posts(), "the records go in one batch")
@@ -93,8 +92,8 @@ func TestEvents_PostsTheLLMRecordsAsCloudEventsAndForgetsWhatTheSinkTook(t *test
 	require.True(t, ok, "data is the record's JSON object")
 	assert.EqualValues(t, 3, data["requests"])
 	assert.EqualValues(t, 40, data["outputTokens"])
-	assert.Equal(t, egressapi.EventTypeLLMLimit, batch[1]["type"])
-	assert.Equal(t, "2026-12-18T10:01:30Z", batch[1]["time"])
+	assert.Equal(t, egressapi.EventTypeLLMUsage, batch[1]["type"])
+	assert.Equal(t, "2026-12-18T10:01:00Z", batch[1]["time"])
 
 	require.NoError(t, e.post(context.Background()))
 	assert.Equal(t, 1, s.posts(), "what the sink took is not posted again")
@@ -103,7 +102,7 @@ func TestEvents_PostsTheLLMRecordsAsCloudEventsAndForgetsWhatTheSinkTook(t *test
 func TestEvents_KeepsWhatTheSinkDidNotTakeAndDropsARefusedBatch(t *testing.T) {
 	s := &sink{status: http.StatusServiceUnavailable}
 	e := newSinkEvents(t, s, "")
-	e.hold(egressapi.Record{Seq: 1, LLMLimit: &egressapi.LLMLimit{Workspace: "w"}})
+	e.hold(egressapi.Record{Seq: 1, LLMUsage: &egressapi.LLMUsage{Workspace: "w"}})
 	require.Error(t, e.post(context.Background()))
 	assert.Empty(t, s.auth[0], "no token file sends no Authorization")
 
@@ -113,7 +112,7 @@ func TestEvents_KeepsWhatTheSinkDidNotTakeAndDropsARefusedBatch(t *testing.T) {
 	assert.Equal(t, "e1-1", s.batches[1][0]["id"], "the event the sink did not take is posted again as it was")
 
 	s.setStatus(http.StatusBadRequest)
-	e.hold(egressapi.Record{Seq: 2, LLMLimit: &egressapi.LLMLimit{Workspace: "w"}})
+	e.hold(egressapi.Record{Seq: 2, LLMUsage: &egressapi.LLMUsage{Workspace: "w"}})
 	require.NoError(t, e.post(context.Background()), "a batch the sink refuses as wrong is dropped")
 	e.mu.Lock()
 	defer e.mu.Unlock()

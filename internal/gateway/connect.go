@@ -32,7 +32,7 @@ type record struct {
 	source netip.Addr
 	// socket is the path of the workspace's socket the connection came in on, in place of source.
 	socket string
-	// via is the listener the connection came in on: proxy, http or tls. No log line holds it.
+	// via is the listener the connection came in on: proxy, http, tls, tcp or dns. No log line holds it.
 	via       string
 	workspace string
 	method    string
@@ -128,7 +128,7 @@ func (g *Gateway) serve(c net.Conn, tag *socketTag) {
 
 	_ = c.SetReadDeadline(time.Time{})
 	limited.N = math.MaxInt64
-	if a := st.authorities[ws.ID]; a != nil && a.Covers(host, port) {
+	if a := st.authorities[ws.ID]; a != nil && a.Covers(host, port) && ws.Names(host, port) {
 		g.intercept(&bufferedConn{Conn: c, r: br}, up, ws, a, rec, false, &st.Rules)
 		return
 	}
@@ -158,6 +158,11 @@ func (g *Gateway) forward(c net.Conn, req *http.Request, limited *io.LimitedRead
 		g.refuse(c, rec, refusal{http.StatusForbidden, "the destination is not one of the workspace's hosts"})
 		return
 	}
+	g.send(c, req, limited, st, ws, rec, to)
+}
+
+// send connects to to, which ws may ask for, and carries req there.
+func (g *Gateway) send(c net.Conn, req *http.Request, limited *io.LimitedReader, st *state, ws core.Workspace, rec record, to destination) {
 	up, r := g.connect(to.host, to.port, &st.Rules, ws.Reach(to.host, to.port))
 	if up == nil {
 		g.refuse(c, rec, r)
@@ -199,14 +204,16 @@ func route(u *url.URL, ws core.Workspace) (destination, bool) {
 // established is the answer to a CONNECT the gateway carries.
 const established = "HTTP/1.1 200 Connection established\r\n\r\n"
 
-// connect resolves host once, and connects to the first of its addresses that the check admits for
+// connect resolves host once, or takes the IP address it is, and connects to the first of its addresses that the check admits for
 // reach, trying the next admitted one when a connection fails. It returns nil and the refusal when no
 // admitted address answers or none is admitted.
 func (g *Gateway) connect(host string, port uint16, rules *core.Rules, reach core.Reach) (net.Conn, refusal) {
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
-	addrs, err := g.conf.Resolve(ctx, host)
-	if err != nil || len(addrs) == 0 {
+	var addrs []netip.Addr
+	if a, err := netip.ParseAddr(host); err == nil {
+		addrs = []netip.Addr{a}
+	} else if addrs, err = g.conf.Resolve(ctx, host); err != nil || len(addrs) == 0 {
 		return nil, refusal{http.StatusBadGateway, "the destination did not resolve"}
 	}
 	networks, err := g.networks(rules)

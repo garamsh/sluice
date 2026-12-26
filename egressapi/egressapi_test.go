@@ -417,7 +417,7 @@ func TestTable_CheckKeepsAnLLMBindingApartAndInterceptsNoneOfItsHosts(t *testing
 	claude := egressapi.SecretRef{Caller: "alice", Name: "claude"}
 	fixed := egressapi.SecretRef{Caller: "alice", Name: "fixed"}
 	llm := egressapi.Secret{SecretRef: claude, Hosts: []string{"api.anthropic.com"}, Sealed: sealedForm, KeyID: keyID, Provider: egressapi.ProviderLLM,
-		LLM: &egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m-a"}, Limits: egressapi.LLMLimits{RequestsPerMinute: 5}}}
+		LLM: &egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m-a"}}}
 	table := func(secret egressapi.SecretRef) egressapi.Table {
 		return egressapi.Table{
 			Listen: netip.MustParseAddr("10.88.0.1"), WorkspacePrefixes: []netip.Prefix{netip.MustParsePrefix("10.88.0.0/16")},
@@ -489,7 +489,6 @@ func TestTable_CheckRefusesAnLLMSecretTheGatewayCannotServe(t *testing.T) {
 		"no model":                  func(t *egressapi.Table) { t.Secrets[0].LLM.AllowedModels = nil },
 		"a model twice":             func(t *egressapi.Table) { t.Secrets[0].LLM.AllowedModels = []string{"m-a", "m-a"} },
 		"a model with a quote":      func(t *egressapi.Table) { t.Secrets[0].LLM.AllowedModels = []string{`m"a`} },
-		"a negative limit":          func(t *egressapi.Table) { t.Secrets[0].LLM.Limits.TokensPerDay = -1 },
 		"a githubApp too":           func(t *egressapi.Table) { t.Secrets[0].GitHubApp = &egressapi.GitHubApp{AppID: 1, InstallationID: 1} },
 	} {
 		tb := base()

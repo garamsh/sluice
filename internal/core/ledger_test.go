@@ -34,7 +34,7 @@ func TestRecords_AReadRepeatsUntilTheHostForgetsAndAnotherEpochReadsAll(t *testi
 func TestRecords_AreBoundedAndForgetTheOldestFirst(t *testing.T) {
 	r := NewLedger(NewEpoch(), nil)
 	for range maxRecords + 5 {
-		r.Add(Record{LLMLimit: &LimitHit{}})
+		r.Add(Record{LLMUsage: &Usage{}})
 	}
 	all := r.After("", 0)
 	assert.Len(t, all.Records, maxRecordsAnswer, "one read answers a bounded count")
@@ -70,13 +70,13 @@ func TestLedger_HandsEachRecordToItsSinkAsItIsNumbered(t *testing.T) {
 	r.Use(Use{"m-a", SecretRef{Caller: "alice", Name: "github"}}, "a.example", now)
 	assert.Empty(t, sink.records, "a use is handed on once its minute ends")
 	r.Close(now.Add(time.Minute), []Usage{{Workspace: "m-a", Model: "m"}})
-	r.Add(Record{LLMLimit: &LimitHit{Workspace: "m-a", Limit: LimitTokensPerDay}})
+	r.Add(Record{SealFailure: &SealFailure{Workspace: "m-a"}})
 	require.Len(t, sink.records, 3)
 	for i, rec := range sink.records {
 		assert.EqualValues(t, i+1, rec.Seq, "each record is handed on with its sequence")
 	}
 	assert.NotNil(t, sink.records[0].SecretUse)
 	assert.NotNil(t, sink.records[1].LLMUsage)
-	assert.Equal(t, LimitTokensPerDay, sink.records[2].LLMLimit.Limit)
+	assert.NotNil(t, sink.records[2].SealFailure)
 	assert.Equal(t, r.After("e1", 0).Records, sink.records, "the sink is handed what the host reads")
 }

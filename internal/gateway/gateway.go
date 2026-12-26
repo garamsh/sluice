@@ -58,7 +58,7 @@ type Config struct {
 	Keys func() (map[string]*ecdh.PrivateKey, []error)
 	// ListenLLM opens the LLM listener at the table's address: ListenFreebind on LLMPort.
 	ListenLLM func(addr netip.Addr) (net.Listener, error)
-	// Now is the time an LLM secret's limits and usage are counted at: time.Now.
+	// Now is the time an LLM secret's usage is counted at: time.Now.
 	Now func() time.Time
 	// UsageTick is when the gateway logs the LLM usage of each minute that ended: every minute
 	// when nil.
@@ -73,6 +73,12 @@ type Config struct {
 	// TLSPort is the port of the transparent TLS listener at the table's address, where the host's
 	// firewall sends a workspace's TCP port 443: none when 0.
 	TLSPort uint16
+	// TCPPort is the port of the transparent TCP listener at the table's address, where the host's
+	// firewall redirects the other TCP ports of a workspace on the internet (sluice ADR 0020): none
+	// when 0.
+	TCPPort uint16
+	// OriginalDst returns where a redirected connection was going: DefaultOriginalDst.
+	OriginalDst func(net.Conn) (netip.AddrPort, error)
 	// ListenTransparent opens a transparent listener at the table's address on port:
 	// ListenFreebind.
 	ListenTransparent func(addr netip.Addr, port uint16) (net.Listener, error)
@@ -193,6 +199,9 @@ func New(conf Config) *Gateway {
 	if conf.Dial == nil {
 		conf.Dial = DefaultDial
 	}
+	if conf.OriginalDst == nil {
+		conf.OriginalDst = DefaultOriginalDst
+	}
 	if conf.HostAddrs == nil {
 		conf.HostAddrs = DefaultHostAddrs
 	}
@@ -246,7 +255,6 @@ type uncounted struct{}
 func (uncounted) Connection(string, string, string)  {}
 func (uncounted) SecretUse(core.Use, string)         {}
 func (uncounted) LLM(core.Use, string, int64, int64) {}
-func (uncounted) Limit(core.Use, string, core.Limit) {}
 
 // dialChecked connects to addr, a host and port, as the gateway connects for a workspace: resolved
 // once and admitted by the address check for reach. It is how the gateway reaches a token provider,
@@ -373,6 +381,9 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 			if tcp.tls != nil {
 				g.conns.Go(func() { g.accept(tcp.tls, g.serveTLS) })
 			}
+			if tcp.tcp != nil {
+				g.conns.Go(func() { g.accept(tcp.tcp, g.serveTCP) })
+			}
 			if tcp.dns != nil {
 				g.serveDNSServers(tcp.dns)
 			}
@@ -391,14 +402,14 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 // tcpListeners are the TCP listeners at the table's address: the proxy's and the LLM listener's,
 // and the transparent ones the gateway was configured with, nil when it was not.
 type tcpListeners struct {
-	proxy, llm, http, tls net.Listener
-	dns                   *dnsServers
+	proxy, llm, http, tls, tcp net.Listener
+	dns                        *dnsServers
 }
 
 // close closes every listener of t.
 func (t *tcpListeners) close() error {
 	var err error
-	for _, l := range []net.Listener{t.proxy, t.llm, t.http, t.tls} {
+	for _, l := range []net.Listener{t.proxy, t.llm, t.http, t.tls, t.tcp} {
 		if l != nil {
 			err = errors.Join(err, l.Close())
 		}
@@ -431,6 +442,12 @@ func (g *Gateway) listenTCP(addr netip.Addr) (*tcpListeners, error) {
 		if t.tls, err = g.conf.ListenTransparent(addr, g.conf.TLSPort); err != nil {
 			_ = t.close()
 			return nil, fmt.Errorf("listen for transparent TLS at %v: %w", addr, err)
+		}
+	}
+	if g.conf.TCPPort != 0 {
+		if t.tcp, err = g.conf.ListenTransparent(addr, g.conf.TCPPort); err != nil {
+			_ = t.close()
+			return nil, fmt.Errorf("listen for transparent TCP at %v: %w", addr, err)
 		}
 	}
 	if g.conf.DNSPort != 0 {

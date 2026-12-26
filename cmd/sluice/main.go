@@ -50,12 +50,13 @@ func run() error {
 	keyDir := flag.String("keys", gateway.DefaultKeyDir, "the directory of the private keys secrets are sealed to, one PKCS#8 PEM file each, mode 0600")
 	httpPort := flag.Uint("transparent-http-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 80; 0 opens no transparent HTTP listener")
 	tlsPort := flag.Uint("transparent-tls-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 443; 0 opens no transparent TLS listener")
+	tcpPort := flag.Uint("transparent-tcp-port", 0, "the TCP port at the table's listen address where the host's firewall redirects the other TCP ports of a workspace on the internet (sluice ADR 0020); 0 opens no transparent TCP listener, and it works on Linux alone")
 	dnsPort := flag.Uint("transparent-dns-port", 0, "the port, UDP and TCP, at the table's listen address where the host's firewall sends a workspace's port 53; 0 opens no DNS listener")
 	metricsAt := flag.String("metrics", "", "the TCP address, host:port, where the gateway's OpenTelemetry metrics are served for Prometheus at /metrics; empty serves none")
 	createKey := flag.Bool("create-key", false, "make an X25519 key where --key-store keeps it, PKCS#8 PEM, when none is held there, as a gateway run on its own on a PC needs: in the --keys directory, mode 0600, or in the OS keychain's item")
 	keyStore := flag.String("key-store", keys.StoreFile, "where the private keys are kept: \"file\", the --keys directory, or \"keychain\", one key in the OS keychain's item "+keys.KeychainService+"/--keychain-account (the Secret Service on Linux, the login keychain on macOS), or the --keys directory, with a warning, when there is no keychain")
 	keychainAccount := flag.String("keychain-account", keys.DefaultKeychainAccount, "the account of the OS keychain's item the key is kept in with --key-store keychain")
-	eventsSink := flag.String("events-sink", "", "the URL, http or https, the gateway posts its LLM usage and limits to as CloudEvents in batches (sluice ADR 0006); empty sends none")
+	eventsSink := flag.String("events-sink", "", "the URL, http or https, the gateway posts its LLM usage to as CloudEvents in batches (sluice ADR 0006); empty sends none")
 	eventsToken := flag.String("events-token-file", "", "a file holding the bearer token sent with each post to --events-sink, read again before each post; empty sends none")
 	eventsCA := flag.String("events-ca-file", "", "a PEM file of the roots an https --events-sink's certificate must chain to, read again at each new connection; empty trusts the host's roots")
 	eventsSource := flag.String("events-source", "", "the source of each CloudEvent the gateway sends; empty is /sluice/<the host's name>")
@@ -90,6 +91,10 @@ func run() error {
 		return err
 	}
 	tlsAt, err := optionalPort("transparent-tls-port", *tlsPort)
+	if err != nil {
+		return err
+	}
+	tcpAt, err := optionalPort("transparent-tcp-port", *tcpPort)
 	if err != nil {
 		return err
 	}
@@ -156,6 +161,7 @@ func run() error {
 		LLMPort:   llmAt,
 		HTTPPort:  httpAt,
 		TLSPort:   tlsAt,
+		TCPPort:   tcpAt,
 		DNSPort:   dnsAt,
 		Keys:      src.Load,
 		Ledger:    core.NewLedger(epoch, sink),

@@ -35,6 +35,7 @@ func coreWorkspace(a egressapi.Allowed) core.Workspace {
 		Principal:    a.Principal,
 		Destinations: destinationsOf(a.Destinations),
 		Internal:     destinationsOf(a.Internal),
+		Internet:     a.Internet,
 		Intercepted:  destinationsOf(a.Intercepted),
 		Bindings:     bindingsOf(a.Bindings),
 		LLM:          bindingsOf(a.LLM),
@@ -75,8 +76,7 @@ func bindingOf(b egressapi.Bound) core.Binding {
 	}
 	if l := b.LLM; l != nil {
 		out.LLM = &core.LLM{Provider: l.Provider, BasePath: l.BasePath, KeyHeader: l.KeyHeader, AllowedModels: l.AllowedModels,
-			DeniesRemoteTools: l.RemoteTools == egressapi.RemoteToolsDeny,
-			Limits:            core.Limits{RequestsPerMinute: l.Limits.RequestsPerMinute, TokensPerDay: l.Limits.TokensPerDay}}
+			DeniesRemoteTools: l.RemoteTools == egressapi.RemoteToolsDeny}
 	}
 	return out
 }
@@ -130,20 +130,5 @@ func recordOf(r core.Record) egressapi.Record {
 		out.LLMUsage = &egressapi.LLMUsage{Workspace: u.Workspace, Secret: refOf(u.Secret), Model: u.Model, Minute: u.Minute,
 			Requests: u.Requests, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, Refused: u.Refused}
 	}
-	if l := r.LLMLimit; l != nil {
-		out.LLMLimit = &egressapi.LLMLimit{Workspace: l.Workspace, Secret: refOf(l.Secret), Model: l.Model, Limit: limitOf(l.Limit),
-			At: l.At, RetryAfter: l.RetryAfter}
-	}
 	return out
-}
-
-// limitOf returns the control API's name of the limit l.
-func limitOf(l core.Limit) string {
-	switch l {
-	case core.LimitRequestsPerMinute:
-		return egressapi.LimitRequestsPerMinute
-	case core.LimitTokensPerDay:
-		return egressapi.LimitTokensPerDay
-	}
-	return string(l)
 }

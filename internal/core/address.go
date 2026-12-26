@@ -33,10 +33,12 @@ type addressRange struct {
 }
 
 // closed are the ranges no Reach admits: what is not global unicast, and the ranges of IANA's
-// special-purpose registries that no public server is at
+// special-purpose registries that are not globally reachable
 // (https://www.iana.org/assignments/iana-ipv4-special-registry,
 // https://www.iana.org/assignments/iana-ipv6-special-registry), with IPv6's deprecated site-local
-// addresses (RFC 3879), and 6to4 and Teredo, whose IPv4 end cannot be checked. The last three are
+// addresses (RFC 3879), and 6to4 and Teredo, whose IPv4 end cannot be checked. 192.0.0.0/24 and
+// 2001::/23 are refused whole, with the anycast and infrastructure addresses in them that the
+// registries do call reachable. The last three are
 // metadata services at private addresses, which ReachInternal would admit otherwise: AWS's local
 // services, Google Cloud's and Alibaba Cloud's.
 var closed = []addressRange{
@@ -54,12 +56,12 @@ var closed = []addressRange{
 	{netip.MustParsePrefix("::/128"), "unspecified"},
 	{netip.MustParsePrefix("::1/128"), "loopback"},
 	{netip.MustParsePrefix("100::/64"), "discard-only"},
-	{netip.MustParsePrefix("2001::/32"), "Teredo"},
-	{netip.MustParsePrefix("2001:2::/48"), "benchmarking"},
-	{netip.MustParsePrefix("2001:10::/28"), "ORCHID"},
-	{netip.MustParsePrefix("2001:20::/28"), "ORCHIDv2"},
+	{netip.MustParsePrefix("100:0:0:1::/64"), "a dummy prefix"},
+	{netip.MustParsePrefix("2001::/23"), "IETF protocol assignments, Teredo among them"},
 	{netip.MustParsePrefix("2001:db8::/32"), "documentation"},
 	{netip.MustParsePrefix("2002::/16"), "6to4"},
+	{netip.MustParsePrefix("3fff::/20"), "documentation"},
+	{netip.MustParsePrefix("5f00::/16"), "segment routing"},
 	{netip.MustParsePrefix("fe80::/10"), "link-local"},
 	{netip.MustParsePrefix("fec0::/10"), "site-local"},
 	{netip.MustParsePrefix("ff00::/8"), "multicast"},

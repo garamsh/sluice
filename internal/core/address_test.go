@@ -79,6 +79,10 @@ func TestCheckAddress(t *testing.T) {
 		{"ORCHID", "2001:10::1", closed},
 		{"ORCHIDv2", "2001:20::1", closed},
 		{"IPv6 documentation", "2001:db8::1", closed},
+		{"IPv6 documentation, 3fff::/20", "3fff:fff::1", closed},
+		{"the dummy prefix", "100:0:0:1::1", closed},
+		{"segment routing", "5f00::1", closed},
+		{"IETF protocol assignments over IPv6", "2001:1ff::1", closed},
 		{"6to4 of a public address", "2002:5db8:d70e::1", closed},
 		{"site-local", "fec0::1", closed},
 		{"IPv6 multicast", "ff05::2", closed},
@@ -101,6 +105,31 @@ func TestCheckAddress(t *testing.T) {
 		})
 	}
 	assert.Error(t, core.CheckAddress(netip.Addr{}, core.Networks{}, core.ReachInternal))
+}
+
+// The blocks of IANA's special-purpose registries whose Globally Reachable is False or empty, or N/A
+// for 6to4 and Teredo, as the registries stood on 2026-12-26, but for the IPv4-mapped and NAT64 ones,
+// which are checked as the IPv4 address they carry.
+func TestCheckAddress_RefusesEachBlockIANACallsNotGloballyReachableAtBothItsEnds(t *testing.T) {
+	for _, block := range []string{
+		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24",
+		"192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4",
+		"::1/128", "::/128", "100::/64", "100:0:0:1::/64", "2001::/23", "2001::/32", "2001:2::/48", "2001:10::/28", "2001:db8::/32",
+		"2002::/16", "3fff::/20", "5f00::/16", "fc00::/7", "fe80::/10",
+	} {
+		p := netip.MustParsePrefix(block)
+		last := p.Addr().AsSlice()
+		for i := p.Bits(); i < len(last)*8; i++ {
+			last[i/8] |= 0x80 >> (i % 8)
+		}
+		end, _ := netip.AddrFromSlice(last)
+		for _, a := range []netip.Addr{p.Addr(), end} {
+			assert.Error(t, core.CheckAddress(a, core.Networks{}, core.ReachPublic), "%v of %s", a, block)
+		}
+	}
+	for _, beside := range []string{"100:0:0:2::", "2001:200::", "2001:db7:ffff::1", "3ffe:ffff::1", "3fff:1000::", "5eff:ffff::1", "5f01::"} {
+		assert.NoError(t, core.CheckAddress(netip.MustParseAddr(beside), core.Networks{}, core.ReachPublic), "control: %s, beside a block", beside)
+	}
 }
 
 // Whatever netip calls not global unicast, or private, is refused for a public destination: each /16

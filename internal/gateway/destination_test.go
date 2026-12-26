@@ -112,6 +112,7 @@ var refusedAddresses = map[string]string{
 	"multicast": "224.0.0.1", "IPv6 multicast": "ff02::1", "broadcast": "255.255.255.255", "reserved": "240.0.0.1",
 	"protocol assignments": "192.0.0.8", "documentation": "192.0.2.1", "6to4 relay": "192.88.99.1", "benchmarking": "198.18.0.1",
 	"discard-only": "100::1", "IPv6 benchmarking": "2001:2::1", "ORCHID": "2001:10::1", "ORCHIDv2": "2001:20::1", "IPv6 documentation": "2001:db8::1",
+	"IPv6 documentation, 3fff::/20": "3fff::1", "segment routing": "5f00::1", "a dummy prefix": "100:0:0:1::1", "IPv6 protocol assignments": "2001:1ff::1",
 	"mapped": "::ffff:10.1.2.3", "IPv4-compatible": "::a01:203", "NAT64": "64:ff9b::a01:203", "local-use NAT64": "64:ff9b:1::a01:203",
 	"6to4": "2002:a01:203::1", "Teredo": "2001:0:4136:e378:8000:63bf:3fff:fdd2",
 	"the caller's public range": "34.118.230.1", "the host's own": "93.184.215.7", "a workspace's": "10.88.0.5", "the listen address": "10.88.0.1",

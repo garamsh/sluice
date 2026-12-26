@@ -138,3 +138,44 @@ func TestLLM_HoldsTheRequestsWhoseUsageWasUnreadInTheMinutesRecord(t *testing.T)
 	require.NotNil(t, recs[0].LLMUsage)
 	assert.EqualValues(t, 1, recs[0].LLMUsage.UnreadRequests)
 }
+
+// A retrieval, a list, a cancellation and a deletion run no model: the response one of them answers
+// holds the usage of the request that made it, which is counted there or, made in the background, is
+// left unread.
+func TestLLM_CountsTheRequestsThatRunAModelAlone(t *testing.T) {
+	f := newFixture(t)
+	answer := `{"id":"resp_1","object":"response","status":"completed",` + responsesUsage + `}`
+	u := &upstream{answer: jsonAnswer(answer)}
+	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
+	f.setNow(time.Date(2026, 12, 13, 10, 0, 30, 0, time.UTC))
+	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMOpenAI)))
+
+	send := func(method, path string) {
+		resp := f.llmSendTo(loopback, "claude", path, "Authorization", "Bearer "+llmPlaceholder, method, `{"model":"m-a"}`)
+		require.Equal(t, http.StatusOK, resp.StatusCode, "%s %s: %s", method, path, body(t, resp))
+	}
+	send(http.MethodGet, "/v1/responses/resp_1")
+	send(http.MethodGet, "/v1/responses")
+	send(http.MethodPost, "/v1/responses/resp_1/cancel")
+	send(http.MethodDelete, "/v1/responses/resp_1")
+	send(http.MethodPost, "/v1/responses/input_tokens")
+	send(http.MethodPost, "/v1/responses")
+	require.Eventually(t, func() bool { return len(f.linesOf("egress llm")) == 6 }, 5*time.Second, 10*time.Millisecond)
+
+	f.setNow(time.Date(2026, 12, 13, 10, 1, 30, 0, time.UTC))
+	l := f.usageLine("m-a")
+	assert.EqualValues(t, 1, l["requests"])
+	assert.EqualValues(t, 36, l["inputTokens"])
+	assert.EqualValues(t, 87, l["outputTokens"])
+	assert.EqualValues(t, 0, l["unreadRequests"])
+}
+
+// linesOf returns the lines logged as msg.
+func (f *fixture) linesOf(msg string) (found []map[string]any) {
+	for _, l := range f.log.lines(f.t) {
+		if l["msg"] == msg {
+			found = append(found, l)
+		}
+	}
+	return found
+}

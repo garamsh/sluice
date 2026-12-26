@@ -170,11 +170,14 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.nowhere()
+	runs := runsModel(r.Method, path)
 	resp, err := g.conf.LLMClient.Do(req)
 	held.freeSent()
 	if err != nil {
-		g.meter.Count(mu, rec.model, now, 0, 0, false)
-		g.metrics.LLM(mu, rec.model, 0, 0, false)
+		if runs {
+			g.meter.Count(mu, rec.model, now, 0, 0, false)
+			g.metrics.LLM(mu, rec.model, 0, 0, false)
+		}
 		g.refuseLLM(w, rec, refusal{http.StatusBadGateway, "the model API did not answer: " + reasonOf(err)})
 		return
 	}
@@ -202,12 +205,16 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	scan.end()
-	unread := usageDue(r.Method, path, resp.StatusCode) && scan.unread()
-	g.meter.Count(mu, rec.model, now, scan.in, scan.out, unread)
-	g.metrics.LLM(mu, rec.model, scan.in, scan.out, unread)
+	var in, out int64
+	unread := false
+	if runs {
+		scan.end()
+		in, out, unread = scan.in, scan.out, usageDue(path, resp.StatusCode) && scan.unread()
+		g.meter.Count(mu, rec.model, now, in, out, unread)
+		g.metrics.LLM(mu, rec.model, in, out, unread)
+	}
 	g.conf.Log.Info("egress llm", append(rec.attrs(), "outcome", "forwarded", "status", resp.StatusCode,
-		"inputTokens", scan.in, "outputTokens", scan.out, "usageUnread", unread)...)
+		"inputTokens", in, "outputTokens", out, "usageUnread", unread)...)
 }
 
 // llmRecord is the record of a request at the LLM listener: a record, and the secret's name and

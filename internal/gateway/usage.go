@@ -170,17 +170,21 @@ func deref(n *int64) int64 {
 	return *n
 }
 
-// noUsage are the ends of the paths of the POSTs whose answer counts no tokens: a count of a
-// request's tokens, a cancellation and a moderation.
-var noUsage = []string{"/count_tokens", "/input_tokens", "/cancel", "/moderations"}
+// notRun are the ends of the paths of the POSTs that run no model: a count of a request's tokens
+// and a cancellation.
+var notRun = []string{"/count_tokens", "/input_tokens", "/cancel"}
 
-// usageDue reports whether a model API's answer of status to method at path is one whose usage is
-// read: a POST that succeeded, but to a path of noUsage. A path the gateway does not know is one,
-// so that its tokens are never taken for none.
-func usageDue(method, path string, status int) bool {
-	if method != http.MethodPost || status < 200 || status > 299 {
-		return false
-	}
+// runsModel reports whether a request of method to path runs a model, the only kind of request the
+// gateway counts: a POST, but to a path of notRun. A retrieval, a list and a deletion run none, and
+// a usage a retrieval's answer holds is the one of the request that made it. A path the gateway does
+// not know runs one, so that its tokens are never taken for none.
+func runsModel(method, path string) bool {
 	path = strings.TrimRight(path, "/")
-	return !slices.ContainsFunc(noUsage, func(end string) bool { return strings.HasSuffix(path, end) })
+	return method == http.MethodPost && !slices.ContainsFunc(notRun, func(end string) bool { return strings.HasSuffix(path, end) })
+}
+
+// usageDue reports whether the usage of an answer of status to a request to path that runs a model is
+// read: one that succeeded, but a moderation's, which counts no tokens.
+func usageDue(path string, status int) bool {
+	return status >= 200 && status <= 299 && !strings.HasSuffix(strings.TrimRight(path, "/"), "/moderations")
 }

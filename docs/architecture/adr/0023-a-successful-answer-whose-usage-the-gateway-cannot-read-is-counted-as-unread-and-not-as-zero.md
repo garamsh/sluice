@@ -13,14 +13,14 @@ The LLM listener read `usage` and `message.usage` of an answer. OpenAI's Respons
 
 1. **A request whose successful answer's usage is not read whole is counted as unread** beside its tokens, which hold what was read: `unreadRequests` in `LLMUsage`, so in the records and the events, the metric `sluice.llm.usage.unread` and `usageUnread` in the request's log line. The other fields keep their meanings, and `requests` holds the unread ones too.
 2. **Whole** is an input and an output count, or an input that is the whole total, from a usage other than a stream's `message_start`, and for a stream its end: `message_stop`, `response.completed`, `response.incomplete`, `response.failed` or `[DONE]`.
-3. **A usage is due** from a `POST` answered 2xx, but to a path ending in `/count_tokens`, `/input_tokens`, `/cancel` or `/moderations`. A path the gateway does not know is one a usage is due from. An error answer, and any other method, is never unread.
+3. **Only a request that runs a model is counted:** a `POST`, but to a path ending in `/count_tokens`, `/input_tokens` or `/cancel`. A retrieval, a list, a cancellation and a deletion are in no count of requests or tokens and are never unread, so a stored response's usage is not counted again each time it is fetched. A path the gateway does not know runs one. **A usage is due** from such a request answered 2xx, but to a path ending in `/moderations`; an error answer is never unread.
 4. **A cached token is counted once.** Anthropic leaves cache reads and writes out of `input_tokens`, and the gateway adds them. OpenAI's `input_tokens` and `prompt_tokens` hold them, and the gateway reads none of the details that name them.
 
 ## Consequences
 
 - A caller reads a count with unread requests as at least that many tokens.
-- A model API's endpoint that answers 2xx with no usage and is not in item 3 is counted as unread until the list names it.
-- A response made with `background` is unread when made, since its answer has no usage yet.
+- A model API's endpoint that takes a `POST`, answers 2xx with no usage and is not in item 3 is counted as unread until the list names it.
+- A response made with `background` has no usage in the answer to the request that makes it, which is counted as unread. Its usage comes with a later retrieval, which is not counted, so its tokens are in no count.
 
 ## Signs the decision was wrong
 

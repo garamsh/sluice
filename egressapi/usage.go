@@ -3,7 +3,7 @@ package egressapi
 import "time"
 
 // LLMUsage is one workspace's use of one LLM secret for one model in one minute (UTC), as the
-// gateway counts it from the answers' usage: the requests it carried, the tokens of the requests
+// gateway counts it from the answers' usage: the requests it carried that run a model (sluice ADR 0023), the tokens of the requests
 // and of the answers, the requests it refused for what they name (mvmd ADR 0111), and the requests
 // among Requests whose successful answer's usage it did not read whole (sluice ADR 0023). It holds no
 // prompt, answer, key or placeholder. It is the count mvmd ADR 0104 item 10's records take (#1031).

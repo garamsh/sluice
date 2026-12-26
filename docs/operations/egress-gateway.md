@@ -15,7 +15,7 @@ Checked by reading garamsh/mvmd at commit 11342c2d6d5e33e6627001ea1cb349ca23b7ac
 - Clients
 - Call a model API with an API key
 - Run the gateway on its own
-- Move a caller to the address check
+- Change a caller that sets the table itself
 - Read what the gateway did
 - Take ports 80 and 443 without the proxy
 - Show the token broker the cluster's SVID
@@ -192,9 +192,9 @@ On a PC there is no hostd: garam starts `sluice` as the user's process and sets 
 
 The gateway logs to its standard error, one line per tunnel, request and refusal as [below](#read-what-the-gateway-did), with `socket=<path>` in place of the source address.
 
-## Move a caller to the address check
+## Change a caller that sets the table itself
 
-What a program that sets the table itself, such as a desktop app or a node agent, changes when it takes the release with [ADR 0019](../architecture/adr/0019-the-gateway-refuses-every-address-that-is-not-public-and-a-workspaces-named-destination-or-a-model-api-alone-may-be-at-an-internal-one.md). A table without these changes is refused with 400 (item 1) or refuses destinations it carried before (items 2 to 5).
+What such a program, a desktop app or a node agent, changes when it takes the release with [ADR 0019](../architecture/adr/0019-the-gateway-refuses-every-address-that-is-not-public-and-a-workspaces-named-destination-or-a-model-api-alone-may-be-at-an-internal-one.md). A table without these changes is refused with 400 (item 1) or refuses destinations it carried before (items 2 to 5).
 
 1. **Give `workspacePrefixes`** when any workspace has a `source`: every prefix a workspace's address may be in, on this host and on the others. Take those prefixes out of `forbidden`. A table whose workspaces all have sockets leaves the field out.
 2. **Keep in `forbidden` the other ranges** of the network the gateway stands in, such as a cluster's Service, Pod and node ranges. A public range there needs an entry; a private one is refused with or without it. A cloud's service at a public address, such as Azure's `168.63.129.16`, needs an entry as well.

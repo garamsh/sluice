@@ -21,7 +21,7 @@ A workspace that may reach any public address, which garam's clusters decided ([
 
 ## Consequences
 
-- A caller gives `workspacePrefixes` when any workspace has a source address, and `internal` for each private service a workspace reaches ([the guide](../../operations/egress-gateway.md#move-a-caller-to-the-address-check) says what changes).
+- A caller gives `workspacePrefixes` when any workspace has a source address, and `internal` for each private service a workspace reaches ([the guide](../../operations/egress-gateway.md#change-a-caller-that-sets-the-table-itself) says what changes).
 - A GitHub App's `api` or an OAuth `tokenUrl` at a private address is refused: no workspace's `internal` opens it, since the request is the gateway's own.
 - The token broker `--token-broker` names is the operator's flag, not a table's, and is not checked.
 - An installation on IPv6 behind a NAT64 prefix of its own lists that prefix, or the ranges behind it, in `forbidden`.

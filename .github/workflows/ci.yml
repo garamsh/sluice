@@ -40,8 +40,15 @@ jobs:
           test -n "$ImageOS" || { echo "ImageOS is empty"; exit 1; }
           test -n "$ImageVersion" || { echo "ImageVersion is empty"; exit 1; }
           echo "runner image: $ImageOS $ImageVersion"
+      # Ubuntu 24.04's AppArmor gives an unprivileged user namespace no capability, and the test of
+      # DefaultOriginalDst redirects a connection in one. The tests still run without root.
+      - name: Let the tests set up a network namespace of their own
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          nft --version
       # TEST_TIMEOUT bounds each package's tests below the job's timeout: a test that hangs fails its
       # package with every goroutine printed, instead of the job being cancelled with no log.
+      # SLUICE_TEST_REDIRECT_REQUIRED makes that test fail where it would be skipped.
       - name: Run the whole check set
         env:
           TEST_TIMEOUT: 15m

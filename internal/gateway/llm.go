@@ -7,18 +7,24 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptrace"
 	"net/netip"
 	"net/url"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/core"
 )
+
+// methodOverrides are the request headers that ask a server to take a request as another method,
+// which the LLM listener never carries on: the method it counts is the one the model API gets.
+var methodOverrides = []string{"X-Http-Method-Override", "X-Http-Method", "X-Method-Override"}
 
 // llmHeaders are the request headers that carry a model API's key, which the LLM listener reads
 // the placeholder from and never carries on.
@@ -65,6 +71,10 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	rec.secret = b.Secret.String()
 	if !placeholderOf(r, b.Placeholder) {
 		g.refuseLLM(w, rec, refusal{http.StatusUnauthorized, "the request carries no placeholder of the binding in x-api-key or Authorization"})
+		return
+	}
+	if pause, ok := b.PausedAt(now); ok {
+		g.refusePaused(w, r, rec, b.LLM.Provider, pause, now)
 		return
 	}
 	if b.Value == "" {
@@ -139,7 +149,8 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	held.putIn(req)
 	req.Header = r.Header.Clone()
-	for _, h := range append(append(connectionHeaders(r.Header), llmHeaders...), "Accept-Encoding") {
+	drop := slices.Concat(connectionHeaders(r.Header), llmHeaders, methodOverrides, []string{"Accept-Encoding"})
+	for _, h := range drop {
 		req.Header.Del(h)
 	}
 	// An answer the gateway can read the usage of is not compressed.
@@ -166,12 +177,24 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.nowhere()
+	runs := runsModel(r.Method, path)
+	// A request a connection was had for may have reached the model API, answer or none.
+	var sent atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(),
+		&httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { sent.Store(true) }}))
 	resp, err := g.conf.LLMClient.Do(req)
 	held.freeSent()
 	if err != nil {
-		g.meter.Count(mu, rec.model, now, 0, 0)
-		g.metrics.LLM(mu, rec.model, 0, 0)
-		g.refuseLLM(w, rec, refusal{http.StatusBadGateway, "the model API did not answer: " + reasonOf(err)})
+		var attrs []any
+		if runs {
+			unread := sent.Load()
+			g.meter.Count(mu, rec.model, now, 0, 0, unread)
+			g.metrics.LLM(mu, rec.model, 0, 0, unread)
+			if unread {
+				attrs = []any{"usageUnread", true}
+			}
+		}
+		g.refuseLLM(w, rec, refusal{http.StatusBadGateway, "the model API did not answer: " + reasonOf(err)}, attrs...)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -180,13 +203,19 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	maps.Copy(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
-	scan := &usageScan{stream: strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")}
+	// Only the answer of a request that runs a model is kept to read a usage from.
+	var scan *usageScan
+	if runs {
+		scan = &usageScan{stream: strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream")}
+	}
 	flusher, _ := w.(http.Flusher)
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := resp.Body.Read(buf)
 		if n > 0 {
-			_, _ = scan.Write(buf[:n])
+			if scan != nil {
+				_, _ = scan.Write(buf[:n])
+			}
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				break
 			}
@@ -198,11 +227,16 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	scan.end()
-	g.meter.Count(mu, rec.model, now, scan.in, scan.out)
-	g.metrics.LLM(mu, rec.model, scan.in, scan.out)
+	var in, out int64
+	unread := false
+	if runs {
+		scan.end()
+		in, out, unread = scan.in, scan.out, usageDue(path, resp.StatusCode) && scan.unread()
+		g.meter.Count(mu, rec.model, now, in, out, unread)
+		g.metrics.LLM(mu, rec.model, in, out, unread)
+	}
 	g.conf.Log.Info("egress llm", append(rec.attrs(), "outcome", "forwarded", "status", resp.StatusCode,
-		"inputTokens", scan.in, "outputTokens", scan.out)...)
+		"inputTokens", in, "outputTokens", out, "usageUnread", unread)...)
 }
 
 // llmRecord is the record of a request at the LLM listener: a record, and the secret's name and
@@ -217,9 +251,46 @@ func (r llmRecord) attrs() []any {
 	return append(r.record.attrs(), "listener", "llm", "secret", r.secret, "model", r.model)
 }
 
-func (g *Gateway) refuseLLM(w http.ResponseWriter, rec llmRecord, r refusal) {
-	g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "refused", "status", r.status, "reason", r.reason)...)
+// refuseLLM logs and answers the refusal r, with attrs added to its line.
+func (g *Gateway) refuseLLM(w http.ResponseWriter, rec llmRecord, r refusal, attrs ...any) {
+	g.conf.Log.Warn("egress refused", append(append(rec.attrs(), "outcome", "refused", "status", r.status, "reason", r.reason), attrs...)...)
 	http.Error(w, r.reason, r.status)
+}
+
+// refusePaused answers a request for a paused key 429, with the reason in the error body of the
+// model API's provider, Retry-After when the pause ends, and x-should-retry: false, which keeps the
+// providers' SDKs from sending it again at once. The answer goes before the request's body is read;
+// what the client still sends is then dropped, since one cut off while it sends may miss the answer.
+func (g *Gateway) refusePaused(w http.ResponseWriter, r *http.Request, rec llmRecord, provider string, p core.Pause, now time.Time) {
+	reason := "the key is paused: " + p.Reason
+	g.conf.Log.Warn("egress refused", append(rec.attrs(), "outcome", "refused", "status", http.StatusTooManyRequests, "reason", reason)...)
+	detail := map[string]any{"type": "rate_limit_error", "message": reason}
+	answer := map[string]any{"type": "error", "error": detail}
+	if provider == egressapi.LLMOpenAI {
+		detail["param"], detail["code"] = nil, nil
+		answer = map[string]any{"error": detail}
+	}
+	b, err := json.Marshal(answer)
+	if err != nil {
+		panic(err) // Strings and nils alone always marshal.
+	}
+	h := w.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Content-Length", strconv.Itoa(len(b)))
+	h.Set("X-Should-Retry", "false")
+	if !p.Until.IsZero() {
+		// Whole seconds, rounded up, so that a client that waits them finds the pause over,
+		// and at most a day: a far end is past what a time.Duration holds.
+		wait := min(p.Until.Sub(now), 24*time.Hour)
+		h.Set("Retry-After", strconv.FormatInt(int64((wait+time.Second-1)/time.Second), 10))
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.EnableFullDuplex()
+	w.WriteHeader(http.StatusTooManyRequests)
+	_, _ = w.Write(b)
+	_ = rc.Flush()
+	_ = rc.SetReadDeadline(time.Now().Add(g.conf.LLMBodyTimeout))
+	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxLLMBody))
 }
 
 // placeholderOf reports whether r carries placeholder in place of a model API's key: x-api-key, or
@@ -372,7 +443,7 @@ func (g *Gateway) logUsage(tick <-chan time.Time) {
 		g.ledger.Close(now, usage)
 		for _, u := range usage {
 			g.conf.Log.Info("egress llm usage", "workspace", u.Workspace, "secret", u.Secret.String(), "model", u.Model,
-				"minute", u.Minute.UTC(), "requests", u.Requests, "inputTokens", u.InputTokens, "outputTokens", u.OutputTokens, "refused", u.Refused)
+				"minute", u.Minute.UTC(), "requests", u.Requests, "inputTokens", u.InputTokens, "outputTokens", u.OutputTokens, "refused", u.Refused, "unreadRequests", u.UnreadRequests)
 		}
 	}
 }

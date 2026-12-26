@@ -40,7 +40,11 @@ type Config struct {
 	Listen func(addr netip.Addr) (net.Listener, error)
 	// Resolve returns the addresses of a destination name: DefaultResolve, the host's resolvers.
 	Resolve func(ctx context.Context, host string) ([]netip.Addr, error)
-	// Dial connects to the address the gateway checked: DefaultDial.
+	// FakeIP is a range within core.FakeIPs that the address check admits for a destination a table
+	// names, its host written as a name: a workspace's hosts, and a token provider's or a model
+	// API's host. None when zero (sluice ADR 0024).
+	FakeIP netip.Prefix
+	// Dial connects to the address the gateway checked: DefaultDial, admitting FakeIP.
 	Dial func(ctx context.Context, to netip.AddrPort) (net.Conn, error)
 	// HostAddrs returns the host's own addresses, which no destination may resolve to, each with the
 	// prefix length of the network its interface is in, which is refused as the table's forbidden is:
@@ -225,7 +229,7 @@ func New(conf Config) *Gateway {
 		conf.Resolve = DefaultResolve
 	}
 	if conf.Dial == nil {
-		conf.Dial = DefaultDial
+		conf.Dial = dialAdmitting(conf.FakeIP)
 	}
 	if conf.OriginalDst == nil {
 		conf.OriginalDst = DefaultOriginalDst
@@ -307,9 +311,9 @@ func New(conf Config) *Gateway {
 // uncounted is the metrics of a gateway given none: it counts nothing.
 type uncounted struct{}
 
-func (uncounted) Connection(string, string, string)  {}
-func (uncounted) SecretUse(core.Use, string)         {}
-func (uncounted) LLM(core.Use, string, int64, int64) {}
+func (uncounted) Connection(string, string, string)        {}
+func (uncounted) SecretUse(core.Use, string)               {}
+func (uncounted) LLM(core.Use, string, int64, int64, bool) {}
 
 // dialChecked connects to addr, a host and port, as the gateway connects for a workspace: resolved
 // once and admitted by the address check for reach. It is how the gateway reaches a token provider,
@@ -324,7 +328,7 @@ func (g *Gateway) dialChecked(addr string, reach core.Reach) (*dialed, error) {
 	if st == nil {
 		return nil, &core.AddressRefusal{Reason: "the gateway holds no table"}
 	}
-	up, at, _, r := g.dial(host, port, &st.Rules, reach)
+	up, at, _, r := g.dial(host, port, &st.Rules, reach, true)
 	if up == nil {
 		return nil, &core.AddressRefusal{Reason: r.reason}
 	}

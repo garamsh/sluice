@@ -145,9 +145,13 @@ func (w Workspace) LLMBinding(name string) (Binding, bool) {
 	return Binding{}, false
 }
 
-// Binds reports whether w binds b, the same in every field.
+// Binds reports whether w binds b, the same in every field but its pause, which gives no right and
+// takes none from a request already past it.
 func (w Workspace) Binds(b Binding) bool {
-	same := func(o Binding) bool { return reflect.DeepEqual(o, b) }
+	same := func(o Binding) bool {
+		o.Paused = b.Paused
+		return reflect.DeepEqual(o, b)
+	}
 	return slices.ContainsFunc(w.Bindings, same) || slices.ContainsFunc(w.LLM, same)
 }
 

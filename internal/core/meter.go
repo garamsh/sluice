@@ -21,8 +21,9 @@ type Use struct {
 }
 
 // Usage is what one workspace's requests through one LLM secret, for one model, took in one
-// minute: the requests carried, the input and output tokens their answers counted, and the
-// requests refused.
+// minute: the requests carried, the input and output tokens their answers counted, the requests
+// refused, and the carried requests whose usage was not read whole, whose tokens the counts hold only
+// as far as they were read.
 type Usage struct {
 	Workspace    string
 	Secret       SecretRef
@@ -32,6 +33,8 @@ type Usage struct {
 	InputTokens  int64
 	OutputTokens int64
 	Refused      int64
+	// UnreadRequests is among Requests.
+	UnreadRequests int64
 }
 
 type minuteKey struct {
@@ -53,13 +56,17 @@ func (m *Meter) Refuse(u Use, model string, now time.Time) {
 }
 
 // Count adds a carried request of u for model at now, and the tokens its answer's usage counts.
-func (m *Meter) Count(u Use, model string, now time.Time, in, out int64) {
+// unread is a request whose usage was not read whole.
+func (m *Meter) Count(u Use, model string, now time.Time, in, out int64, unread bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.usage(u, model, now)
 	c.Requests++
 	c.InputTokens += in
 	c.OutputTokens += out
+	if unread {
+		c.UnreadRequests++
+	}
 }
 
 // usage returns the counts of u for model in now's minute, which it starts when there are none.

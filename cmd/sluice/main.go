@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/signal"
@@ -56,6 +57,7 @@ func run() error {
 	idleTimeout := flag.Duration("idle-timeout", gateway.DefaultIdleTimeout, "how long a workspace's connection may carry nothing before the gateway ends it")
 	maxLLMBodies := flag.Int("max-llm-bodies-mib", gateway.DefaultMaxLLMBodies>>20, "the MiB of requests' bodies one workspace may have the gateway hold at once, beside one that came when it held none; a request to the LLM listener, or one whose body a secret is put in, above it is answered 429")
 	metricsAt := flag.String("metrics", "", "the TCP address, host:port, where the gateway's OpenTelemetry metrics are served for Prometheus at /metrics; empty serves none")
+	fakeIP := flag.String("fake-ip-range", "", "a range within "+core.FakeIPs.String()+" that a destination a table names by name may resolve into, for a PC whose VPN or proxy answers names from it (sluice ADR 0024); empty, as in a cluster, admits none")
 	createKey := flag.Bool("create-key", false, "make an X25519 key where --key-store keeps it, PKCS#8 PEM, when none is held there, as a gateway run on its own on a PC needs: in the --keys directory, mode 0600, or in the OS keychain's item")
 	keyStore := flag.String("key-store", keys.StoreFile, "where the private keys are kept: \"file\", the --keys directory, or \"keychain\", one key in the OS keychain's item "+keys.KeychainService+"/--keychain-account (the Secret Service on Linux, the login keychain on macOS), or the --keys directory, with a warning, when there is no keychain")
 	keychainAccount := flag.String("keychain-account", keys.DefaultKeychainAccount, "the account of the OS keychain's item the key is kept in with --key-store keychain")
@@ -102,6 +104,10 @@ func run() error {
 		return err
 	}
 	dnsAt, err := optionalPort("transparent-dns-port", *dnsPort)
+	if err != nil {
+		return err
+	}
+	fake, err := fakeIPRange(*fakeIP)
 	if err != nil {
 		return err
 	}
@@ -175,6 +181,7 @@ func run() error {
 		TLSPort:        tlsAt,
 		TCPPort:        tcpAt,
 		DNSPort:        dnsAt,
+		FakeIP:         fake,
 		MaxConnections: *maxConnections,
 		MaxLLMBodies:   *maxLLMBodies << 20,
 		IdleTimeout:    *idleTimeout,
@@ -269,6 +276,19 @@ func optionalPort(name string, p uint) (uint16, error) {
 		return 0, nil
 	}
 	return port(name, p)
+}
+
+// fakeIPRange returns the --fake-ip-range flag's value, the zero Prefix for none, or an error when it
+// is not an IPv4 range within core.FakeIPs.
+func fakeIPRange(s string) (netip.Prefix, error) {
+	if s == "" {
+		return netip.Prefix{}, nil
+	}
+	p, err := netip.ParsePrefix(s)
+	if err != nil || p.Bits() < core.FakeIPs.Bits() || !core.FakeIPs.Contains(p.Addr()) {
+		return netip.Prefix{}, fmt.Errorf("--fake-ip-range %q is not a range within %v", s, core.FakeIPs)
+	}
+	return p.Masked(), nil
 }
 
 // serveMetrics serves the gateway's OpenTelemetry metrics in Prometheus's format at /metrics on

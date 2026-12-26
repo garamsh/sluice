@@ -408,9 +408,12 @@ func (g *Gateway) binds(h *held, was core.Workspace, bs ...core.Binding) bool {
 }
 
 // admits reports whether st's own ranges admit a, an address the check admitted for a connection
-// when it was made. The host's addresses are not a table's, so they are left out.
+// when it was made. The host's addresses are not a table's, so they are left out. Whether the fake-IP
+// range is open to the connection's host was decided then, and a workspace's right asks it again.
 func (g *Gateway) admits(st *state, a netip.Addr, reach core.Reach) bool {
-	return g.checkAddress(a, st.Networks(nil), reach) == nil
+	n := st.Networks(nil)
+	n.FakeIP = g.conf.FakeIP
+	return g.checkAddress(a, n, reach) == nil
 }
 
 // endRevoked ends each connection st, which the gateway has just taken, no longer allows, and leaves

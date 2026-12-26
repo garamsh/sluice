@@ -72,7 +72,7 @@ func TestEvents_PostsTheLLMRecordsAsCloudEventsAndForgetsWhatTheSinkTook(t *test
 	minute := time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC)
 	r.Use(core.Use{Workspace: "ns/sb", Secret: core.SecretRef{Caller: "c", Name: "gh"}}, "a.example", minute)
 	r.Close(minute.Add(time.Minute), []core.Usage{{Workspace: "ns/sb", Secret: core.SecretRef{Caller: "c", Name: "anthropic"},
-		Model: "claude-sonnet", Minute: minute, Requests: 3, InputTokens: 100, OutputTokens: 40, Refused: 1}})
+		Model: "claude-sonnet", Minute: minute, Requests: 3, InputTokens: 100, OutputTokens: 40, Refused: 1, UnreadRequests: 2}})
 	r.Close(minute.Add(2*time.Minute), []core.Usage{{Workspace: "ns/sb", Model: "claude-opus", Minute: minute.Add(time.Minute)}})
 
 	require.NoError(t, e.post(context.Background()))
@@ -92,6 +92,7 @@ func TestEvents_PostsTheLLMRecordsAsCloudEventsAndForgetsWhatTheSinkTook(t *test
 	require.True(t, ok, "data is the record's JSON object")
 	assert.EqualValues(t, 3, data["requests"])
 	assert.EqualValues(t, 40, data["outputTokens"])
+	assert.EqualValues(t, 2, data["unreadRequests"])
 	assert.Equal(t, egressapi.EventTypeLLMUsage, batch[1]["type"])
 	assert.Equal(t, "2026-12-18T10:01:00Z", batch[1]["time"])
 

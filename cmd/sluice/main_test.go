@@ -47,6 +47,21 @@ func TestOptionalPort_TakesZeroAsNoneAndRefusesAboveTheHighestPort(t *testing.T)
 	assert.ErrorContains(t, err, "--transparent-http-port")
 }
 
+func TestFakeIPRange_TakesARangeWithinTheBenchmarkingRangeAndRefusesTheRest(t *testing.T) {
+	p, err := fakeIPRange("")
+	require.NoError(t, err)
+	assert.False(t, p.IsValid(), "no flag opens nothing")
+	for given, want := range map[string]string{"198.18.0.0/15": "198.18.0.0/15", "198.19.0.0/16": "198.19.0.0/16", "198.18.5.9/24": "198.18.5.0/24"} {
+		p, err = fakeIPRange(given)
+		require.NoError(t, err, given)
+		assert.Equal(t, want, p.String())
+	}
+	for _, bad := range []string{"198.18.0.0", "198.18.0.0/14", "198.20.0.0/16", "10.0.0.0/8", "0.0.0.0/0", "::ffff:198.18.0.0/112", "fd00::/8", "all"} {
+		_, err := fakeIPRange(bad)
+		assert.ErrorContains(t, err, "--fake-ip-range", bad)
+	}
+}
+
 func TestMetricsHandler_ServesWhatTheMeterCountsInPrometheusFormat(t *testing.T) {
 	meter, h, err := metricsHandler()
 	require.NoError(t, err)

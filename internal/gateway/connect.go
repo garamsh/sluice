@@ -226,7 +226,7 @@ const established = "HTTP/1.1 200 Connection established\r\n\r\n"
 // connect connects c's workspace ws, which may ask for host and port, to them as dial does, and c
 // ends when a table no longer lets it go there.
 func (g *Gateway) connect(c *held, host string, port uint16, st *state, ws core.Workspace) (net.Conn, refusal) {
-	up, addr, needs, r := g.dial(host, port, &st.Rules, ws.Reach(host, port))
+	up, addr, needs, r := g.dial(host, port, &st.Rules, ws.Reach(host, port), ws.Names(host, port))
 	if up == nil {
 		if named(host) && !ws.NamesHost(host) {
 			switch r {
@@ -240,7 +240,8 @@ func (g *Gateway) connect(c *held, host string, port uint16, st *state, ws core.
 	}
 	if !c.to(host, port, up, func(ws core.Workspace, admits func(netip.Addr, core.Reach) bool) bool {
 		reach := ws.Reach(host, port)
-		return ws.Permits(host, port) && reach >= needs && admits(addr, reach)
+		// An address in the fake-IP range stays only while the table names the host.
+		return ws.Permits(host, port) && reach >= needs && admits(addr, reach) && (!g.conf.FakeIP.Contains(addr.Unmap()) || ws.Names(host, port))
 	}) {
 		_ = up.Close()
 		return nil, refusal{http.StatusForbidden, "the workspace may no longer reach the destination"}
@@ -251,8 +252,8 @@ func (g *Gateway) connect(c *held, host string, port uint16, st *state, ws core.
 // dial resolves host once, or takes the IP address it is, and connects to the first of its
 // addresses that the check admits for reach, trying the next admitted one when a connection fails.
 // It returns the address it connected to and the least reach that admits it, or nil and the refusal
-// when no admitted address answers or none is admitted.
-func (g *Gateway) dial(host string, port uint16, rules *core.Rules, reach core.Reach) (net.Conn, netip.Addr, core.Reach, refusal) {
+// when no admitted address answers or none is admitted. listed is whether a table names host.
+func (g *Gateway) dial(host string, port uint16, rules *core.Rules, reach core.Reach, listed bool) (net.Conn, netip.Addr, core.Reach, refusal) {
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
 	var addrs []netip.Addr
@@ -264,6 +265,9 @@ func (g *Gateway) dial(host string, port uint16, rules *core.Rules, reach core.R
 	networks, err := g.networks(rules)
 	if err != nil {
 		return nil, netip.Addr{}, 0, refusal{http.StatusServiceUnavailable, "the host's own addresses could not be read"}
+	}
+	if listed && named(host) {
+		networks.FakeIP = g.conf.FakeIP
 	}
 	r := insideOnly
 	for _, a := range addrs {

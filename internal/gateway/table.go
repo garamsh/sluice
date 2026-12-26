@@ -67,6 +67,9 @@ func bindingOf(b egressapi.Bound) core.Binding {
 		Query:       b.Query,
 		Connection:  b.Connection,
 	}
+	if p := b.Paused; p != nil {
+		out.Paused = &core.Pause{Reason: p.Reason, Until: p.Until}
+	}
 	if a := b.GitHubApp; a != nil {
 		out.GitHubApp = &core.GitHubApp{AppID: a.AppID, InstallationID: a.InstallationID, API: a.API}
 	}
@@ -128,7 +131,7 @@ func recordOf(r core.Record) egressapi.Record {
 	}
 	if u := r.LLMUsage; u != nil {
 		out.LLMUsage = &egressapi.LLMUsage{Workspace: u.Workspace, Secret: refOf(u.Secret), Model: u.Model, Minute: u.Minute,
-			Requests: u.Requests, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, Refused: u.Refused}
+			Requests: u.Requests, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, Refused: u.Refused, UnreadRequests: u.UnreadRequests}
 	}
 	return out
 }

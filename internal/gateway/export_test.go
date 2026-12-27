@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/netip"
 
@@ -50,4 +51,10 @@ func (g *Gateway) BeforeDial(do func()) {
 		do()
 		return dial(ctx, to)
 	}
+}
+
+// SentBody returns a reader of body as a request that carries it is sent, and what frees the body.
+func SentBody(body string) (io.Reader, func()) {
+	b := &llmBody{o: newHolding(1, 1, 1), b: []byte(body)}
+	return b.reader(), b.free
 }

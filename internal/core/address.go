@@ -22,14 +22,41 @@ const (
 // Neighbours, the networks the host's interfaces are in; Workspaces, the prefixes the workspaces' own
 // addresses are in, on this host and others; and Forbidden, the caller's other ranges. FakeIP is the
 // part of FakeIPs the check admits, which the caller sets only for a destination named in a table
-// (sluice ADR 0024).
+// (sluice ADR 0024). Set are the addresses set for the destination, of those ReachInternal alone admits.
 type Networks struct {
 	Own        []netip.Addr
 	Neighbours []netip.Prefix
 	Workspaces []netip.Prefix
 	Forbidden  []netip.Prefix
 	FakeIP     netip.Prefix
+	Set        Addresses
 }
+
+// Addresses are the addresses that are set for a destination: nil admits every one, and an empty one
+// none (sluice ADR 0028).
+type Addresses []netip.Prefix
+
+// NewAddresses returns the Addresses of ps, never nil. A prefix of IPv4 addresses inside IPv6 ones is
+// held as the prefix of the IPv4 ones.
+func NewAddresses(ps []netip.Prefix) Addresses {
+	out := make(Addresses, len(ps))
+	for i, p := range ps {
+		if v4 := plainV4(p.Addr()); v4 != p.Addr() && p.Bits() >= 96 {
+			p = netip.PrefixFrom(v4, p.Bits()-96)
+		}
+		out[i] = p
+	}
+	return out
+}
+
+// Admit reports whether a is one of s, an IPv4 address inside an IPv6 one by the IPv4 address.
+func (s Addresses) Admit(a netip.Addr) bool {
+	a = plainV4(a)
+	return s == nil || slices.ContainsFunc(s, func(p netip.Prefix) bool { return p.Contains(a) })
+}
+
+// ErrNotSet is CheckAddress's error for an address that n's Set alone refuses.
+var ErrNotSet = errors.New("the address is not set for the destination")
 
 // FakeIPs is the range a VPN or a proxy on a PC answers names from in place of their addresses:
 // IPv4's benchmarking range.
@@ -122,7 +149,8 @@ var private = []addressRange{
 // literal address leads through the gateway to its host, to another workspace or to the network it
 // stands in (sluice ADR 0019). For every reach it refuses the closed ranges, IPv6 that is neither
 // global6 nor unique local, the metadata services, n's Own and n's Workspaces; for ReachPublic, the
-// private ranges, n's Neighbours and n's Forbidden as well. An IPv4 address mapped into IPv6 is
+// private ranges, n's Neighbours and n's Forbidden as well, and for ReachInternal those of them that
+// n's Set does not admit, with ErrNotSet. An IPv4 address mapped into IPv6 is
 // checked as the IPv4 address, and one in nat64 both as it is and as the IPv4 address it carries.
 // An address in both n's FakeIP and FakeIPs is admitted though FakeIPs is closed and though it is
 // on a network of the host's, as a VPN's own interface is; nat64 carries none.
@@ -168,9 +196,18 @@ func (n Networks) check(a netip.Addr, reach Reach) error {
 			return fmt.Errorf("%v is a workspace's, inside %v", a, p)
 		}
 	}
-	if reach == ReachInternal {
-		return nil
+	err := n.public(a, fake)
+	if reach == ReachInternal && err != nil {
+		if fake || n.Set.Admit(a) {
+			return nil
+		}
+		return fmt.Errorf("%v: %w", a, ErrNotSet)
 	}
+	return err
+}
+
+// public refuses an address ReachInternal alone admits. fake is whether n's FakeIP admits it.
+func (n Networks) public(a netip.Addr, fake bool) error {
 	for _, r := range private {
 		if r.prefix.Contains(a) {
 			return fmt.Errorf("%v is %s", a, r.name)
@@ -195,6 +232,10 @@ func plain(a netip.Addr) netip.Addr { return a.WithZone("").Unmap() }
 // AddressRefusal is a connection the address check refused, with its reason, which names no secret:
 // the gateway's dialer returns it when a token provider's or a model API's address may not be
 // reached, and the adapters that dial through it record the reason.
-type AddressRefusal struct{ Reason string }
+// NotSet are the addresses ErrNotSet refused, when that is the reason.
+type AddressRefusal struct {
+	Reason string
+	NotSet []netip.Addr
+}
 
 func (e *AddressRefusal) Error() string { return e.Reason }

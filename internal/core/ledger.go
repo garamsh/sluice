@@ -3,6 +3,7 @@ package core
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -14,6 +15,8 @@ const (
 	maxRecords = 50000
 	// maxRecordsAnswer bounds the records one read answers.
 	maxRecordsAnswer = 1000
+	// maxRefused bounds the refused addresses recorded of one destination in one minute.
+	maxRefused = 16
 )
 
 // Record is one numbered entry of the ledger, and holds exactly one of the counts.
@@ -22,6 +25,20 @@ type Record struct {
 	SecretUse   *SecretUse
 	SealFailure *SealFailure
 	LLMUsage    *Usage
+
+	RefusedAddress *RefusedAddress
+}
+
+// RefusedAddress is an address that is not set for Host and Port, when it refused Workspace's connection
+// there at At. Secret is the LLM secret whose addresses it is not one of, and the zero one for the
+// workspace's internal destination.
+type RefusedAddress struct {
+	Workspace string
+	Secret    SecretRef
+	Host      string
+	Port      uint16
+	Address   netip.Addr
+	At        time.Time
 }
 
 // Records is what one read of the ledger answers: its epoch, and its records after the one asked
@@ -57,7 +74,7 @@ type Sink interface {
 }
 
 // Ledger holds, in memory, the numbered counts the host reads and then forgets (mvmd ADR 0104 item
-// 10): the values put in, the secrets lacked and the LLM usage. A restart of
+// 10): the values put in, the secrets lacked, the addresses refused and the LLM usage. A restart of
 // the gateway starts them again under a new epoch.
 type Ledger struct {
 	mu    sync.Mutex
@@ -68,6 +85,9 @@ type Ledger struct {
 	// whose seal failed to open that were recorded, until they open or no workspace binds them.
 	uses   map[useKey]*SecretUse
 	lacked map[Use]string
+	// refused holds the refused addresses recorded in the minute under way or, until the next one is
+	// refused, an earlier one: each as recorded but for At, which is its minute.
+	refused map[RefusedAddress]struct{}
 	// sink, when not nil, is handed each record as it is numbered.
 	sink Sink
 }
@@ -88,7 +108,7 @@ func NewEpoch() string {
 // NewLedger returns a Ledger that holds nothing under epoch, handing each record it numbers to
 // sink; a nil sink is none.
 func NewLedger(epoch string, sink Sink) *Ledger {
-	return &Ledger{epoch: epoch, uses: map[useKey]*SecretUse{}, lacked: map[Use]string{}, sink: sink}
+	return &Ledger{epoch: epoch, uses: map[useKey]*SecretUse{}, lacked: map[Use]string{}, refused: map[RefusedAddress]struct{}{}, sink: sink}
 }
 
 // Epoch returns the ledger's epoch.
@@ -124,6 +144,39 @@ func (r *Ledger) Use(u Use, host string, now time.Time) {
 		r.uses[k] = c
 	}
 	c.Count++
+}
+
+// Refuse records each of addrs as one that is not set for to's Host and Port, which refused to's
+// Workspace a connection at now: once a minute, and at most maxRefused of one destination.
+func (r *Ledger) Refuse(to RefusedAddress, addrs []netip.Addr, now time.Time) {
+	if len(addrs) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	to.At = now.UTC().Truncate(time.Minute)
+	n := 0
+	for k := range r.refused {
+		if !k.At.Equal(to.At) {
+			delete(r.refused, k)
+			continue
+		}
+		if k.Address = to.Address; k == to {
+			n++
+		}
+	}
+	for _, a := range addrs {
+		k := to
+		k.Address = plainV4(a)
+		if _, known := r.refused[k]; known || n == maxRefused {
+			continue
+		}
+		r.refused[k] = struct{}{}
+		n++
+		rec := k
+		rec.At = now.UTC()
+		r.addLocked(Record{RefusedAddress: &rec})
+	}
 }
 
 // Close moves the counts of every minute that ended by now, and the LLM counts given, into the

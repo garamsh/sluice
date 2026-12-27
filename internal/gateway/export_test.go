@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 
 	"github.com/garamsh/sluice/internal/core"
@@ -57,4 +58,14 @@ func (g *Gateway) BeforeDial(do func()) {
 func SentBody(body string) (io.Reader, func()) {
 	b := &llmBody{o: newHolding(1, 1, 1), b: []byte(body)}
 	return b.reader(), b.free
+}
+
+// ModelAPITransport returns the transport c, an LLMClient, sends the requests of one secret by.
+func ModelAPITransport(c *http.Client) *http.Transport {
+	return c.Transport.(*modelAPIs).of(core.SecretRef{})
+}
+
+// ForSecret returns ctx for a request an LLMClient sends for secret.
+func ForSecret(ctx context.Context, secret core.SecretRef) context.Context {
+	return context.WithValue(ctx, forSecret{}, secret)
 }

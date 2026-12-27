@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/miekg/dns"
+
+	"github.com/garamsh/sluice/internal/core"
 )
 
 // The DNS listener takes a workspace's UDP and TCP port 53 that the host's firewall sends to the
@@ -156,9 +158,10 @@ func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string, stri
 	if ws.NamesHost(rec.host) && named(rec.host) {
 		networks.FakeIP = g.conf.FakeIP
 	}
-	reach, admitted := ws.ReachOfName(rec.host), false
+	ports, admitted := ws.InternalPorts(rec.host), false
+	refused := map[uint16][]netip.Addr{}
 	for _, a := range addrs {
-		if g.checkAddress(a, networks, reach) != nil {
+		if !g.answers(a, networks, ws, rec.host, ports, refused) {
 			continue
 		}
 		admitted = true
@@ -187,7 +190,34 @@ func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string, stri
 		// Addresses of the other family alone: no data, as a resolver answers.
 		return dns.RcodeSuccess, "answered", ""
 	}
-	return dns.RcodeRefused, "refused", insideOnly.reason
+	if len(refused) == 0 {
+		return dns.RcodeRefused, "refused", insideOnly.reason
+	}
+	if !admitted {
+		for port, as := range refused {
+			g.ledger.Refuse(core.RefusedAddress{Workspace: ws.ID, Host: rec.host, Port: port}, as, g.conf.Now())
+		}
+	}
+	return dns.RcodeRefused, "refused", notSet.reason
+}
+
+// answers reports whether the check admits a for name on some port: as a public address, or on one of
+// ports, those name may lead ws inside on. It adds a to refused by each port it is not set for.
+func (g *Gateway) answers(a netip.Addr, n core.Networks, ws core.Workspace, name string, ports []uint16, refused map[uint16][]netip.Addr) bool {
+	if g.checkAddress(a, n, core.ReachPublic) == nil {
+		return true
+	}
+	open := false
+	for _, port := range ports {
+		n.Set = ws.AddressesOf(name, port)
+		switch err := g.checkAddress(a, n, core.ReachInternal); {
+		case err == nil:
+			open = true
+		case errors.Is(err, core.ErrNotSet):
+			refused[port] = append(refused[port], a)
+		}
+	}
+	return open
 }
 
 // hasFamily reports whether addrs holds an address of the family qtype asks for.

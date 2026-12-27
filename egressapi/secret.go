@@ -3,6 +3,7 @@ package egressapi
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -70,6 +71,10 @@ type SecretRef struct {
 // puts in only at its LLM listener, for a request LLM allows (mvmd ADR 0111); ProviderBroker has
 // no value and names an app connection, Connection, whose short-lived access token the gateway asks
 // its caller's token broker for (sluice ADR 0008, mvmd ADR 0174).
+//
+// Addresses are the addresses the host of a ProviderLLM secret may be at of those that are not public,
+// each an address or a prefix: any when nil, and none when empty, which JSON keeps apart as no field,
+// or null, and []. No seal binds them, so they change while the value stays (sluice ADR 0028).
 type Secret struct {
 	SecretRef
 	Hosts      []string   `json:"hosts"`
@@ -88,6 +93,8 @@ type Secret struct {
 	// Connection is the name of the app connection a ProviderBroker secret asks the token broker
 	// for, and empty for any other.
 	Connection string `json:"connection,omitempty"`
+
+	Addresses []string `json:"addresses,omitzero"`
 }
 
 // The providers of a secret.
@@ -233,6 +240,8 @@ type Bound struct {
 	// Connection is the app connection of a ProviderBroker secret, and empty for any other: the
 	// gateway asks the token broker for its token, and Value stays empty.
 	Connection string
+	// Addresses are the addresses set for a ProviderLLM secret's host, nil when it may be at any.
+	Addresses []netip.Prefix
 }
 
 // Allows reports whether one of b's secret's destinations matches host and port.
@@ -349,7 +358,8 @@ type Pause struct {
 // checkSecrets returns each secret by its name, as a Bound without its placeholder and its value,
 // or refuses a secret whose caller or name is not a DNS label, one named twice, one whose hosts are
 // not 1 to MaxHosts destinations, one whose path prefix IsPathPrefix refuses, one whose sealed value or key ID is not of their form, and one
-// whose provider checkProvider refuses.
+// whose provider checkProvider refuses, and addresses parseAddresses refuses or of a secret that is no
+// ProviderLLM one.
 func checkSecrets(secrets []Secret) (map[SecretRef]Bound, error) {
 	byRef := make(map[SecretRef]Bound, len(secrets))
 	for i, s := range secrets {
@@ -384,11 +394,20 @@ func checkSecrets(secrets []Secret) (map[SecretRef]Bound, error) {
 			}
 			ds = append(ds, d)
 		}
+		var addresses []netip.Prefix
+		if s.Addresses != nil {
+			if s.Provider != ProviderLLM {
+				return nil, fmt.Errorf("secrets[%d]: addresses are for an %s secret alone", i, ProviderLLM)
+			}
+			if addresses, err = parseAddresses(s.Addresses); err != nil {
+				return nil, fmt.Errorf("secrets[%d].addresses: %w", i, err)
+			}
+		}
 		lacks := ""
 		if s.Sealed == "" && s.Provider != ProviderBroker {
 			lacks = "the table holds no value of it"
 		}
-		byRef[s.SecretRef] = Bound{Secret: s.SecretRef, Hosts: ds, PathPrefix: s.PathPrefix, Lacks: lacks, Body: s.Body, Query: s.Query, GitHubApp: app, OAuth: oauth, LLM: llm, Connection: s.Connection}
+		byRef[s.SecretRef] = Bound{Secret: s.SecretRef, Hosts: ds, PathPrefix: s.PathPrefix, Lacks: lacks, Body: s.Body, Query: s.Query, GitHubApp: app, OAuth: oauth, LLM: llm, Connection: s.Connection, Addresses: addresses}
 	}
 	return byRef, nil
 }

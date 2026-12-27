@@ -355,10 +355,10 @@ func (uncounted) LLM(core.Use, string, int64, int64, bool) {}
 func (uncounted) LimitedName(string, bool)                 {}
 
 // dialChecked connects to addr, a host and port, as the gateway connects for a workspace: resolved
-// once and admitted by the address check for reach. It is how the gateway reaches a token provider,
+// once and admitted by the address check for to. It is how the gateway reaches a token provider,
 // whose API URL a secret names, and a model API, so a secret cannot lead the gateway to the host or
 // another workspace either. A refusal is a *core.AddressRefusal with its reason.
-func (g *Gateway) dialChecked(addr string, reach core.Reach) (*dialed, error) {
+func (g *Gateway) dialChecked(addr string, to provider) (*dialed, error) {
 	host, port, ok := splitAuthority(addr)
 	if !ok {
 		return nil, &core.AddressRefusal{Reason: "the provider's address is not a host and a port"}
@@ -367,11 +367,15 @@ func (g *Gateway) dialChecked(addr string, reach core.Reach) (*dialed, error) {
 	if st == nil {
 		return nil, &core.AddressRefusal{Reason: "the gateway holds no table"}
 	}
-	up, at, _, r := g.dial(host, port, &st.Rules, reach, true)
-	if up == nil {
-		return nil, &core.AddressRefusal{Reason: r.reason}
+	set, ok := to.addresses(st)
+	if !ok {
+		return nil, &core.AddressRefusal{Reason: "no workspace binds the secret any more"}
 	}
-	d := g.keep(up, netip.AddrPortFrom(at, port), reach)
+	up, r, refused := g.dial(host, port, &st.Rules, way{to.reach, set, true})
+	if up == nil {
+		return nil, &core.AddressRefusal{Reason: r.reason, NotSet: refused}
+	}
+	d := g.keep(up, to)
 	if d == nil {
 		return nil, &core.AddressRefusal{Reason: insideOnly.reason}
 	}
@@ -465,10 +469,10 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 		taken.listen = old.listen
 	}
 	g.state.Store(taken)
-	g.endRevoked(taken, "the table no longer holds the workspace, or its way to the destination", "the table no longer admits the provider's address")
 	if old == nil || !old.Equal(rules) {
 		g.conf.LLMClient.CloseIdleConnections()
 	}
+	g.endRevoked(taken, "the table no longer holds the workspace, or its way to the destination", "the table no longer admits the provider's address")
 	for path, s := range g.sockets {
 		if _, kept := want[path]; !kept {
 			_ = s.l.Close()

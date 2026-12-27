@@ -375,6 +375,9 @@ func TestLLM_RefusesAWrongTokenOrSourceAndAModelTheSecretDoesNotAllow(t *testing
 // field and take the last of two "model" keys, while the model API reads the exact key.
 func TestLLM_RefusesABodyThatCouldNameAnotherModelUpstream(t *testing.T) {
 	f := newFixture(t)
+	// A line counts one minute, which the requests are all to be in.
+	now := time.Now()
+	f.setNow(now)
 	u := &upstream{answer: jsonAnswer(`{}`)}
 	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
 	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic)))
@@ -401,7 +404,7 @@ func TestLLM_RefusesABodyThatCouldNameAnotherModelUpstream(t *testing.T) {
 		assert.Equal(t, c.status, resp.StatusCode, "%s: %s", what, body(t, resp))
 	}
 	require.Len(t, u.sent(), 1, "only the control reached the upstream")
-	f.setNow(time.Now().Add(time.Minute))
+	f.setNow(now.Add(time.Minute))
 	assert.EqualValues(t, 12, f.usageLine("")["refused"], "each refused body is counted refused, with no model")
 }
 

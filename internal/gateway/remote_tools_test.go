@@ -94,6 +94,9 @@ func TestLLM_RefusesABodyThatAsksTheModelAPIToRunSomethingOnlyWhenRemoteToolsAre
 		},
 	}
 	f, u := denyRemoteTools(t)
+	// A line counts one minute, which the requests are all to be in.
+	now := time.Now()
+	f.setNow(now)
 	n := 0
 	for field, members := range cases {
 		for _, m := range members {
@@ -107,7 +110,7 @@ func TestLLM_RefusesABodyThatAsksTheModelAPIToRunSomethingOnlyWhenRemoteToolsAre
 	}
 	assert.Empty(t, u.sent(), "no refused body reached the upstream")
 	assert.NotContains(t, f.log.String(), canary, "no log line holds a field's content")
-	f.setNow(time.Now().Add(time.Minute))
+	f.setNow(now.Add(time.Minute))
 	assert.EqualValues(t, n, f.usageLine("m-a")["refused"], "each is counted refused")
 
 	for _, allow := range []string{"", egressapi.RemoteToolsAllow} {

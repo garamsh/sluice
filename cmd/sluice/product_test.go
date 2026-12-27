@@ -204,7 +204,12 @@ func TestProduct_ReplaceKillsASluiceThatHangs(t *testing.T) {
 	p := newProduct(t)
 	first := p.start("v1")
 	require.NoError(t, first.Process.Signal(syscall.SIGSTOP))
-	_, err := p.health()
+	// The signal is sent, and the process may still answer until it has stopped.
+	var status syscall.WaitStatus
+	_, err := syscall.Wait4(first.Process.Pid, &status, syscall.WUNTRACED, nil)
+	require.NoError(t, err)
+	require.True(t, status.Stopped())
+	_, err = p.health()
 	require.Error(t, err, "a sluice that hangs answers no health")
 
 	p.start("v2", "--replace")

@@ -501,6 +501,8 @@ func TestGateway_HoldsNoListenerUntilItHasATable(t *testing.T) {
 	assert.True(t, h.Table)
 	assert.Equal(t, 1, h.Workspaces)
 	assert.Equal(t, f.gatewayAddr(), h.Listen.String())
+	require.NoError(t, f.gw.SetTable(table("api.example.com")))
+	assert.Equal(t, h, f.gw.Health(), "a table at the same address keeps the listener, and the health names it")
 }
 
 func TestGateway_KeepsItsTableWhenANewOneIsRefused(t *testing.T) {

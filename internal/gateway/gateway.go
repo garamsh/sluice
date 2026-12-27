@@ -12,6 +12,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net"
@@ -602,7 +603,11 @@ func (g *Gateway) wantSockets(rules core.Rules) (map[string]socketTag, error) {
 			if g.conf.ControlSocket != "" && t.path == filepath.Clean(g.conf.ControlSocket) {
 				return nil, fmt.Errorf("%w: workspace %s: the socket %s is the control API's", ErrInvalid, a.ID, t.path)
 			}
-			if held := g.privateIn(filepath.Dir(t.path)); held != "" {
+			held, err := g.privateIn(filepath.Dir(t.path))
+			if err != nil {
+				return nil, fmt.Errorf("look whether the directory of the socket %s of workspace %s holds a private one: %w", t.path, a.ID, err)
+			}
+			if held != "" {
 				return nil, fmt.Errorf("%w: workspace %s: the directory of the socket %s holds %s, whose files are the gateway's alone", ErrInvalid, a.ID, t.path, held)
 			}
 			if s, ok := g.sockets[t.path]; ok && s.tag != t {
@@ -616,24 +621,35 @@ func (g *Gateway) wantSockets(rules core.Rules) (map[string]socketTag, error) {
 }
 
 // privateIn returns the one of Config.Private that dir is or has below it, and "" when there is none.
-// A caller puts a socket's directory into the workspace. The directories are compared as files, so a
+// A caller puts a socket's directory into the workspace, and this finds its mistake: whoever may write
+// beside the directory can put another in its place after. The directories are compared as files, so a
 // link or a name in another case is found; one that does not exist holds nothing.
-func (g *Gateway) privateIn(dir string) string {
+func (g *Gateway) privateIn(dir string) (string, error) {
 	in, err := os.Stat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
 	if err != nil {
-		return ""
+		return "", err
 	}
 	for _, private := range g.conf.Private {
 		at, err := filepath.Abs(private)
 		if err == nil {
 			at, err = filepath.EvalSymlinks(at)
 		}
-		if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
+		if err != nil {
+			return "", err
+		}
 		for {
-			if fi, err := os.Stat(at); err == nil && os.SameFile(fi, in) {
-				return private
+			fi, err := os.Stat(at)
+			if err != nil {
+				return "", err
+			}
+			if os.SameFile(fi, in) {
+				return private, nil
 			}
 			up := filepath.Dir(at)
 			if up == at {
@@ -642,7 +658,7 @@ func (g *Gateway) privateIn(dir string) string {
 			at = up
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // openSockets opens each socket of want the gateway does not hold open, in the order of their

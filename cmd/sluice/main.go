@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -139,7 +140,7 @@ func run() error {
 
 	hold := statelock.Share
 	if *replace {
-		hold = statelock.Replace
+		hold = func(dir string) (io.Closer, error) { return statelock.Replace(ctx, dir) }
 	}
 	held, err := hold(*state)
 	switch {

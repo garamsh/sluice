@@ -2,6 +2,7 @@ package statelock_test
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -34,7 +36,7 @@ func TestMain(m *testing.M) {
 	signal.Notify(term, syscall.SIGTERM)
 	take := statelock.Share
 	if os.Getenv(aloneEnv) != "" {
-		take = statelock.Replace
+		take = func(dir string) (io.Closer, error) { return statelock.Replace(context.Background(), dir) }
 	}
 	l, err := take(dir)
 	if err != nil {
@@ -93,7 +95,7 @@ func TestShare_RefusesADirectoryAnotherProcessHasAloneUntilItEnds(t *testing.T) 
 func TestReplace_EndsEveryProcessThatSharesTheDirectory(t *testing.T) {
 	dir := t.TempDir()
 	first, second := holdElsewhere(t, dir), holdElsewhere(t, dir)
-	l, err := statelock.Replace(dir)
+	l, err := statelock.Replace(t.Context(), dir)
 	require.NoError(t, err)
 	closeAtEnd(t, l)
 	assert.NoError(t, first.Wait(), "it ended by itself, on SIGTERM")
@@ -103,14 +105,14 @@ func TestReplace_EndsEveryProcessThatSharesTheDirectory(t *testing.T) {
 func TestReplace_EndsTheOneThatHasTheDirectoryAlone(t *testing.T) {
 	dir := t.TempDir()
 	other := holdElsewhere(t, dir, aloneEnv+"=1")
-	l, err := statelock.Replace(dir)
+	l, err := statelock.Replace(t.Context(), dir)
 	require.NoError(t, err)
 	closeAtEnd(t, l)
 	assert.NoError(t, other.Wait(), "it ended by itself, on SIGTERM")
 }
 
 func TestReplace_TakesADirectoryNobodyHolds(t *testing.T) {
-	l, err := statelock.Replace(t.TempDir())
+	l, err := statelock.Replace(t.Context(), t.TempDir())
 	require.NoError(t, err)
 	closeAtEnd(t, l)
 }
@@ -119,9 +121,46 @@ func TestReplace_KillsAHolderThatDoesNotEnd(t *testing.T) {
 	dir := t.TempDir()
 	other := holdElsewhere(t, dir)
 	require.NoError(t, other.Process.Signal(syscall.SIGSTOP), "a stopped process does not act on SIGTERM")
-	l, err := statelock.Replace(dir)
+	l, err := statelock.Replace(t.Context(), dir)
 	require.NoError(t, err)
 	closeAtEnd(t, l)
 	_ = other.Wait()
 	assert.Equal(t, syscall.SIGKILL, other.ProcessState.Sys().(syscall.WaitStatus).Signal())
+}
+
+// A start that is given up while it waits must leave the directory to whoever takes it next.
+func TestReplace_GivenUpEndsNobodyMore(t *testing.T) {
+	dir := t.TempDir()
+	stopped := holdElsewhere(t, dir)
+	require.NoError(t, stopped.Process.Signal(syscall.SIGSTOP), "it does not end on SIGTERM")
+	ctx, giveUp := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := statelock.Replace(ctx, dir)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("it did not wait: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	giveUp()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("it waits on")
+	}
+
+	require.NoError(t, stopped.Process.Kill())
+	_ = stopped.Wait()
+	next := holdElsewhere(t, dir, aloneEnv+"=1")
+	_, err := statelock.Replace(ctx, dir)
+	require.ErrorIs(t, err, context.Canceled)
+	time.Sleep(200 * time.Millisecond)
+	require.NoError(t, next.Process.Signal(syscall.Signal(0)))
+	_, err = statelock.Share(dir)
+	require.ErrorIs(t, err, statelock.ErrHeld, "the next one has the directory still")
+	_, err = statelock.Replace(ctx, t.TempDir())
+	require.ErrorIs(t, err, context.Canceled, "and one nobody holds is not taken either")
 }

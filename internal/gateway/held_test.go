@@ -478,7 +478,9 @@ func TestSetTable_RefusesAConnectionWhoseRightItTookAwayWhileItWasMade(t *testin
 
 func TestSetTable_ClosesTheModelAPIsConnectionsThatWaitForARequest(t *testing.T) {
 	f := newFixture(t)
-	u := &upstream{answer: jsonAnswer(`{}`)}
+	// The answer names no length, so its end comes to the workspace only once the gateway read the whole
+	// of it, and by then the connection waits for the next request.
+	u := &upstream{answer: func(w http.ResponseWriter) { jsonAnswer(`{}`)(w); w.(http.Flusher).Flush() }}
 	f.serveUpstream(newIssuer(t), "api.anthropic.com", u)
 	require.NoError(t, f.gw.SetTable(llmTable(egressapi.LLMAnthropic)))
 	ask := func() int {

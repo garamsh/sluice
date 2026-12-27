@@ -71,6 +71,14 @@ func (p *product) command(version string, args ...string) (*exec.Cmd, *bytes.Buf
 func (p *product) start(version string, args ...string) *exec.Cmd {
 	p.t.Helper()
 	c, log := p.command(version, args...)
+	p.run(c, log, version)
+	return c
+}
+
+// run starts c, sluice of the release version which logs to log, and waits until the health is the one
+// of the sluice this product started last.
+func (p *product) run(c *exec.Cmd, log *bytes.Buffer, version string) {
+	p.t.Helper()
 	require.NoError(p.t, c.Start())
 	p.t.Cleanup(func() {
 		_ = c.Process.Kill()
@@ -83,7 +91,6 @@ func (p *product) start(version string, args ...string) *exec.Cmd {
 		h, err := p.health()
 		return err == nil && h.Instance == p.instance && h.Version == version
 	}, 30*time.Second, 10*time.Millisecond, "sluice answers its health")
-	return c
 }
 
 func (p *product) health() (egressapi.Health, error) {
@@ -268,4 +275,61 @@ func TestProduct_NoBoxesNameLeadsToThePrivateKeysOrTheCAs(t *testing.T) {
 		require.ErrorAs(t, err, &e, dir)
 		assert.Equal(t, http.StatusBadRequest, e.Status, dir)
 	}
+}
+
+// unlockable leaves p's state directory with something at the lock's place that is no file to lock.
+func (p *product) unlockable() {
+	require.NoError(p.t, os.MkdirAll(filepath.Join(p.dir, "state", ".sluice.lock"), 0o700))
+}
+
+func TestProduct_ReplaceIsAnErrorWhereTheStateDirectoryCannotBeLocked(t *testing.T) {
+	p := newProduct(t)
+	p.unlockable()
+	c, log := p.command("v1", "--replace")
+	require.NoError(t, c.Start())
+	ended := make(chan error, 1)
+	go func() { ended <- c.Wait() }()
+	select {
+	case err := <-ended:
+		var exit *exec.ExitError
+		require.ErrorAs(t, err, &exit)
+		assert.Equal(t, 1, exit.ExitCode())
+		assert.Contains(t, log.String(), "take the state directory")
+	case <-time.After(30 * time.Second):
+		_ = c.Process.Kill()
+		<-ended
+		t.Fatalf("it runs, and ended no other:\n%s", log)
+	}
+}
+
+func TestProduct_ASluiceStartedPlainlyRunsWhereTheStateDirectoryCannotBeLocked(t *testing.T) {
+	p := newProduct(t)
+	p.unlockable()
+	c, log := p.command("v1")
+	p.run(c, log, "v1")
+	require.NoError(t, p.client.SetTable(t.Context(), p.table()))
+	require.NoError(t, c.Process.Signal(syscall.SIGTERM))
+	require.NoError(t, c.Wait())
+	assert.Contains(t, log.String(), "cannot lock its state directory")
+}
+
+// A start that a product gives up while a sluice that hangs is being ended must not end the next one.
+func TestProduct_AStartThatIsGivenUpEndsAtOnce(t *testing.T) {
+	p := newProduct(t)
+	first := p.start("v1")
+	require.NoError(t, first.Process.Signal(syscall.SIGSTOP))
+	c, _ := p.command("v1", "--replace")
+	require.NoError(t, c.Start())
+	time.Sleep(500 * time.Millisecond)
+	require.NoError(t, c.Process.Signal(syscall.SIGTERM))
+	ended := make(chan error, 1)
+	go func() { ended <- c.Wait() }()
+	select {
+	case <-ended:
+	case <-time.After(5 * time.Second):
+		_ = c.Process.Kill()
+		<-ended
+		t.Fatal("it waits on, to end whoever has the directory next")
+	}
+	assert.NoError(t, first.Process.Signal(syscall.Signal(0)), "the one that hangs was not killed yet")
 }

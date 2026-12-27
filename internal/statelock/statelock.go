@@ -4,6 +4,7 @@
 package statelock
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -48,13 +49,14 @@ func Share(dir string) (io.Closer, error) {
 
 // Replace takes the state directory dir, which it makes as Share does, for this process alone. Each
 // process that shares it or has it alone is ended first: by SIGTERM, and by SIGKILL when it is still
-// there 10 seconds later.
-func Replace(dir string) (io.Closer, error) {
+// there 10 seconds later. Once ctx is done it signals no process and takes nothing: one that has the
+// directory by then may have been started after this one was given up.
+func Replace(ctx context.Context, dir string) (io.Closer, error) {
 	f, err := open(dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := take(f); err != nil {
+	if err := take(ctx, f); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
@@ -87,10 +89,13 @@ func holder(f *os.File) (int, bool, error) {
 	return int(l.Pid), l.Type != unix.F_UNLCK, nil
 }
 
-func take(f *os.File) error {
+func take(ctx context.Context, f *os.File) error {
 	asked := map[int]time.Time{}
 	for {
 		err := lock(f, unix.F_WRLCK)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if !errors.Is(err, ErrHeld) {
 			return err
 		}
@@ -105,15 +110,36 @@ func take(f *os.File) error {
 			return errors.New("a sluice in another PID namespace uses the state directory")
 		case !before:
 			asked[pid] = time.Now()
-			err = syscall.Kill(pid, syscall.SIGTERM)
+			err = end(f, pid, syscall.SIGTERM)
 		case time.Since(since) > endGrace+killGrace:
 			return fmt.Errorf("process %d, which uses the state directory, did not end", pid)
 		case time.Since(since) > endGrace:
-			err = syscall.Kill(pid, syscall.SIGKILL)
+			err = end(f, pid, syscall.SIGKILL)
 		}
-		if err != nil && !errors.Is(err, syscall.ESRCH) {
+		if err != nil {
 			return fmt.Errorf("end process %d, which uses the state directory: %w", pid, err)
 		}
-		time.Sleep(retry)
+		select {
+		case <-ctx.Done():
+		case <-time.After(retry):
+		}
 	}
+}
+
+// end sends sig to the process pid, which held the lock on f, unless it holds it no longer. The
+// process is looked up before the lock is asked again, so that on Linux, where that keeps hold of it, a
+// process given the number later is sent nothing.
+func end(f *os.File, pid int, sig os.Signal) error {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = p.Release() }()
+	if now, held, err := holder(f); err != nil || !held || now != pid {
+		return err
+	}
+	if err := p.Signal(sig); !errors.Is(err, os.ErrProcessDone) {
+		return err
+	}
+	return nil
 }

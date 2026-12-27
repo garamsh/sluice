@@ -55,7 +55,8 @@ func run() error {
 	proxyPort := flag.Uint("proxy-port", uint(gateway.DefaultProxyPort), "the TCP port of the proxy listener at the table's listen address")
 	llmPort := flag.Uint("llm-port", uint(gateway.DefaultLLMPort), "the TCP port of the LLM listener at the table's listen address")
 	state := flag.String("state", gateway.DefaultStateDir, "the directory, mode 0700, that keeps each workspace's CA")
-	replace := flag.Bool("replace", false, "end the sluice that holds the --state directory, by SIGTERM and after 10 seconds by SIGKILL, and take its place; without it, a directory another sluice holds is an error")
+	replace := flag.Bool("replace", false, "end each sluice that uses the --state directory, by SIGTERM and after 10 seconds by SIGKILL, and have the directory alone: a sluice started there later without --replace is refused")
+	instance := flag.String("instance", "", "the value the health answers as this process's own, which a table may name to be taken by no other; a random one when empty")
 	keyDir := flag.String("keys", gateway.DefaultKeyDir, "the directory of the private keys secrets are sealed to, one PKCS#8 PEM file each, mode 0600")
 	httpPort := flag.Uint("transparent-http-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 80; 0 opens no transparent HTTP listener")
 	tlsPort := flag.Uint("transparent-tls-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 443; 0 opens no transparent TLS listener")
@@ -136,7 +137,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	hold := statelock.Hold
+	hold := statelock.Share
 	if *replace {
 		hold = statelock.Replace
 	}
@@ -202,7 +203,7 @@ func run() error {
 		sinkRuns.Go(func() { s.Run(sinkCtx) })
 	}
 	dialer := gateway.NewDialer()
-	g := gateway.New(gateway.Config{Metrics: metrics.New(meter), Log: log, Authorities: ca.NewStore(*state), ControlSocket: *control, Version: version,
+	g := gateway.New(gateway.Config{Metrics: metrics.New(meter), Log: log, Authorities: ca.NewStore(*state), ControlSocket: *control, Version: version, Instance: *instance, Private: []string{*state, *keyDir},
 		ProxyPort:      proxyAt,
 		LLMPort:        llmAt,
 		HTTPPort:       httpAt,

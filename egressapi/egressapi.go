@@ -18,7 +18,8 @@ import (
 
 // The paths of the control API.
 const (
-	// TablePath takes a Table by PUT and answers 204 when the gateway took it.
+	// TablePath takes a Table by PUT and answers 204 when the gateway took it, and 409 when the table
+	// names another instance.
 	TablePath = "/v1/table"
 	// HealthPath answers the gateway's Health by GET.
 	HealthPath = "/v1/health"
@@ -45,7 +46,11 @@ func AuthorityPath(id string) string { return "/v1/workspaces/" + id + "/ca" }
 // ranges, a public one among them. A table whose workspaces are all known by their sockets, as a
 // gateway run on its own on a PC holds (mvmd ADR 0124 item 5), needs no listen address, and the gateway
 // then listens on no TCP address.
+//
+// Instance, when it is not empty, is the Health.Instance of the one process that may take the table:
+// any other answers 409 and keeps the table it holds (sluice ADR 0027).
 type Table struct {
+	Instance          string         `json:"instance,omitempty"`
 	Listen            netip.Addr     `json:"listen,omitzero"`
 	WorkspacePrefixes []netip.Prefix `json:"workspacePrefixes,omitempty"`
 	Forbidden         []netip.Prefix `json:"forbidden"`
@@ -112,10 +117,11 @@ const (
 const MaxSocketPath = 103
 
 // Health is what the gateway answers at HealthPath: its release's tag, empty in a build that is no
-// release's; whether it holds a table, the address it listens on when it does, and how many
+// release's; its instance, a value of this process and of no other; whether it holds a table, the address it listens on when it does, and how many
 // workspaces the table holds. An answer means that the gateway takes a table (sluice ADR 0027).
 type Health struct {
 	Version    string         `json:"version,omitempty"`
+	Instance   string         `json:"instance,omitempty"`
 	Table      bool           `json:"table"`
 	Listen     netip.AddrPort `json:"listen,omitzero"`
 	Workspaces int            `json:"workspaces"`

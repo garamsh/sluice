@@ -121,7 +121,7 @@ func TestSockets_EachWorkspaceReachesOnlyItsHostsAndPutsInOnlyItsSecret(t *testi
 	assert.Empty(t, f.listens, "a table of sockets alone opens no TCP listener")
 	assert.Empty(t, f.llmListeners, "nor a TCP LLM listener")
 	h := f.gw.Health()
-	assert.Equal(t, egressapi.Health{Table: true, Workspaces: 2}, h)
+	assert.Equal(t, egressapi.Health{Instance: testInstance, Table: true, Workspaces: 2}, h)
 
 	assert.Equal(t, http.StatusOK, connectOn(t, a.Socket, "api.example.com:443"), "a's own host")
 	assert.Equal(t, http.StatusForbidden, connectOn(t, b.Socket, "api.example.com:443"), "a's host, which b does not name")
@@ -322,6 +322,30 @@ func onTheOldSocketsOfA(dir string) egressapi.Workspace {
 	c := socketWorkspace(dir, "cccccccccccccccc", "github.com")
 	c.Socket, c.LLMSocket = filepath.Join(dir, wsA+".proxy"), filepath.Join(dir, wsA+".llm")
 	return c
+}
+
+func TestSockets_RefuseADirectoryThatHoldsThePrivateKeysOrTheCAs(t *testing.T) {
+	folder := socketDir(t)
+	state, keys := filepath.Join(folder, "state"), filepath.Join(folder, "keys")
+	beside := filepath.Join(folder, "boxes", "keys")
+	below := filepath.Join(state, "sockets")
+	for _, d := range []string{state, keys, beside, below} {
+		require.NoError(t, os.MkdirAll(d, 0o700))
+	}
+	link := filepath.Join(folder, "boxes", "link")
+	require.NoError(t, os.Symlink(keys, link))
+	gw := gateway.New(wired(gateway.Config{Authorities: ca.NewStore(state), Private: []string{state, keys}}))
+	t.Cleanup(func() { _ = gw.Close() })
+	in := func(dir string) egressapi.Table {
+		return socketTable(egressapi.Workspace{ID: wsA, Socket: filepath.Join(dir, "gateway.sock"), Hosts: []string{"api.example.com"}})
+	}
+	for _, dir := range []string{keys, state, folder, link} {
+		err := gw.SetTable(in(dir))
+		require.ErrorIs(t, err, gateway.ErrInvalid, dir)
+		assert.NoFileExists(t, filepath.Join(dir, "gateway.sock"))
+	}
+	require.NoError(t, gw.SetTable(in(beside)), "a directory of the same name elsewhere holds no key")
+	require.NoError(t, gw.SetTable(in(below)), "nor does one below the state directory")
 }
 
 func TestSockets_RefuseTheControlSocketsPath(t *testing.T) {

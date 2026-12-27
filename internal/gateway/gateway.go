@@ -8,6 +8,7 @@ package gateway
 import (
 	"context"
 	"crypto/ecdh"
+	"crypto/rand"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -83,6 +85,12 @@ type Config struct {
 	ControlSocket string
 	// Version is the release the gateway is, which its health answers: "" for none.
 	Version string
+	// Instance is what the health answers as this process's own: a random value when "" (sluice ADR
+	// 0027).
+	Instance string
+	// Private are the directories of the private keys and of the workspaces' CAs, which no directory
+	// of a workspace's socket may be or hold.
+	Private []string
 	// HTTPPort is the port of the transparent HTTP listener at the table's address, where the
 	// host's firewall sends a workspace's TCP port 80 (sluice ADR 0003): none when 0.
 	HTTPPort uint16
@@ -167,6 +175,9 @@ const DefaultKeyDir = DefaultStateDir + "/keys"
 // ErrInvalid is a table that did not check; the gateway keeps the table it had.
 var ErrInvalid = errors.New("the table does not check")
 
+// ErrOtherInstance is a table for another process than this one; the gateway keeps the table it had.
+var ErrOtherInstance = errors.New("the table names another instance of the gateway")
+
 // Gateway carries workspaces' CONNECT tunnels by the table it was last given, and opens TLS inside
 // those to a destination its workspace's CA was made for.
 type Gateway struct {
@@ -222,6 +233,8 @@ type openSocket struct {
 type state struct {
 	core.Rules
 	authorities map[string]core.Authority
+	// listen is where the proxy listens, and zero where the table has no listen address.
+	listen netip.AddrPort
 }
 
 // New returns a Gateway that holds no table: it listens nowhere and so carries nothing until
@@ -229,6 +242,9 @@ type state struct {
 func New(conf Config) *Gateway {
 	if conf.Log == nil {
 		conf.Log = slog.Default()
+	}
+	if conf.Instance == "" {
+		conf.Instance = rand.Text()
 	}
 	if conf.ProxyPort == 0 {
 		conf.ProxyPort = DefaultProxyPort
@@ -388,6 +404,9 @@ func (g *Gateway) dialChecked(addr string, reach core.Reach) (*dialed, error) {
 // token broker issued are dropped for every workspace, Sandbox, principal and connection the table
 // no longer binds (sluice ADR 0008).
 func (g *Gateway) SetTable(t egressapi.Table) error {
+	if t.Instance != "" && t.Instance != g.conf.Instance {
+		return ErrOtherInstance
+	}
 	checked, err := t.Check()
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
@@ -438,6 +457,12 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 		}
 	}
 	taken := &state{Rules: rules, authorities: authorities}
+	switch {
+	case tcp != nil:
+		taken.listen, _ = netip.ParseAddrPort(tcp.proxy.Addr().String())
+	case !moved && old != nil:
+		taken.listen = old.listen
+	}
 	g.state.Store(taken)
 	g.endRevoked(taken, "the table no longer holds the workspace, or its way to the destination", "the table no longer admits the provider's address")
 	if old == nil || !old.Equal(rules) {
@@ -561,7 +586,8 @@ func (g *Gateway) serveLLMListener(l net.Listener, where string) {
 }
 
 // wantSockets returns the tag of each socket of rules's workspaces, by path, or refuses with
-// ErrInvalid a socket at the control API's path or one the gateway holds open with another tag.
+// ErrInvalid a socket at the control API's path, one whose directory holds one of Config.Private or
+// one the gateway holds open with another tag.
 // It is called with g.mu held.
 func (g *Gateway) wantSockets(rules core.Rules) (map[string]socketTag, error) {
 	want := map[string]socketTag{}
@@ -576,6 +602,9 @@ func (g *Gateway) wantSockets(rules core.Rules) (map[string]socketTag, error) {
 			if g.conf.ControlSocket != "" && t.path == filepath.Clean(g.conf.ControlSocket) {
 				return nil, fmt.Errorf("%w: workspace %s: the socket %s is the control API's", ErrInvalid, a.ID, t.path)
 			}
+			if held := g.privateIn(filepath.Dir(t.path)); held != "" {
+				return nil, fmt.Errorf("%w: workspace %s: the directory of the socket %s holds %s, whose files are the gateway's alone", ErrInvalid, a.ID, t.path, held)
+			}
 			if s, ok := g.sockets[t.path]; ok && s.tag != t {
 				return nil, fmt.Errorf("%w: workspace %s: the socket %s is workspace %s's in the table before, and a connection on it may still be open",
 					ErrInvalid, a.ID, t.path, s.tag.workspace)
@@ -584,6 +613,36 @@ func (g *Gateway) wantSockets(rules core.Rules) (map[string]socketTag, error) {
 		}
 	}
 	return want, nil
+}
+
+// privateIn returns the one of Config.Private that dir is or has below it, and "" when there is none.
+// A caller puts a socket's directory into the workspace. The directories are compared as files, so a
+// link or a name in another case is found; one that does not exist holds nothing.
+func (g *Gateway) privateIn(dir string) string {
+	in, err := os.Stat(dir)
+	if err != nil {
+		return ""
+	}
+	for _, private := range g.conf.Private {
+		at, err := filepath.Abs(private)
+		if err == nil {
+			at, err = filepath.EvalSymlinks(at)
+		}
+		if err != nil {
+			continue
+		}
+		for {
+			if fi, err := os.Stat(at); err == nil && os.SameFile(fi, in) {
+				return private
+			}
+			up := filepath.Dir(at)
+			if up == at {
+				break
+			}
+			at = up
+		}
+	}
+	return ""
 }
 
 // openSockets opens each socket of want the gateway does not hold open, in the order of their
@@ -678,23 +737,15 @@ func (g *Gateway) Authority(id string) ([]byte, bool) {
 	return s.authorities[id].CertificatePEM(), true
 }
 
-// Health returns the gateway's release, whether it holds a table, where it listens and how many
-// workspaces the table holds.
+// Health returns the gateway's release and instance, whether it holds a table, where it listens and
+// how many workspaces the table holds. It waits for no table that is being set, so an answer that
+// does not come is a gateway that hangs.
 func (g *Gateway) Health() egressapi.Health {
-	g.mu.Lock()
-	defer g.mu.Unlock()
 	r := g.state.Load()
 	if r == nil {
-		return egressapi.Health{Version: g.conf.Version}
+		return egressapi.Health{Version: g.conf.Version, Instance: g.conf.Instance}
 	}
-	h := egressapi.Health{Version: g.conf.Version, Table: true, Workspaces: r.Workspaces()}
-	if g.tcp == nil {
-		return h
-	}
-	if ap, err := netip.ParseAddrPort(g.tcp.proxy.Addr().String()); err == nil {
-		h.Listen = ap
-	}
-	return h
+	return egressapi.Health{Version: g.conf.Version, Instance: g.conf.Instance, Table: true, Listen: r.listen, Workspaces: r.Workspaces()}
 }
 
 // Close stops listening, removes the workspaces' sockets, ends every connection the gateway holds

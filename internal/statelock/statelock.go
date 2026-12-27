@@ -1,5 +1,6 @@
-// Package statelock keeps a state directory one process's: the gateway that holds it is the only one
-// that keeps CAs there and serves the control socket beside it (sluice ADR 0027).
+// Package statelock says which gateways use a state directory, by a lock the kernel lets go of when a
+// process ends, however it ends: any number share it, or one that replaced them has it alone (sluice
+// ADR 0027).
 package statelock
 
 import (
@@ -14,10 +15,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// fileName is the file in the state directory the lock is on. Its name starts with a dot, so the key
-// directory's reader, which passes such files over, never opens it: closing a second descriptor of
-// it would let go of a POSIX lock.
-const fileName = ".lock"
+// fileName is the file in the state directory the lock is on. Its name is sluice's own, since Replace
+// ends the processes that hold it, and starts with a dot, so the key directory's reader, which passes
+// such files over, never opens it: closing a second descriptor of it would let go of a POSIX lock.
+const fileName = ".sluice.lock"
 
 const (
 	// endGrace is how long a holder that is replaced has to end after SIGTERM, before SIGKILL.
@@ -28,26 +29,26 @@ const (
 	retry = 20 * time.Millisecond
 )
 
-// ErrHeld is a state directory another process holds.
-var ErrHeld = errors.New("another sluice holds the state directory")
+// ErrHeld is a state directory another process has alone.
+var ErrHeld = errors.New("another sluice has the state directory alone")
 
-// Hold takes the lock of the state directory dir, which it makes, mode 0700, when it does not exist,
-// or returns ErrHeld when another process holds it. The kernel lets go of the lock when the process
-// ends, however it ends. The caller keeps the Closer until then.
-func Hold(dir string) (io.Closer, error) {
+// Share takes a share of the state directory dir, which it makes, mode 0700, when it does not exist,
+// or returns ErrHeld when a process has it alone. The caller keeps the Closer until the process ends.
+func Share(dir string) (io.Closer, error) {
 	f, err := open(dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := lock(f); err != nil {
+	if err := lock(f, unix.F_RDLCK); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
 	return f, nil
 }
 
-// Replace is Hold, but a process that holds the lock is ended first: by SIGTERM, and by SIGKILL when
-// it still holds the lock 10 seconds later.
+// Replace takes the state directory dir, which it makes as Share does, for this process alone. Each
+// process that shares it or has it alone is ended first: by SIGTERM, and by SIGKILL when it is still
+// there 10 seconds later.
 func Replace(dir string) (io.Closer, error) {
 	f, err := open(dir)
 	if err != nil {
@@ -67,16 +68,17 @@ func open(dir string) (*os.File, error) {
 	return os.OpenFile(filepath.Join(dir, fileName), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 }
 
-// lock takes the lock on f, or returns ErrHeld. The lock is POSIX's, whose holder the kernel names.
-func lock(f *os.File) error {
-	err := unix.FcntlFlock(f.Fd(), unix.F_SETLK, &unix.Flock_t{Type: unix.F_WRLCK, Whence: io.SeekStart})
+// lock takes the lock on f, shared (F_RDLCK) or alone (F_WRLCK), or returns ErrHeld. The lock is
+// POSIX's, whose holders the kernel names.
+func lock(f *os.File, kind int16) error {
+	err := unix.FcntlFlock(f.Fd(), unix.F_SETLK, &unix.Flock_t{Type: kind, Whence: io.SeekStart})
 	if errors.Is(err, unix.EACCES) || errors.Is(err, unix.EAGAIN) {
 		return ErrHeld
 	}
 	return err
 }
 
-// holder returns the process that holds the lock on f, and false when none does.
+// holder returns a process that holds the lock on f, shared or alone, and false when none does.
 func holder(f *os.File) (int, bool, error) {
 	l := unix.Flock_t{Type: unix.F_WRLCK, Whence: io.SeekStart}
 	if err := unix.FcntlFlock(f.Fd(), unix.F_GETLK, &l); err != nil {
@@ -86,31 +88,31 @@ func holder(f *os.File) (int, bool, error) {
 }
 
 func take(f *os.File) error {
-	asked := 0
-	start := time.Now()
+	asked := map[int]time.Time{}
 	for {
-		err := lock(f)
+		err := lock(f, unix.F_WRLCK)
 		if !errors.Is(err, ErrHeld) {
 			return err
 		}
 		pid, held, err := holder(f)
+		since, before := asked[pid]
 		switch {
 		case err != nil:
 			return err
 		case !held:
 			continue
 		case pid <= 0:
-			return fmt.Errorf("%w, and it is in another PID namespace", ErrHeld)
-		case pid != asked:
-			asked, start = pid, time.Now()
+			return errors.New("a sluice in another PID namespace uses the state directory")
+		case !before:
+			asked[pid] = time.Now()
 			err = syscall.Kill(pid, syscall.SIGTERM)
-		case time.Since(start) > endGrace+killGrace:
-			return fmt.Errorf("%w: process %d did not end", ErrHeld, pid)
-		case time.Since(start) > endGrace:
+		case time.Since(since) > endGrace+killGrace:
+			return fmt.Errorf("process %d, which uses the state directory, did not end", pid)
+		case time.Since(since) > endGrace:
 			err = syscall.Kill(pid, syscall.SIGKILL)
 		}
 		if err != nil && !errors.Is(err, syscall.ESRCH) {
-			return fmt.Errorf("end process %d, which holds the state directory: %w", pid, err)
+			return fmt.Errorf("end process %d, which uses the state directory: %w", pid, err)
 		}
 		time.Sleep(retry)
 	}

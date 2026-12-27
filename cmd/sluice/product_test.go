@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"io"
 	"net"
 	"net/http"
@@ -41,6 +42,8 @@ type product struct {
 	t      *testing.T
 	dir    string
 	client *egressapi.Client
+	// instance is that of the sluice it started last.
+	instance string
 }
 
 func newProduct(t *testing.T) *product {
@@ -52,9 +55,11 @@ func newProduct(t *testing.T) *product {
 	return &product{t: t, dir: dir, client: egressapi.NewClient(filepath.Join(dir, "control.sock"))}
 }
 
-// command returns sluice of the release version, not started, with what it logs.
+// command returns sluice of the release version and an instance of its own, not started, with what it
+// logs.
 func (p *product) command(version string, args ...string) (*exec.Cmd, *bytes.Buffer) {
-	c := exec.Command(os.Args[0], append([]string{"--control", filepath.Join(p.dir, "control.sock"),
+	p.instance = rand.Text()
+	c := exec.Command(os.Args[0], append([]string{"--instance", p.instance, "--control", filepath.Join(p.dir, "control.sock"),
 		"--state", filepath.Join(p.dir, "state"), "--keys", filepath.Join(p.dir, "keys"), "--create-key"}, args...)...)
 	c.Env = []string{sluiceEnv + "=" + version}
 	log := &bytes.Buffer{}
@@ -62,7 +67,7 @@ func (p *product) command(version string, args ...string) (*exec.Cmd, *bytes.Buf
 	return c, log
 }
 
-// start starts sluice of the release version and waits until its health answers that release.
+// start starts sluice of the release version and waits until the health is this one's.
 func (p *product) start(version string, args ...string) *exec.Cmd {
 	p.t.Helper()
 	c, log := p.command(version, args...)
@@ -76,7 +81,7 @@ func (p *product) start(version string, args ...string) *exec.Cmd {
 	})
 	require.Eventually(p.t, func() bool {
 		h, err := p.health()
-		return err == nil && h.Version == version
+		return err == nil && h.Instance == p.instance && h.Version == version
 	}, 30*time.Second, 10*time.Millisecond, "sluice answers its health")
 	return c
 }
@@ -89,7 +94,7 @@ func (p *product) health() (egressapi.Health, error) {
 
 // box makes the directory of the box id, and returns its workspace, whose one socket is in it.
 func (p *product) box(id string, hosts ...string) egressapi.Workspace {
-	dir := filepath.Join(p.dir, id)
+	dir := filepath.Join(p.dir, "boxes", id)
 	require.NoError(p.t, os.MkdirAll(dir, 0o700))
 	return egressapi.Workspace{ID: id, Socket: filepath.Join(dir, "gateway.sock"), Hosts: hosts}
 }
@@ -130,7 +135,7 @@ func TestProduct_AKilledSluiceStartedAgainTakesTheSameTableAndKeepsItsKeyAndCA(t
 	first := p.start("v1")
 	h, err := p.health()
 	require.NoError(t, err)
-	assert.Equal(t, egressapi.Health{Version: "v1"}, h, "ready for a table, and holding none")
+	assert.Equal(t, egressapi.Health{Version: "v1", Instance: p.instance}, h, "ready for a table, and holding none")
 	table := p.table()
 	require.NoError(t, p.client.SetTable(t.Context(), table))
 	socket := table.Workspaces[0].Socket
@@ -146,7 +151,7 @@ func TestProduct_AKilledSluiceStartedAgainTakesTheSameTableAndKeepsItsKeyAndCA(t
 	p.start("v1")
 	h, err = p.health()
 	require.NoError(t, err)
-	assert.Equal(t, egressapi.Health{Version: "v1"}, h, "a sluice started again holds no table")
+	assert.Equal(t, egressapi.Health{Version: "v1", Instance: p.instance}, h, "a sluice started again holds no table")
 	_, err = net.Dial("unix", socket)
 	require.Error(t, err, "and serves no box until it is given one")
 	require.NoError(t, p.client.SetTable(t.Context(), table), "the table as it was sealed before")
@@ -159,9 +164,10 @@ func TestProduct_AKilledSluiceStartedAgainTakesTheSameTableAndKeepsItsKeyAndCA(t
 	assert.Empty(t, records.Records, "no secret is lacked: the key is the one the value was sealed to")
 }
 
-func TestProduct_ASecondSluiceOnOneStateDirectoryEndsAndLeavesTheFirst(t *testing.T) {
+func TestProduct_ASluiceStartedPlainlyIsRefusedWhereOneReplacedTheOthers(t *testing.T) {
 	p := newProduct(t)
-	p.start("v1")
+	p.start("v1", "--replace")
+	first := p.instance
 	require.NoError(t, p.client.SetTable(t.Context(), p.table()))
 
 	second, log := p.command("v2")
@@ -169,10 +175,10 @@ func TestProduct_ASecondSluiceOnOneStateDirectoryEndsAndLeavesTheFirst(t *testin
 	var exit *exec.ExitError
 	require.ErrorAs(t, err, &exit)
 	assert.Equal(t, 1, exit.ExitCode())
-	assert.Contains(t, log.String(), "another sluice holds the state directory")
+	assert.Contains(t, log.String(), "another sluice has the state directory alone")
 	h, err := p.health()
 	require.NoError(t, err)
-	assert.Equal(t, egressapi.Health{Version: "v1", Table: true, Workspaces: 1}, h, "the first keeps its control socket and its table")
+	assert.Equal(t, egressapi.Health{Version: "v1", Instance: first, Table: true, Workspaces: 1}, h, "the first keeps its control socket and its table")
 }
 
 func TestProduct_ReplaceEndsTheSluiceThatRunsAndTakesItsPlace(t *testing.T) {
@@ -195,4 +201,71 @@ func TestProduct_ReplaceKillsASluiceThatHangs(t *testing.T) {
 	require.Error(t, err, "a sluice that hangs answers no health")
 
 	p.start("v2", "--replace")
+}
+
+// Two generations of a caller's sluice, each with a control socket of its own, share the CAs while
+// the caller moves from the one to the other.
+func TestProduct_TwoSluicesStartedPlainlyShareAStateDirectory(t *testing.T) {
+	p := newProduct(t)
+	p.start("v1")
+	require.NoError(t, p.client.SetTable(t.Context(), p.table()))
+	first := p.instance
+
+	next := &product{t: t, dir: p.dir, client: egressapi.NewClient(filepath.Join(p.dir, "next.sock"))}
+	next.start("v2", "--control", filepath.Join(p.dir, "next.sock"))
+	h, err := p.health()
+	require.NoError(t, err)
+	assert.Equal(t, egressapi.Health{Version: "v1", Instance: first, Table: true, Workspaces: 1}, h, "the first goes on")
+}
+
+// The sluice that is replaced is of the same release and answers until it is ended, so a table that
+// named no instance could be taken by it and lost.
+func TestProduct_ATableSetWhileASluiceIsReplacedIsTheNewOnes(t *testing.T) {
+	p := newProduct(t)
+	first := p.start("v1")
+	old := p.instance
+	table := p.table()
+	require.NoError(t, p.client.SetTable(t.Context(), table))
+
+	next, _ := p.command("v1", "--replace")
+	table.Instance = p.instance
+	err := p.client.SetTable(t.Context(), table)
+	var e *egressapi.Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, http.StatusConflict, e.Status, "the old one refuses the table of the one to come")
+	h, err := p.health()
+	require.NoError(t, err)
+	assert.Equal(t, egressapi.Health{Version: "v1", Instance: old, Table: true, Workspaces: 1}, h, "and keeps its own")
+
+	require.NoError(t, next.Start())
+	t.Cleanup(func() { _ = next.Process.Kill(); _ = next.Wait() })
+	require.Eventually(t, func() bool { return p.client.SetTable(t.Context(), table) == nil }, 30*time.Second, time.Millisecond)
+	assert.NoError(t, first.Wait())
+	h, err = p.health()
+	require.NoError(t, err)
+	assert.Equal(t, egressapi.Health{Version: "v1", Instance: p.instance, Table: true, Workspaces: 1}, h, "the table that was taken is held")
+}
+
+func TestProduct_NoBoxesNameLeadsToThePrivateKeysOrTheCAs(t *testing.T) {
+	p := newProduct(t)
+	p.start("v1", "--replace")
+	var boxes []egressapi.Workspace
+	for _, id := range []string{"keys", "state", "boxes", "control"} {
+		boxes = append(boxes, p.box(id))
+	}
+	require.NoError(t, p.client.SetTable(t.Context(), egressapi.Table{Workspaces: boxes}))
+	for _, b := range boxes {
+		held, err := os.ReadDir(filepath.Dir(b.Socket))
+		require.NoError(t, err)
+		require.Len(t, held, 1, "the directory of the box %s", b.ID)
+		assert.Equal(t, "gateway.sock", held[0].Name())
+	}
+
+	for _, dir := range []string{"keys", "state", "."} {
+		w := egressapi.Workspace{ID: "tools", Socket: filepath.Join(p.dir, dir, "gateway.sock")}
+		err := p.client.SetTable(t.Context(), egressapi.Table{Workspaces: []egressapi.Workspace{w}})
+		var e *egressapi.Error
+		require.ErrorAs(t, err, &e, dir)
+		assert.Equal(t, http.StatusBadRequest, e.Status, dir)
+	}
 }

@@ -220,10 +220,16 @@ func newFixtureIn(t *testing.T, state string, with ...func(*gateway.Config)) *fi
 	return f
 }
 
+// testInstance is the instance a test's gateway is.
+const testInstance = "test-instance"
+
 // wired returns conf with what cmd/sluice/main.go gives a gateway beside its own settings, where
 // conf has none: a Dialer, and the token issuers and the LLM listener's client made with it and
 // conf's roots.
 func wired(conf gateway.Config) gateway.Config {
+	if conf.Instance == "" {
+		conf.Instance = testInstance
+	}
 	if conf.Dialer == nil {
 		conf.Dialer = gateway.NewDialer()
 	}
@@ -481,13 +487,13 @@ func TestGateway_RefusesWhenNoAdmittedAddressAnswersOrTheNameDoesNotResolve(t *t
 
 func TestGateway_HoldsNoListenerUntilItHasATable(t *testing.T) {
 	f := newFixture(t)
-	assert.Equal(t, egressapi.Health{}, f.gw.Health())
+	assert.Equal(t, egressapi.Health{Instance: testInstance}, f.gw.Health())
 
 	bad := table("10.0.0.1")
 	err := f.gw.SetTable(bad)
 	require.ErrorIs(t, err, gateway.ErrInvalid)
 	assert.Empty(t, f.listens, "a table that does not check opens no listener")
-	assert.Equal(t, egressapi.Health{}, f.gw.Health())
+	assert.Equal(t, egressapi.Health{Instance: testInstance}, f.gw.Health())
 
 	require.NoError(t, f.gw.SetTable(table("api.example.com")))
 	assert.Equal(t, []netip.Addr{netip.MustParseAddr("10.88.0.1")}, f.listens)

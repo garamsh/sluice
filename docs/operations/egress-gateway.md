@@ -203,34 +203,37 @@ The gateway logs to its standard error, one line per tunnel, request and refusal
 What a program that closes boxes on a PC, such as an agent's launcher, does to have the gateway as its own part ([ADR 0027](../architecture/adr/0027-a-product-starts-the-gateway-as-a-process-of-its-own-is-the-one-writer-of-its-table-and-replaces-it-by-a-lock-on-its-state-directory.md)). `TestProduct_*` in `cmd/sluice/product_test.go` runs these steps against the gateway as a process, on Linux.
 
 1. **Carry the binary** `sluice` of a release and require `egressapi` and `sealed` at the same tag.
-2. **Give it a folder** that no box holds, mode 0700, such as `<folder>` below, and in it `keys` and a directory for each box, each mode 0700. The gateway makes `state` itself. A box's socket is `<folder>/<box>/gateway.sock`; keep the path within 103 bytes.
-3. **Ask whether a gateway runs:** `Client.Health` on `<folder>/control.sock`, for 2 seconds at most. If it answers with `version` your release, go on at step 5.
-4. **Start one:**
+2. **Give it a folder** that no box holds, mode 0700, such as `<folder>` below, and in it `keys` and `boxes`, and in `boxes` a directory for each box, each mode 0700. The gateway makes `state` itself. A box's socket is `<folder>/boxes/<box>/gateway.sock`; keep the path within 103 bytes. A box's directory directly in `<folder>` could have the name of the private keys' directory.
+3. **Ask whether a gateway runs:** `Client.Health` on `<folder>/control.sock`, for 2 seconds at most. If it answers with `version` your release, keep its `instance` and go on at step 5.
+4. **Start one,** with a random `<instance>` made for this start:
 
    ```
    sluice --control <folder>/control.sock --state <folder>/state \
-     --keys <folder>/keys --create-key --replace
+     --keys <folder>/keys --create-key --replace --instance <instance>
    ```
 
    - Start it in a session of its own, so that a signal to your process group does not reach it, and with core dumps off, since it holds the secrets' values in memory.
+   - Give `--replace` at every start. It ends a gateway of a release that takes the lock, and none of a release before [ADR 0027](../architecture/adr/0027-a-product-starts-the-gateway-as-a-process-of-its-own-is-the-one-writer-of-its-table-and-replaces-it-by-a-lock-on-its-state-directory.md).
    - Send its standard error to a file opened for appending. A pipe breaks when your process ends, and the gateway ends at its next line.
-   - Ask for the health until it answers. If the process ends first, its last line says why. After `--replace` ends a gateway that hangs, this takes up to 15 seconds.
-5. **Set the table,** whole: no `listen`, no `workspacePrefixes`, and a workspace for each box with its `id`, `socket` and `hosts`. Seal each secret's value with `sealed` to a key of `Client.Keys`. `SetTable` returns once every socket is there; start a box after it.
+   - Ask for the health until it answers with your `instance`. An answer with another is the gateway that is being ended. If the process ends first, its last line says why. After `--replace` ends a gateway that hangs, this takes up to 15 seconds.
+5. **Set the table,** whole: the `instance` of step 3 or 4, no `listen`, no `workspacePrefixes`, and a workspace for each box with its `id`, `socket` and `hosts`. Seal each secret's value with `sealed` to a key of `Client.Keys`. `SetTable` returns once every socket is there; start a box after it.
 
    ```
-   {"forbidden":[],
+   {"instance":"<instance>","forbidden":[],
     "workspaces":[
-     {"id":"brain","socket":"<folder>/brain/gateway.sock","hosts":["api.anthropic.com"]},
-     {"id":"tools","socket":"<folder>/tools/gateway.sock","hosts":["mcp.example.com"],
+     {"id":"brain","socket":"<folder>/boxes/brain/gateway.sock","hosts":["api.anthropic.com"]},
+     {"id":"tools","socket":"<folder>/boxes/tools/gateway.sock","hosts":["mcp.example.com"],
       "bindings":[{"placeholder":"PLACEHOLDER_7c1e","secret":{"caller":"<body>","name":"tools-token"}}]}],
     "secrets":[{"caller":"<body>","name":"tools-token","sealed":"...","keyId":"...","hosts":["mcp.example.com"]}]}
    ```
 
-   An error of status 400 is a table that is wrong, and 503 one whose socket or CA could not be made, as when a box's directory is missing. Either way the table before stays, and no box of the new one is served.
-6. **Put into a box** its directory `<folder>/<box>`, read-only, and nothing else of `<folder>`. Mount the directory, not the socket: a gateway started again makes a new socket in it. For a box that binds a secret, `Client.Authority` answers the CA it trusts.
+   An error of status 409 is a table for another instance: step 3. 400 is a table that is wrong, and 503 one whose socket or CA could not be made, as when a box's directory is missing. Either way the table before stays, and no box of the new one is served. That holds for a right the new table takes away as well: leave out the box the error names and send the table again.
+
+   204 does not say that every secret opened. Before you send values sealed earlier, see that `Client.Keys` holds each `keyId` of the table; seal again a value whose key is gone, as when the `keys` directory was lost and the gateway made a new key.
+6. **Put into a box** its directory `<folder>/boxes/<box>`, read-only, and nothing else of `<folder>`. Mount the directory, not the socket: a gateway started again makes a new socket in it. For a box that binds a secret, `Client.Authority` answers the CA it trusts.
 7. **Give a box a new `id` and directory when its hosts or its secrets' hosts change.** Its CA is made for the hosts it had first, and at a host added later the gateway puts nothing in. The table before gave the old path to the old `id`, so a new `id` on it is refused.
 8. **Take a box out** by a table without it, which ends its connections and removes its socket. Delete its directory after.
-9. **Watch it.** Ask for the health every few seconds. No answer within 2 seconds, or the process ended: step 4. `table` is false: step 5, with the same table, its values sealed as before.
+9. **Watch it.** Ask for the health every few seconds. No answer within 2 seconds, or the process ended: step 4. `table` is false: step 5, with the same table, its values sealed as before. `instance` is not yours: step 3.
 10. **End it** with SIGTERM when nothing in a box needs the network any more. If your process ends without that, the gateway goes on and step 3 finds it.
 
 ## Change a caller that sets the table itself
@@ -248,6 +251,8 @@ What such a program, a desktop app or a node agent, changes when it takes the re
 7. **Take an `llm` secret's host out of the workspace's `hosts`** unless the workspace is to reach that host itself. The LLM listener no longer needs it there.
 8. **Set `internet` to true** for a workspace that may reach every public address ([below](#give-a-workspace-the-internet)). Leave it out for one that reaches its `hosts` alone.
 9. **Keep each connection's hosts in the workspace's `hosts`,** with `internet` too: a token is put in only for a host the workspace's `hosts`, the `broker` secret's `hosts` and the broker's answer all name. For workspaces that use one connection with different hosts, give each its own secret, with a name of its own and the same `connection`. A placeholder may stand for one secret in a workspace, so a name that is both a model route and a connection is bound for neither.
+10. **Leave out `--replace`** where two gateways use one `--state` beside each other, as while a caller moves its connections from one release to the next: they go on as before [ADR 0027](../architecture/adr/0027-a-product-starts-the-gateway-as-a-process-of-its-own-is-the-one-writer-of-its-table-and-replaces-it-by-a-lock-on-its-state-directory.md), and `--replace` would end the other. A table with no `instance` is taken as before.
+11. **Keep each workspace's socket out of a directory that holds `--keys` or `--state`,** directly or further below: such a table is refused with 400. A socket in a directory below `--state` is taken.
 
 ## Read what the gateway did
 

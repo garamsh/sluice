@@ -216,8 +216,8 @@ func (w Workspace) Names(host string, port uint16) bool {
 // Reach returns how far host and port may lead w: inside only when w's internal destinations and
 // its destinations both name exactly them, so that no wildcard opens an internal address.
 func (w Workspace) Reach(host string, port uint16) Reach {
-	d := NewDestination(host, false, port)
-	if slices.Contains(w.Internal, d) && slices.Contains(w.Destinations, d) {
+	exactly := func(d Destination) bool { return !d.wildcard && d.Matches(host, port) }
+	if slices.ContainsFunc(w.Internal, exactly) && slices.ContainsFunc(w.Destinations, exactly) {
 		return ReachInternal
 	}
 	return ReachPublic
@@ -225,7 +225,12 @@ func (w Workspace) Reach(host string, port uint16) Reach {
 
 // AddressesOf returns the addresses set for host and port, and nil when none are.
 func (w Workspace) AddressesOf(host string, port uint16) Addresses {
-	return w.InternalAddresses[NewDestination(host, false, port)]
+	for d, set := range w.InternalAddresses {
+		if d.Matches(host, port) {
+			return set
+		}
+	}
+	return nil
 }
 
 // InternalPorts returns the ports name may lead w inside on, which the DNS listener answers a name by,
@@ -233,7 +238,7 @@ func (w Workspace) AddressesOf(host string, port uint16) Addresses {
 func (w Workspace) InternalPorts(name string) []uint16 {
 	var ports []uint16
 	for _, d := range w.Internal {
-		if d.name == name && w.Reach(name, d.port) == ReachInternal && !slices.Contains(ports, d.port) {
+		if !d.addr.IsValid() && d.name == name && w.Reach(name, d.port) == ReachInternal && !slices.Contains(ports, d.port) {
 			ports = append(ports, d.port)
 		}
 	}
@@ -246,11 +251,11 @@ func (w Workspace) PermitsName(name string) bool {
 	return w.Internet && isHost(name) || w.NamesHost(name)
 }
 
-// NamesHost reports whether one of w's destinations matches name on some port. A workspace is told
+// NamesHost reports whether one of w's destinations that is a name matches name on some port. A workspace is told
 // why such a name leads nowhere, and not why another one does.
 func (w Workspace) NamesHost(name string) bool {
 	for _, d := range w.Destinations {
-		if d.Matches(name, d.Port()) {
+		if !d.addr.IsValid() && d.Matches(name, d.Port()) {
 			return true
 		}
 	}
@@ -258,8 +263,9 @@ func (w Workspace) NamesHost(name string) bool {
 }
 
 // Destination is one destination host: a name, whether a leading "*." widened it to every name
-// one or more labels below it, and its port.
+// one or more labels below it, and its port; or one IP address, with no name, and its port.
 type Destination struct {
+	addr     netip.Addr
 	name     string
 	wildcard bool
 	port     uint16
@@ -271,10 +277,20 @@ func NewDestination(name string, wildcard bool, port uint16) Destination {
 	return Destination{name: name, wildcard: wildcard, port: port}
 }
 
+// NewAddressDestination returns the destination of the IP address addr on port (sluice ADR 0029).
+func NewAddressDestination(addr netip.Addr, port uint16) Destination {
+	return Destination{addr: plain(addr), port: port}
+}
+
 // Matches reports whether a request for host and port goes to d: the port is d's, and host is a
 // lowercase DNS name that is d's name or, for a wildcard, a name one or more labels below it. A
-// caller lowercases the name it was sent, since DNS names are compared without case.
+// caller lowercases the name it was sent, since DNS names are compared without case. An address is
+// matched by itself alone, also mapped into IPv6, and with no zone.
 func (d Destination) Matches(host string, port uint16) bool {
+	if d.addr.IsValid() {
+		a, err := netip.ParseAddr(host)
+		return err == nil && a.Unmap() == d.addr && port == d.port
+	}
 	if port != d.port || !isName(host) {
 		return false
 	}
@@ -285,7 +301,7 @@ func (d Destination) Matches(host string, port uint16) bool {
 	return ok && below != ""
 }
 
-// Name returns d's name, without the "*." of a wildcard.
+// Name returns d's name, without the "*." of a wildcard, and "" when d is an address.
 func (d Destination) Name() string { return d.name }
 
 // Wildcard reports whether d matches the names below its name rather than its name.
@@ -297,6 +313,9 @@ func (d Destination) Port() uint16 { return d.port }
 // String returns d as a destination host is written, "*." before a wildcard's name and its port
 // always named.
 func (d Destination) String() string {
+	if d.addr.IsValid() {
+		return netip.AddrPortFrom(d.addr, d.port).String()
+	}
 	s := d.name + ":" + strconv.FormatUint(uint64(d.port), 10)
 	if d.wildcard {
 		return "*." + s

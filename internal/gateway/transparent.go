@@ -20,12 +20,14 @@ import (
 // to the gateway, so a program that ignores the proxy variables still leaves through it (sluice ADR
 // 0003, mvmd ADR 0118 item 7). A connection's workspace is its source address, as at the proxy
 // listener; its destination is the name the connection itself gives, the Host header on port 80
-// and the TLS server name on port 443, not the address the program connected to. A workspace on the
-// internet also reaches that address (sluice ADR 0020): on 80 and 443 when the connection gives no
-// name, and on the other ports always. It passes the address check as a resolved address does.
+// and the TLS server name on port 443, not the address the program connected to. That address is the
+// destination when the workspace's hosts name it, or the workspace is on the internet (sluice ADR
+// 0020, 0029): on 80 and 443 when the connection gives no name, and on the other ports always. There
+// it also tells the name the gateway answered it for. It passes the address check as a resolved
+// address does.
 
-// goingTo returns where the redirected connection c was going, when ws may ask for it, or the reason
-// it goes nowhere. No host of a workspace is an address, so only one on the internet may.
+// goingTo returns where the redirected connection c was going, when ws may ask for that address, or
+// the reason it goes nowhere.
 func (g *Gateway) goingTo(c net.Conn, ws core.Workspace) (host string, port uint16, reason string) {
 	dst, err := g.conf.OriginalDst(c)
 	if err != nil {
@@ -36,6 +38,25 @@ func (g *Gateway) goingTo(c net.Conn, ws core.Workspace) (host string, port uint
 		return host, port, "the workspace may not reach the connection's original destination"
 	}
 	return host, port, ""
+}
+
+// goingByName returns the name of ws's hosts whose address the redirected connection c was going to,
+// as the gateway answered it to ws over DNS, with that address and its port, and false when ws's hosts
+// name the address itself or it was answered for none of their names on that port.
+func (g *Gateway) goingByName(c net.Conn, ws core.Workspace) (name string, dst netip.AddrPort, ok bool) {
+	dst, err := g.conf.OriginalDst(c)
+	if err != nil || ws.Names(dst.Addr().Unmap().String(), dst.Port()) {
+		return "", dst, false
+	}
+	name, ok = g.answered.Name(ws, dst.Addr(), dst.Port())
+	return name, dst, ok
+}
+
+// namesAddressOf reports whether ws's hosts name the address and port the redirected connection c was
+// going to.
+func (g *Gateway) namesAddressOf(c net.Conn, ws core.Workspace) bool {
+	dst, err := g.conf.OriginalDst(c)
+	return err == nil && ws.Names(dst.Addr().Unmap().String(), dst.Port())
 }
 
 // serveHTTP answers one connection of the transparent HTTP listener: one request in origin form,
@@ -75,7 +96,7 @@ func (g *Gateway) serveHTTP(c *held) {
 	}
 	host, port, ok := authority(req.Host, 80)
 	rec.host = host
-	if ws.Internet && !named(host) {
+	if !named(host) && (ws.Internet || g.namesAddressOf(c.Conn, ws)) {
 		var reason string
 		if rec.host, rec.port, reason = g.goingTo(c.Conn, ws); reason != "" {
 			g.refuse(c, rec, refusal{http.StatusForbidden, reason})
@@ -134,7 +155,7 @@ func readHello(ctx context.Context, c net.Conn) (string, []byte) {
 // serveTLS answers one connection of the transparent TLS listener. Its ClientHello's server name
 // is its destination on port 443, admitted as the proxy admits CONNECT name:443: one the workspace
 // may not reach closes the connection, since no HTTP answer can be given before TLS, and so does no
-// name, unless the workspace is on the internet.
+// name, unless the workspace is on the internet or its hosts name the address.
 // To a destination the workspace's CA was made for, the gateway opens TLS inside as it does inside a
 // CONNECT; to another, it carries the ClientHello and what follows unread.
 func (g *Gateway) serveTLS(c *held) {
@@ -160,7 +181,7 @@ func (g *Gateway) serveTLS(c *held) {
 	}
 	rec.workspace = ws.ID
 	switch {
-	case ws.Internet && len(hello) != 0 && !named(host):
+	case len(hello) != 0 && !named(host) && (ws.Internet || g.namesAddressOf(c.Conn, ws)):
 		if rec.host, rec.port, reason = g.goingTo(c.Conn, ws); reason != "" {
 			g.drop(rec, reason)
 			return
@@ -172,11 +193,12 @@ func (g *Gateway) serveTLS(c *held) {
 		g.drop(rec, "the destination is not one of the workspace's hosts")
 		return
 	}
-	g.carry(c, hello, st, ws, rec)
+	g.carry(c, hello, netip.Addr{}, st, ws, rec)
 }
 
-// serveTCP answers one connection of the transparent TCP listener: it carries a workspace on the
-// internet's connection to where it was going, unread, and closes any other.
+// serveTCP answers one connection of the transparent TCP listener. It carries it to where it was going:
+// an address the workspace's hosts name, a name of theirs the gateway answered the address for, or any
+// for a workspace on the internet. It closes any other.
 func (g *Gateway) serveTCP(c *held) {
 	defer func() { _ = c.Close() }()
 	stop := context.AfterFunc(g.ctx, func() { _ = c.Close() })
@@ -194,17 +216,22 @@ func (g *Gateway) serveTCP(c *held) {
 		return
 	}
 	rec.workspace = ws.ID
+	if name, dst, ok := g.goingByName(c.Conn, ws); ok {
+		rec.host, rec.port = name, dst.Port()
+		g.carry(c, nil, dst.Addr().Unmap(), st, ws, rec)
+		return
+	}
 	if rec.host, rec.port, reason = g.goingTo(c.Conn, ws); reason != "" {
 		g.drop(rec, reason)
 		return
 	}
-	g.carry(c, nil, st, ws, rec)
+	g.carry(c, nil, netip.Addr{}, st, ws, rec)
 }
 
-// carry connects c to rec's host and port, which ws may ask for, and carries read, what was read of
-// c, and what follows. To a destination of ws's hosts its CA was made for it opens TLS inside.
-func (g *Gateway) carry(c *held, read []byte, st *state, ws core.Workspace, rec record) {
-	up, r := g.connect(c, rec.host, rec.port, st, ws)
+// carry connects c to rec's host and port, which ws may ask for, at first when the host leads there,
+// and carries read, what was read of c, and what follows. To a destination of ws's hosts its CA was made for it opens TLS inside.
+func (g *Gateway) carry(c *held, read []byte, first netip.Addr, st *state, ws core.Workspace, rec record) {
+	up, r := g.connect(c, rec.host, rec.port, first, st, ws)
 	if up == nil {
 		g.drop(rec, r.reason)
 		return

@@ -20,8 +20,10 @@ const MaxHosts = 256
 var label = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // Destination is one destination host of a workspace, parsed: a name, whether a leading "*."
-// widened it to every name one or more labels below it, and its port.
+// widened it to every name one or more labels below it, and its port; or an IP address and its port,
+// with no name.
 type Destination struct {
+	addr     netip.Addr
 	name     string
 	wildcard bool
 	port     uint16
@@ -52,15 +54,29 @@ func ParseDestination(s string) (Destination, error) {
 	return d, nil
 }
 
-// parseInternal takes a destination of a workspace's Internal: one ParseDestination takes that names
-// its port and has no "*.".
+// parseHost takes a destination of a workspace's Hosts: one ParseDestination takes, or an IP address
+// with its port, "192.0.2.7:5432" or "[2001:db8::7]:5432", in the form netip writes, with no zone and
+// not an IPv4 one mapped into IPv6 (sluice ADR 0029).
+func parseHost(s string) (Destination, error) {
+	at, err := netip.ParseAddrPort(s)
+	if err != nil {
+		return ParseDestination(s)
+	}
+	if at.Port() == 0 || at.Addr().Zone() != "" || at.Addr().Is4In6() || at.String() != s {
+		return Destination{}, fmt.Errorf("%q is not an IP address in its shortest form, with no zone, and a port of 1 to 65535", s)
+	}
+	return Destination{addr: at.Addr(), port: at.Port()}, nil
+}
+
+// parseInternal takes a destination of a workspace's Internal: one parseHost takes that names its port
+// and has no "*.".
 func parseInternal(s string) (Destination, error) {
-	d, err := ParseDestination(s)
+	d, err := parseHost(s)
 	switch {
 	case err != nil:
 		return Destination{}, err
 	case d.wildcard:
-		return Destination{}, fmt.Errorf("%q is led by \"*.\": an internal destination is one name", s)
+		return Destination{}, fmt.Errorf("%q is led by \"*.\": an internal destination is one name or address", s)
 	case !strings.Contains(s, ":"):
 		return Destination{}, fmt.Errorf("%q names no port", s)
 	}
@@ -93,8 +109,13 @@ func parseAddresses(ss []string) ([]netip.Prefix, error) {
 
 // Matches reports whether a request for host and port goes to d: the port is d's, and host is a
 // lowercase DNS name that is d's name or, for a wildcard, a name one or more labels below it. A
-// caller lowercases the name it was sent, since DNS names are compared without case.
+// caller lowercases the name it was sent, since DNS names are compared without case. An address is
+// matched by itself alone, also mapped into IPv6.
 func (d Destination) Matches(host string, port uint16) bool {
+	if d.addr.IsValid() {
+		a, err := netip.ParseAddr(host)
+		return err == nil && a.Unmap() == d.addr && port == d.port
+	}
 	if port != d.port || !isName(host) {
 		return false
 	}
@@ -105,7 +126,10 @@ func (d Destination) Matches(host string, port uint16) bool {
 	return ok && below != ""
 }
 
-// Name returns d's name, without the "*." of a wildcard.
+// Addr returns the address d is, and the zero Addr when d is a name.
+func (d Destination) Addr() netip.Addr { return d.addr }
+
+// Name returns d's name, without the "*." of a wildcard, and "" when d is an address.
 func (d Destination) Name() string { return d.name }
 
 // Wildcard reports whether d matches the names below its name rather than its name.
@@ -114,8 +138,11 @@ func (d Destination) Wildcard() bool { return d.wildcard }
 // Port returns d's port.
 func (d Destination) Port() uint16 { return d.port }
 
-// String returns d as ParseDestination takes it, its port always named.
+// String returns d as a workspace's Hosts hold it, its port always named.
 func (d Destination) String() string {
+	if d.addr.IsValid() {
+		return netip.AddrPortFrom(d.addr, d.port).String()
+	}
 	s := d.name + ":" + strconv.FormatUint(uint64(d.port), 10)
 	if d.wildcard {
 		return "*." + s

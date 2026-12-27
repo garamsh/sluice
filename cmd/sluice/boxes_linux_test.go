@@ -121,11 +121,13 @@ func beOutside() error {
 // try is one thing a box is told to do, and its answer the box's line.
 type try struct {
 	// Do is "https" or "http", a request to URL through Socket with Header; "dial", a connection to
-	// Addr of Network; or "remove", of Path.
+	// Addr of Network; "talk", one that reads the line its other end sends first, sends it Line and
+	// answers with both lines it read, a name in Addr looked up at resolver; or "remove", of Path.
 	Do                  string
 	URL, Socket         string
 	Header              http.Header
 	Network, Addr, Path string
+	Line                string
 }
 
 type answer struct {
@@ -139,8 +141,13 @@ func beBox() error {
 	if err := sh(setBox); err != nil {
 		return err
 	}
+	return obey(os.Stdin)
+}
+
+// obey does what each line of r says.
+func obey(r io.Reader) error {
 	fmt.Println("ready")
-	in := json.NewDecoder(os.Stdin)
+	in := json.NewDecoder(r)
 	for {
 		var t try
 		if err := in.Decode(&t); err != nil {
@@ -164,6 +171,8 @@ func (t try) run() (answer, error) {
 			_ = c.Close()
 		}
 		return answer{}, err
+	case "talk":
+		return t.talk()
 	case "remove":
 		return answer{}, os.Remove(t.Path)
 	}

@@ -60,16 +60,16 @@ type Table struct {
 
 // Workspace is one workspace the gateway carries connections for: its id (a Machine's id in
 // mvmd), how the gateway knows its connections, the destination hosts it may reach, each as
-// ParseDestination takes it, and the placeholders it binds to secrets. A workspace's connections
+// ParseDestination takes it or an IP address with its port (sluice ADR 0029), and the placeholders it binds to secrets. A workspace's connections
 // come either from its source address, as a Machine's do on a host, or into its own unix sockets,
 // Socket for the proxy and LLMSocket for the LLM listener, as a desktop bot's do on a PC, where
 // every bot's address is loopback (mvmd ADR 0124 item 5): a workspace names the one or the other,
 // never both. LLMSocket is left out by a workspace that binds no LLM secret (sluice ADR 0027).
 //
-// Internal are the destinations, each "<name>:<port>" with its port named and no "*.", that may be
+// Internal are the destinations, each "<name>:<port>" or "<address>:<port>" with no "*.", that may be
 // at a private address, on a network an interface of the gateway's host is in, or in one of the
 // table's forbidden prefixes. One opens such an address only to
-// this workspace, and only when Hosts names the same name and port exactly; it opens no loopback,
+// this workspace, and only when Hosts names the same name or address and port exactly; it opens no loopback,
 // link-local, metadata, unspecified or multicast address, none of the gateway's host's own and none
 // in the table's workspacePrefixes (sluice ADR 0019).
 //
@@ -282,7 +282,7 @@ func (t Table) Check() (Rules, error) {
 			a.Sandbox = *w.Sandbox
 		}
 		for j, h := range w.Hosts {
-			d, err := ParseDestination(h)
+			d, err := parseHost(h)
 			if err != nil {
 				return Rules{}, fmt.Errorf("workspaces[%d].hosts[%d]: %w", i, j, err)
 			}

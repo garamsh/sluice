@@ -51,7 +51,7 @@ func coreWorkspace(a egressapi.Allowed) core.Workspace {
 func internalAddressesOf(set map[egressapi.Destination][]netip.Prefix) map[core.Destination]core.Addresses {
 	out := make(map[core.Destination]core.Addresses, len(set))
 	for d, ps := range set {
-		out[core.NewDestination(d.Name(), d.Wildcard(), d.Port())] = core.NewAddresses(ps)
+		out[destinationOf(d)] = core.NewAddresses(ps)
 	}
 	return out
 }
@@ -108,9 +108,17 @@ func destinationsOf(ds []egressapi.Destination) []core.Destination {
 	}
 	out := make([]core.Destination, len(ds))
 	for i, d := range ds {
-		out[i] = core.NewDestination(d.Name(), d.Wildcard(), d.Port())
+		out[i] = destinationOf(d)
 	}
 	return out
+}
+
+// destinationOf returns the inside's destination of d.
+func destinationOf(d egressapi.Destination) core.Destination {
+	if d.Addr().IsValid() {
+		return core.NewAddressDestination(d.Addr(), d.Port())
+	}
+	return core.NewDestination(d.Name(), d.Wildcard(), d.Port())
 }
 
 // coreRef returns the inside's name of the secret r names.

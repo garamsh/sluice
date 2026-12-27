@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"strings"
 	"sync"
@@ -186,7 +187,7 @@ func (g *Gateway) relayProved(w *answerWriter, h *held, req *http.Request, body 
 
 // dialTLS opens a new connection to host and port as connect does, with TLS that verifies host.
 func (g *Gateway) dialTLS(c *held, host string, port uint16, st *state, ws core.Workspace) (net.Conn, refusal) {
-	up, r := g.connect(c, host, port, st, ws)
+	up, r := g.connect(c, host, port, netip.Addr{}, st, ws)
 	if up == nil {
 		return nil, r
 	}

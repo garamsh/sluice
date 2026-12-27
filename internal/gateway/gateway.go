@@ -372,7 +372,7 @@ func (g *Gateway) dialChecked(addr string, to provider) (*dialed, error) {
 	if !ok {
 		return nil, &core.AddressRefusal{Reason: "no workspace binds the secret any more"}
 	}
-	up, r, refused := g.dial(host, port, &st.Rules, way{to.reach, set, true, netip.Addr{}})
+	up, r, refused := g.dial(host, port, &st.Rules, way{to.reach, set, true, toward{}})
 	if up == nil {
 		return nil, &core.AddressRefusal{Reason: r.reason, NotSet: refused}
 	}

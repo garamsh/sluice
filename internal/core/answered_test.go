@@ -16,26 +16,19 @@ func TestAnswered_TellsANameToTheWorkspaceItWasAnsweredToAlone(t *testing.T) {
 	one, two := core.Workspace{ID: "one", Destinations: hosts}, core.Workspace{ID: "two", Destinations: hosts}
 	s := core.NewAnswered()
 	s.Add("one", "db.example.com", []netip.Addr{a})
-	name, ok := s.Name(one, a, 5432)
-	assert.True(t, ok)
-	assert.Equal(t, "db.example.com", name)
-	_, ok = s.Name(two, a, 5432)
-	assert.False(t, ok, "another workspace, which may ask for the same name")
-	_, ok = s.Name(one, a, 5433)
-	assert.False(t, ok, "a port the workspace may not ask for")
+	assert.Equal(t, []string{"db.example.com"}, s.Names(one, a, 5432))
+	assert.Empty(t, s.Names(two, a, 5432), "another workspace, which may ask for the same name")
+	assert.Empty(t, s.Names(one, a, 5433), "a port the workspace may not ask for")
 
 	s.Add("one", "other.example.com", []netip.Addr{a})
-	name, _ = s.Name(one, a, 5432)
-	assert.Equal(t, "other.example.com", name, "the one answered last")
+	assert.Equal(t, []string{"other.example.com", "db.example.com"}, s.Names(one, a, 5432), "the one answered last first")
 	one.Internal = hosts[:1]
-	name, _ = s.Name(one, a, 5432)
-	assert.Equal(t, "db.example.com", name, "one that may be internal comes first")
+	assert.Equal(t, []string{"db.example.com", "other.example.com"}, s.Names(one, a, 5432), "one that may be internal comes first")
 
 	rules := core.NewRules(netip.Addr{}, nil, nil)
 	rules.Add(two, netip.MustParseAddr("10.88.0.6"))
 	s.Keep(rules)
-	_, ok = s.Name(one, a, 5432)
-	assert.False(t, ok, "a workspace that was taken out")
+	assert.Empty(t, s.Names(one, a, 5432), "a workspace that was taken out")
 }
 
 func TestAnswered_ForgetsWhatWasAnsweredLongestAgo(t *testing.T) {
@@ -48,7 +41,6 @@ func TestAnswered_ForgetsWhatWasAnsweredLongestAgo(t *testing.T) {
 	s.Add("one", "n0.example.com", []netip.Addr{at(0)})
 	s.Add("one", "new.example.com", []netip.Addr{at(5000)})
 	for i, want := range map[int]bool{0: true, 1: false, 2: true, 4095: true, 5000: true} {
-		_, ok := s.Name(w, at(i), 5432)
-		assert.Equal(t, want, ok, i)
+		assert.Equal(t, want, len(s.Names(w, at(i), 5432)) == 1, i)
 	}
 }

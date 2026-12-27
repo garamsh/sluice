@@ -10,7 +10,9 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/garamsh/sluice/internal/core"
@@ -40,16 +42,50 @@ func (g *Gateway) goingTo(c net.Conn, ws core.Workspace) (host string, port uint
 	return host, port, ""
 }
 
-// goingByName returns the name of ws's hosts whose address the redirected connection c was going to,
-// as the gateway answered it to ws over DNS, with that address and its port, and false when ws's hosts
-// name the address itself or it was answered for none of their names on that port.
-func (g *Gateway) goingByName(c net.Conn, ws core.Workspace) (name string, dst netip.AddrPort, ok bool) {
+// maxNamesAsked is the most names goingByName looks up for one connection, the first of
+// core.Answered.Names.
+const maxNamesAsked = 16
+
+// goingByName returns the name of ws's hosts whose address the redirected connection c was going to, as
+// the gateway answered it to ws over DNS, and how to connect to it with its port; false when ws's hosts
+// name the address itself or no name of theirs fits it on that port. One name that fits leads where it is
+// now. Of several, one that still leads to the address is meant, and the connection goes to that address
+// and no other: which of them the program looked up cannot be told, and one that moved would take a
+// connection meant for another (sluice ADR 0029).
+func (g *Gateway) goingByName(c net.Conn, ws core.Workspace) (name string, port uint16, to toward, ok bool) {
 	dst, err := g.conf.OriginalDst(c)
 	if err != nil || ws.Names(dst.Addr().Unmap().String(), dst.Port()) {
-		return "", dst, false
+		return "", 0, toward{}, false
 	}
-	name, ok = g.answered.Name(ws, dst.Addr(), dst.Port())
-	return name, dst, ok
+	to.addr = dst.Addr().Unmap()
+	names := g.answered.Names(ws, to.addr, dst.Port())
+	if len(names) == 1 {
+		return names[0], dst.Port(), to, true
+	}
+	to.alone = true
+	name, ok = g.leadingTo(names[:min(len(names), maxNamesAsked)], to.addr)
+	return name, dst.Port(), to, ok
+}
+
+// leadingTo returns the first of names that resolves to a now, among other addresses or alone, and false
+// when none does. It looks them up at once, so that one whose DNS is slow delays the others no longer
+// than dialTimeout.
+func (g *Gateway) leadingTo(names []string, a netip.Addr) (string, bool) {
+	ctx, cancel := context.WithTimeout(g.ctx, dialTimeout)
+	defer cancel()
+	leads := make([]bool, len(names))
+	var wg sync.WaitGroup
+	for i, name := range names {
+		wg.Go(func() {
+			addrs, err := g.conf.Resolve(ctx, name)
+			leads[i] = err == nil && slices.ContainsFunc(addrs, func(b netip.Addr) bool { return b.Unmap() == a })
+		})
+	}
+	wg.Wait()
+	if i := slices.Index(leads, true); i >= 0 {
+		return names[i], true
+	}
+	return "", false
 }
 
 // namesAddressOf reports whether ws's hosts name the address and port the redirected connection c was
@@ -193,7 +229,7 @@ func (g *Gateway) serveTLS(c *held) {
 		g.drop(rec, "the destination is not one of the workspace's hosts")
 		return
 	}
-	g.carry(c, hello, netip.Addr{}, st, ws, rec)
+	g.carry(c, hello, toward{}, st, ws, rec)
 }
 
 // serveTCP answers one connection of the transparent TCP listener. It carries it to where it was going:
@@ -216,22 +252,22 @@ func (g *Gateway) serveTCP(c *held) {
 		return
 	}
 	rec.workspace = ws.ID
-	if name, dst, ok := g.goingByName(c.Conn, ws); ok {
-		rec.host, rec.port = name, dst.Port()
-		g.carry(c, nil, dst.Addr().Unmap(), st, ws, rec)
+	if name, port, to, ok := g.goingByName(c.Conn, ws); ok {
+		rec.host, rec.port = name, port
+		g.carry(c, nil, to, st, ws, rec)
 		return
 	}
 	if rec.host, rec.port, reason = g.goingTo(c.Conn, ws); reason != "" {
 		g.drop(rec, reason)
 		return
 	}
-	g.carry(c, nil, netip.Addr{}, st, ws, rec)
+	g.carry(c, nil, toward{}, st, ws, rec)
 }
 
-// carry connects c to rec's host and port, which ws may ask for, at first when the host leads there,
+// carry connects c to rec's host and port, which ws may ask for, by to,
 // and carries read, what was read of c, and what follows. To a destination of ws's hosts its CA was made for it opens TLS inside.
-func (g *Gateway) carry(c *held, read []byte, first netip.Addr, st *state, ws core.Workspace, rec record) {
-	up, r := g.connect(c, rec.host, rec.port, first, st, ws)
+func (g *Gateway) carry(c *held, read []byte, to toward, st *state, ws core.Workspace, rec record) {
+	up, r := g.connect(c, rec.host, rec.port, to, st, ws)
 	if up == nil {
 		g.drop(rec, r.reason)
 		return

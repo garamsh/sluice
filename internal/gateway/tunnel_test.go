@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -158,6 +159,80 @@ func TestTunnel_ANameThatMovedLeadsWhereItIsNow(t *testing.T) {
 		assert.False(t, o.goes(publicAddr, 5432), name)
 	}
 	assert.Len(t, o.dials(), 2)
+}
+
+// Two names of hosts were answered with one address, and which of them a program holds it for cannot be
+// told: a name that has moved takes no connection to the address with it.
+func TestTunnel_OfSeveralNamesAtAnAddressOneThatStillLeadsThereIsMeant(t *testing.T) {
+	const partner = "x.partner.example.org"
+	at := func(a netip.Addr) netip.AddrPort { return netip.AddrPortFrom(a, 5432) }
+	for what, host := range map[string]string{"a wildcard": "*.partner.example.org:5432", "a name": partner + ":5432"} {
+		t.Run(what, func(t *testing.T) {
+			o := newOnline(t, true)
+			o.resolvesTo(database, publicAddr)
+			o.resolvesTo(partner, publicAddr)
+			tb := table(database+":5432", host)
+			require.NoError(t, o.gw.SetTable(tb))
+			require.Len(t, o.ask("udp", database, dns.TypeA).Answer, 1)
+			require.Len(t, o.ask("udp", partner, dns.TypeA).Answer, 1)
+			o.resolvesTo(partner, publicAddr2)
+			require.True(t, o.goes(publicAddr, 5432))
+			assert.Equal(t, []netip.AddrPort{at(publicAddr)}, o.dials(), "the name answered last has moved")
+			assert.Equal(t, database, o.waitLine("egress tunnel")["host"])
+
+			o.resolvesTo(partner, publicAddr2, publicAddr)
+			o.fixture.mu.Lock()
+			o.failDial[publicAddr] = true
+			o.fixture.mu.Unlock()
+			assert.False(t, o.goes(publicAddr, 5432))
+			assert.NotContains(t, o.dials(), at(publicAddr2), "a name that leads there takes it to no other of its addresses")
+			o.fixture.mu.Lock()
+			o.failDial[publicAddr] = false
+			o.fixture.mu.Unlock()
+
+			o.resolvesTo(partner, publicAddr2)
+			o.resolvesTo(database, publicAddr2)
+			before := len(o.dials())
+			assert.False(t, o.goes(publicAddr, 5432), "none leads there now")
+			assert.Len(t, o.dials(), before)
+			tb.Workspaces[0].Internet = true
+			require.NoError(t, o.gw.SetTable(tb))
+			require.True(t, o.goes(publicAddr, 5432), "on the internet the address itself is reached")
+			assert.Equal(t, at(publicAddr), o.dials()[before])
+		})
+	}
+}
+
+func TestTunnel_AConnectionLooksUpSomeOfTheNamesAtItsAddress(t *testing.T) {
+	o := newOnline(t, true)
+	require.NoError(t, o.gw.SetTable(table("*.example.com:5432")))
+	for i := range 40 {
+		name := fmt.Sprintf("n%d.example.com", i)
+		o.resolvesTo(name, publicAddr)
+		require.Len(t, o.ask("udp", name, dns.TypeA).Answer, 1)
+	}
+	o.fixture.mu.Lock()
+	o.resolves = nil
+	o.fixture.mu.Unlock()
+	require.True(t, o.goes(publicAddr, 5432))
+	o.fixture.mu.Lock()
+	defer o.fixture.mu.Unlock()
+	assert.Len(t, o.resolves, 16)
+	assert.Contains(t, o.resolves, "n39.example.com", "those answered last")
+}
+
+func TestTunnel_AWorkspaceTakenOutOfTheTableLeavesNoAnsweredName(t *testing.T) {
+	o := newOnline(t, true)
+	o.resolvesTo(database, publicAddr)
+	tb := table(database + ":5432")
+	require.NoError(t, o.gw.SetTable(tb))
+	require.Len(t, o.ask("udp", database, dns.TypeA).Answer, 1)
+	require.True(t, o.goes(publicAddr, 5432))
+	without := tb
+	without.Workspaces = nil
+	require.NoError(t, o.gw.SetTable(without))
+	require.NoError(t, o.gw.SetTable(tb))
+	assert.False(t, o.goes(publicAddr, 5432))
 }
 
 func TestTunnel_ALimitedNamesAddressStaysClosedOnItsOtherPorts(t *testing.T) {

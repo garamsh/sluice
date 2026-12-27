@@ -1,7 +1,9 @@
 package core
 
 import (
+	"cmp"
 	"net/netip"
+	"slices"
 	"sync"
 )
 
@@ -53,24 +55,31 @@ func (s *Answered) Add(id, name string, addrs []netip.Addr) {
 	}
 }
 
-// Name returns the name w was answered a for that w may ask for on port, and false when there is none.
-// Of several, one that may be at an internal address comes first, then the one answered last.
-func (s *Answered) Name(w Workspace, a netip.Addr, port uint16) (string, bool) {
+// Names returns the names w was answered a for that w may ask for on port: those that may be at an
+// internal address first, and of either kind the one answered last first.
+func (s *Answered) Names(w Workspace, a netip.Addr, port uint16) []string {
 	a = plain(a)
+	type fit struct {
+		name  string
+		reach Reach
+		count uint64
+	}
+	var fits []fit
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	var name string
-	var reach Reach
-	var last uint64
 	for p, n := range s.at[w.ID] {
-		if p.addr != a || !w.Names(p.name, port) {
-			continue
-		}
-		if r := w.Reach(p.name, port); name == "" || r > reach || r == reach && n > last {
-			name, reach, last = p.name, r, n
+		if p.addr == a && w.Names(p.name, port) {
+			fits = append(fits, fit{p.name, w.Reach(p.name, port), n})
 		}
 	}
-	return name, name != ""
+	s.mu.Unlock()
+	slices.SortFunc(fits, func(a, b fit) int {
+		return cmp.Or(cmp.Compare(b.reach, a.reach), cmp.Compare(b.count, a.count), cmp.Compare(a.name, b.name))
+	})
+	names := make([]string, len(fits))
+	for i, f := range fits {
+		names[i] = f.name
+	}
+	return names
 }
 
 // Keep forgets what was answered to a workspace that rules does not hold.

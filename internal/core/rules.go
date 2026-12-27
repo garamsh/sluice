@@ -43,7 +43,9 @@ func (r Rules) Add(w Workspace, src netip.Addr) {
 		return
 	}
 	r.bySocket[w.Socket] = w
-	r.llmSockets[w.LLMSocket] = w.Socket
+	if w.LLMSocket != "" {
+		r.llmSockets[w.LLMSocket] = w.Socket
+	}
 }
 
 // Listen returns the address the gateway listens on, and the zero Addr when it listens on no TCP

@@ -134,7 +134,7 @@ release: notice
 	epoch=$$(git log -1 --format=%ct); \
 	for p in $(PLATFORMS); do os=$${p%/*}; arch=$${p#*/}; \
 	  name=sluice-$(VERSION)-$$os-$$arch; mkdir -p build/stage/$$name; \
-	  CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -buildvcs=false -o build/stage/$$name/sluice ./cmd/sluice; \
+	  CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -buildvcs=false -ldflags "-X main.version=$(VERSION)" -o build/stage/$$name/sluice ./cmd/sluice; \
 	  cp packaging/NOTICE build/stage/$$name/NOTICE; cp "$$(go env GOROOT)/LICENSE" build/stage/$$name/LICENSE-go; \
 	  cp -R packaging/licenses build/stage/$$name/licenses; \
 	  tar --sort=name --owner=0 --group=0 --numeric-owner --mode=u+w,go-w --mtime=@$$epoch -C build/stage -cf - $$name | gzip -n >build/release/$$name.tar.gz; \

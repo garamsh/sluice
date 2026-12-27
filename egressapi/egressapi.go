@@ -18,7 +18,8 @@ import (
 
 // The paths of the control API.
 const (
-	// TablePath takes a Table by PUT and answers 204 when the gateway took it.
+	// TablePath takes a Table by PUT and answers 204 when the gateway took it, and 409 when the table
+	// names another instance.
 	TablePath = "/v1/table"
 	// HealthPath answers the gateway's Health by GET.
 	HealthPath = "/v1/health"
@@ -45,7 +46,11 @@ func AuthorityPath(id string) string { return "/v1/workspaces/" + id + "/ca" }
 // ranges, a public one among them. A table whose workspaces are all known by their sockets, as a
 // gateway run on its own on a PC holds (mvmd ADR 0124 item 5), needs no listen address, and the gateway
 // then listens on no TCP address.
+//
+// Instance, when it is not empty, is the Health.Instance of the one process that may take the table:
+// any other answers 409 and keeps the table it holds (sluice ADR 0027).
 type Table struct {
+	Instance          string         `json:"instance,omitempty"`
 	Listen            netip.Addr     `json:"listen,omitzero"`
 	WorkspacePrefixes []netip.Prefix `json:"workspacePrefixes,omitempty"`
 	Forbidden         []netip.Prefix `json:"forbidden"`
@@ -56,10 +61,10 @@ type Table struct {
 // Workspace is one workspace the gateway carries connections for: its id (a Machine's id in
 // mvmd), how the gateway knows its connections, the destination hosts it may reach, each as
 // ParseDestination takes it, and the placeholders it binds to secrets. A workspace's connections
-// come either from its source address, as a Machine's do on a host, or into its own two unix
-// sockets, Socket for the proxy and LLMSocket for the LLM listener, as a desktop bot's do on a PC,
-// where every bot's address is loopback (mvmd ADR 0124 item 5): a workspace names the one or the
-// other, never both.
+// come either from its source address, as a Machine's do on a host, or into its own unix sockets,
+// Socket for the proxy and LLMSocket for the LLM listener, as a desktop bot's do on a PC, where
+// every bot's address is loopback (mvmd ADR 0124 item 5): a workspace names the one or the other,
+// never both. LLMSocket is left out by a workspace that binds no LLM secret (sluice ADR 0027).
 //
 // Internal are the destinations, each "<name>:<port>" with its port named and no "*.", that may be
 // at a private address, on a network an interface of the gateway's host is in, or in one of the
@@ -111,9 +116,12 @@ const (
 // on macOS holds 104 bytes with the terminating NUL, Linux's 108.
 const MaxSocketPath = 103
 
-// Health is what the gateway answers at HealthPath: whether it holds a table, the address it
-// listens on when it does, and how many workspaces the table holds.
+// Health is what the gateway answers at HealthPath: its release's tag, empty in a build that is no
+// release's; its instance, a value of this process and of no other; whether it holds a table, the address it listens on when it does, and how many
+// workspaces the table holds. An answer means that the gateway takes a table (sluice ADR 0027).
 type Health struct {
+	Version    string         `json:"version,omitempty"`
+	Instance   string         `json:"instance,omitempty"`
 	Table      bool           `json:"table"`
 	Listen     netip.AddrPort `json:"listen,omitzero"`
 	Workspaces int            `json:"workspaces"`
@@ -195,7 +203,7 @@ func (a Allowed) LLMBinding(name string) (Bound, bool) {
 // prefix that is not in its masked form; a workspace whose source is in none of the
 // workspacePrefixes, or whose internal destinations are more than MaxHosts or one of them not
 // "<name>:<port>"; a workspace whose id is not a DNS label, that names
-// neither a source address nor both its sockets, or a source and a socket, whose source address is
+// neither a source address nor a proxy socket, or a source and a socket, whose source address is
 // not IPv4 or IPv6 in its own form or is unspecified or multicast, whose socket checkSocket
 // refuses, whose hosts are more than MaxHosts or one of them not a destination, or whose Sandbox or
 // principal checkIdentity refuses; two workspaces
@@ -286,6 +294,9 @@ func (t Table) Check() (Rules, error) {
 			a.Bindings = append(a.Bindings, b)
 			hosts = append(hosts, b.Hosts...)
 		}
+		if w.Socket != "" && w.LLMSocket == "" && len(a.LLM) > 0 {
+			return Rules{}, fmt.Errorf("workspaces[%d]: binds the %s secret %s and names no llmSocket", i, ProviderLLM, a.LLM[0].Secret.Name)
+		}
 		a.Intercepted = intersect(a.Destinations, hosts)
 		ids[w.ID] = true
 		r.put(a, w.Source)
@@ -304,7 +315,7 @@ func checkPrefixes(name string, ps []netip.Prefix) error {
 	return nil
 }
 
-// checkKnownBy refuses a workspace that names neither a source nor both its sockets, or a source
+// checkKnownBy refuses a workspace that names neither a source nor a proxy socket, or a source
 // and a socket, whose source is not one address, or whose socket checkSocket refuses or is a path
 // in paths, which holds the paths of the workspaces before it and takes w's.
 func (w Workspace) checkKnownBy(paths map[string]bool) error {
@@ -318,10 +329,13 @@ func (w Workspace) checkKnownBy(paths map[string]bool) error {
 		return nil
 	case w.Socket == "" && w.LLMSocket == "":
 		return fmt.Errorf("the source %v is not one address, and the workspace names no socket", w.Source)
-	case w.Socket == "" || w.LLMSocket == "":
-		return fmt.Errorf("names one of its two sockets, socket %q and llmSocket %q", w.Socket, w.LLMSocket)
+	case w.Socket == "":
+		return fmt.Errorf("names the llmSocket %q and no socket", w.LLMSocket)
 	}
 	for _, p := range []string{w.Socket, w.LLMSocket} {
+		if p == "" {
+			continue
+		}
 		if err := checkSocket(p); err != nil {
 			return err
 		}
@@ -379,7 +393,9 @@ func (r Rules) put(a Allowed, src netip.Addr) {
 		return
 	}
 	r.bySocket[a.Socket] = a
-	r.llmSockets[a.LLMSocket] = a.Socket
+	if a.LLMSocket != "" {
+		r.llmSockets[a.LLMSocket] = a.Socket
+	}
 }
 
 // Opener opens the sealed value of s and, for an oauthRefresh secret whose client authenticates by

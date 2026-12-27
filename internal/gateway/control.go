@@ -25,6 +25,8 @@ func (g *Gateway) ControlHandler() http.Handler {
 			return
 		}
 		switch err := g.SetTable(t); {
+		case errors.Is(err, ErrOtherInstance):
+			answerError(w, http.StatusConflict, err.Error())
 		case errors.Is(err, ErrInvalid):
 			answerError(w, http.StatusBadRequest, err.Error())
 		case err != nil:

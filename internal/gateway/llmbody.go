@@ -160,6 +160,11 @@ type bodyReader struct {
 func (r *bodyReader) Read(p []byte) (int, error) {
 	r.b.mu.Lock()
 	defer r.b.mu.Unlock()
+	if r.sent {
+		// The transport looks once more after the last byte, when the body may be freed already. An error
+		// then would cost the connection its next request.
+		return 0, io.EOF
+	}
 	if len(r.b.b) != r.size {
 		return 0, errors.New("the body is gone")
 	}

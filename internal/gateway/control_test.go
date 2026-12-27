@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,6 +77,61 @@ func TestControl_RefusesATableItCannotListenForWith503(t *testing.T) {
 	var e *egressapi.Error
 	require.ErrorAs(t, err, &e)
 	assert.Equal(t, http.StatusServiceUnavailable, e.Status)
+}
+
+func TestControl_RefusesATableForAnotherInstanceWith409(t *testing.T) {
+	f := newFixture(t)
+	c, _ := control(t, f.gw)
+	ctx := context.Background()
+	mine, others := table("api.example.com"), table("api.example.com")
+	mine.Instance, others.Instance = testInstance, "another"
+	err := c.SetTable(ctx, others)
+	var e *egressapi.Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, http.StatusConflict, e.Status)
+	h, err := c.Health(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, egressapi.Health{Instance: testInstance}, h, "it took nothing")
+
+	require.NoError(t, c.SetTable(ctx, mine))
+	require.NoError(t, c.SetTable(ctx, table("api.example.com")), "a table that names no instance is taken by any")
+}
+
+func TestControl_AnswersAnInstanceOfItsOwnWhenGivenNone(t *testing.T) {
+	instance := func() string {
+		conf := wired(gateway.Config{Authorities: ca.NewStore(t.TempDir())})
+		conf.Instance = ""
+		gw := gateway.New(conf)
+		t.Cleanup(func() { _ = gw.Close() })
+		return gw.Health().Instance
+	}
+	first := instance()
+	assert.NotEmpty(t, first)
+	assert.NotEqual(t, first, instance())
+}
+
+func TestControl_AnswersTheHealthWhileATableIsSet(t *testing.T) {
+	setting, finish := make(chan struct{}), make(chan struct{})
+	gw := gateway.New(wired(gateway.Config{
+		Authorities: ca.NewStore(t.TempDir()),
+		Listen: func(netip.Addr) (net.Listener, error) {
+			close(setting)
+			<-finish
+			return nil, errors.New("address not available")
+		},
+	}))
+	t.Cleanup(func() { _ = gw.Close() })
+	c, _ := control(t, gw)
+	done := make(chan error, 1)
+	go func() { done <- gw.SetTable(table("api.example.com")) }()
+	<-setting
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	h, err := c.Health(ctx)
+	close(finish)
+	require.NoError(t, err)
+	assert.False(t, h.Table)
+	require.Error(t, <-done)
 }
 
 func TestControl_RefusesAFieldTheTableDoesNotHave(t *testing.T) {

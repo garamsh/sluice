@@ -26,7 +26,8 @@ const (
 	// HalfClosedTimeout when it is 0: the shortest a translator may keep such a connection (RFC 5382,
 	// REQ-5).
 	halfClosedTimeout = 4 * time.Minute
-	// maxQueries is how many DNS queries a workspace may have the gateway resolve at once.
+	// maxQueries is how many names a workspace may have the gateway resolve at once, for its DNS queries
+	// and for its connections to an address that several names were answered with.
 	maxQueries = 128
 	// reservedFiles are the file descriptors no workspace's connection takes: the control API's, the
 	// listeners' and the gateway's own files.
@@ -102,18 +103,26 @@ func (o *holding) remove(counts map[string]int, workspace string) {
 	o.total--
 }
 
-// query counts one query of workspace's, and returns what ends the query, or why it may have no more
-// now.
-func (o *holding) query(workspace string) (done func(), reason string) {
+// query counts n names resolved for workspace, all or none, and returns what ends them, or why it may
+// have no n more now.
+func (o *holding) query(workspace string, n int) (done func(), reason string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if reason := o.add(o.queries, workspace, maxQueries); reason != "" {
-		return nil, reason
+	remove := func(n int) {
+		for range n {
+			o.remove(o.queries, workspace)
+		}
+	}
+	for i := range n {
+		if reason := o.add(o.queries, workspace, maxQueries); reason != "" {
+			remove(i)
+			return nil, reason
+		}
 	}
 	return func() {
 		o.mu.Lock()
 		defer o.mu.Unlock()
-		o.remove(o.queries, workspace)
+		remove(n)
 	}, ""
 }
 

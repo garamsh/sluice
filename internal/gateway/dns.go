@@ -136,7 +136,7 @@ func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string, stri
 	if q.Qtype != dns.TypeA && q.Qtype != dns.TypeAAAA {
 		return dns.RcodeSuccess, "answered", ""
 	}
-	done, reason := g.holding.query(ws.ID)
+	done, reason := g.holding.query(ws.ID, 1)
 	if reason != "" {
 		return dns.RcodeServerFailure, "limited", reason
 	}

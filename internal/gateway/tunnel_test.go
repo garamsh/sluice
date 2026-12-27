@@ -5,12 +5,15 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -201,6 +204,98 @@ func TestTunnel_OfSeveralNamesAtAnAddressOneThatStillLeadsThereIsMeant(t *testin
 			assert.Equal(t, at(publicAddr), o.dials()[before])
 		})
 	}
+}
+
+func TestTunnel_ANameOnAnotherPortCountsAmongThoseAtAnAddress(t *testing.T) {
+	const other = "x.other.example.org"
+	o := newOnline(t, true)
+	o.resolvesTo(database, publicAddr)
+	o.resolvesTo(other, publicAddr)
+	require.NoError(t, o.gw.SetTable(table(database+":443", "*.other.example.org:5432")))
+	require.Len(t, o.ask("udp", database, dns.TypeA).Answer, 1)
+	require.Len(t, o.ask("udp", other, dns.TypeA).Answer, 1)
+	require.True(t, o.goes(publicAddr, 5432), "control: the name on this port leads to the address")
+	o.resolvesTo(other, publicAddr2)
+	assert.False(t, o.goes(publicAddr, 5432))
+	assert.Equal(t, []netip.AddrPort{netip.AddrPortFrom(publicAddr, 5432)}, o.dials())
+}
+
+// The names looked up for connections to an address count with the workspace's DNS queries.
+func TestTunnel_TheNamesAWorkspaceHasLookedUpAtOnceAreBounded(t *testing.T) {
+	const most, each = 128, 16
+	var slow atomic.Bool
+	release := make(chan struct{})
+	o := newOnline(t, true, func(c *gateway.Config) {
+		c.Resolve = func(ctx context.Context, host string) ([]netip.Addr, error) {
+			if slow.Load() && strings.HasSuffix(host, ".example.com") {
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+			return []netip.Addr{publicAddr}, nil
+		}
+	})
+	require.NoError(t, o.gw.SetTable(with(table("*.example.com:5432"), egressapi.Workspace{ID: wsB, Source: second, Hosts: []string{"*.example.net:5432"}})))
+	asks := func(from netip.Addr, name string) *dns.Msg {
+		c := &dns.Client{Net: "udp", Dialer: &net.Dialer{LocalAddr: &net.UDPAddr{IP: from.AsSlice()}}}
+		r, _, err := c.Exchange(new(dns.Msg).SetQuestion(dns.Fqdn(name), dns.TypeA), o.udpAddr())
+		require.NoError(t, err)
+		return r
+	}
+	for i := range each {
+		require.Len(t, asks(loopback, fmt.Sprintf("n%d.example.com", i)).Answer, 1)
+		require.Len(t, asks(second, fmt.Sprintf("n%d.example.net", i)).Answer, 1)
+	}
+	o.to(publicAddr, 5432)
+	queries := func() int { _, n := o.gw.Held(workspaceID); return n }
+	require.Eventually(t, func() bool { return queries() == 0 }, 5*time.Second, time.Millisecond)
+	slow.Store(true)
+	ask := func(want int) {
+		c, err := net.Dial("udp", o.udpAddr())
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = c.Close() })
+		b, err := new(dns.Msg).SetQuestion("one.example.com.", dns.TypeA).Pack()
+		require.NoError(t, err)
+		_, err = c.Write(b)
+		require.NoError(t, err)
+		require.Eventually(t, func() bool { return queries() == want }, 5*time.Second, time.Millisecond)
+	}
+	ask(1)
+	const full = most/each - 1
+	for i := range full {
+		dialFrom(t, loopback, o.addr(tcpPort))
+		require.Eventually(t, func() bool { return queries() == 1+(i+1)*each }, 5*time.Second, time.Millisecond)
+	}
+
+	closed := func(c net.Conn) bool {
+		require.NoError(t, c.SetReadDeadline(time.Now().Add(5*time.Second)))
+		_, err := c.Read(make([]byte, 1))
+		return errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)
+	}
+	assert.True(t, closed(dialFrom(t, loopback, o.addr(tcpPort))), "one more connection is closed at once")
+	assert.Equal(t, 1+full*each, queries(), "and holds no place, though some were free")
+	for n := 1 + full*each; n < most; n++ {
+		ask(n + 1)
+	}
+	assert.Empty(t, o.dials())
+	assert.Equal(t, dns.RcodeServerFailure, asks(loopback, "one.example.com").Rcode, "a query counts with them")
+	o.gw.LogLimited()
+	require.Len(t, o.limitedLines(), 1)
+	assert.Equal(t, map[string]any{tooMany: 2.0}, o.limitedLines()[0]["reasons"], "the connection and the query")
+
+	assert.Len(t, asks(second, "one.example.net").Answer, 1, "another workspace's query is answered")
+	c := dialFrom(t, second, o.addr(tcpPort))
+	_, err := io.WriteString(c, get("x"))
+	require.NoError(t, err)
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	require.NoError(t, err, "and its connection is carried")
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	_ = resp.Body.Close()
+
+	close(release)
+	require.Eventually(t, func() bool { return queries() == 0 }, 5*time.Second, time.Millisecond)
+	assert.True(t, o.goes(publicAddr, 5432), "the ones that ended leave their places")
 }
 
 // A name that internet alone admits is not remembered, so one name of hosts at its address may not be the

@@ -78,7 +78,6 @@ func TestTable_CheckRefusesAWorkspacesSocketsWhole(t *testing.T) {
 			t.Listen = netip.MustParseAddr("10.88.0.1")
 			t.Workspaces[1].Source, t.Workspaces[1].Socket = netip.MustParseAddr("10.88.0.3"), ""
 		}},
-		{"a workspace that names its proxy socket alone", func(t *egressapi.Table) { t.Workspaces[1].LLMSocket = "" }},
 		{"a workspace that names its llm socket alone", func(t *egressapi.Table) { t.Workspaces[1].Socket = "" }},
 		{"a source workspace in a table with no listen address", func(t *egressapi.Table) {
 			t.Workspaces = append(t.Workspaces, egressapi.Workspace{ID: "cccccccccccccccc", Source: netip.MustParseAddr("10.88.0.3")})
@@ -104,4 +103,27 @@ func TestTable_CheckRefusesAWorkspacesSocketsWhole(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
+}
+
+func TestTable_CheckTakesAWorkspaceWithNoLLMSocketUnlessItBindsAnLLMSecret(t *testing.T) {
+	table := socketTable()
+	table.Workspaces[1].LLMSocket = ""
+	r, err := table.Check()
+	require.NoError(t, err)
+	b, ok := r.LookupSocket("/run/garam/b/proxy.sock")
+	require.True(t, ok)
+	assert.Equal(t, "bbbbbbbbbbbbbbbb", b.ID)
+	_, ok = r.LookupSocket("")
+	assert.False(t, ok, "no workspace is at no socket")
+
+	ref := egressapi.SecretRef{Caller: "u", Name: "claude"}
+	table = socketTable()
+	table.Secrets = []egressapi.Secret{{SecretRef: ref, Hosts: []string{"api.anthropic.com"}, Sealed: sealedForm, KeyID: keyID,
+		Provider: egressapi.ProviderLLM, LLM: &egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m-a"}}}}
+	table.Workspaces[1].Bindings = []egressapi.Binding{{Placeholder: "LLM_KEY", Secret: ref}}
+	_, err = table.Check()
+	require.NoError(t, err, "control: with its LLM socket the binding checks")
+	table.Workspaces[1].LLMSocket = ""
+	_, err = table.Check()
+	assert.ErrorContains(t, err, "llmSocket")
 }

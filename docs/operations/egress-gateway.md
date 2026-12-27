@@ -15,6 +15,7 @@ Checked by reading garamsh/mvmd at commit 11342c2d6d5e33e6627001ea1cb349ca23b7ac
 - Clients
 - Call a model API with an API key
 - Run the gateway on its own
+- Run the gateway as a part of a product
 - Change a caller that sets the table itself
 - Read what the gateway did
 - Take ports 80 and 443 without the proxy
@@ -168,7 +169,7 @@ On a PC there is no hostd: garam starts `sluice` as the user's process and sets 
    curl --unix-socket ~/.local/state/egress/sock/control http://egress/v1/keys
    ```
 
-5. **Set the table,** whole, each time a bot is added or removed. A workspace names `socket` and `llmSocket`, absolute and different from every other socket's and from the control socket; it names no `source`, and the table no `listen`:
+5. **Set the table,** whole, each time a bot is added or removed. A workspace names `socket`, and `llmSocket` when it binds an `llm` secret, absolute and different from every other socket's and from the control socket; it names no `source`, and the table no `listen`:
 
    ```
    curl --unix-socket ~/.local/state/egress/sock/control -X PUT http://egress/v1/table --data-binary @- <<'EOF'
@@ -184,7 +185,7 @@ On a PC there is no hostd: garam starts `sluice` as the user's process and sets 
 
    A secret may also name `pathPrefix`, such as `"pathPrefix":"/repos/u/"`, to be put in only for the requests on its hosts whose path is under it; the seal binds it ([egress.md](../architecture/egress.md) §Where a secret is put in, [ADR 0002](../architecture/adr/0002-a-secret-is-put-in-only-for-its-hosts-and-the-paths-under-its-path-prefix-which-the-seal-binds-only-when-the-secret-names-one.md)). An `llm` secret may name one too, which the LLM listener applies to the path it sends: the one after `/llm/<secret>`, below the secret's `llm.basePath` when it states one.
 
-   It answers 204 once it has made each new socket, mode 0600, and closed the sockets of bots the table no longer holds; 400 for a table that does not check, such as a workspace with both a source and a socket or one socket alone, or a socket path the table before gave another bot; and 503 when a socket cannot be made, keeping the table it had. Private addresses, loopback, the PC's own and the networks its interfaces are in, IPv6's among them, are refused with an empty `forbidden`, which lists public ranges to refuse beside them, such as the outer address of the PC's router. A service on the PC's LAN that a bot may reach is in that workspace's `hosts` and its `internal` both, such as `"hosts":["wiki.home.arpa"],"internal":["wiki.home.arpa:443"]`.
+   It answers 204 once it has made each new socket, mode 0600, and closed the sockets of bots the table no longer holds; 400 for a table that does not check, such as a workspace with both a source and a socket or an `llmSocket` alone, or a socket path the table before gave another bot; and 503 when a socket cannot be made, keeping the table it had. Private addresses, loopback, the PC's own and the networks its interfaces are in, IPv6's among them, are refused with an empty `forbidden`, which lists public ranges to refuse beside them, such as the outer address of the PC's router. A service on the PC's LAN that a bot may reach is in that workspace's `hosts` and its `internal` both, such as `"hosts":["wiki.home.arpa"],"internal":["wiki.home.arpa:443"]`.
 6. **Give each bot its CA and its sockets.** `GET /v1/workspaces/{id}/ca` answers, in PEM, the CA of a bot that binds a secret, which the bot trusts for the hosts the gateway opens TLS for:
 
    ```
@@ -196,6 +197,41 @@ On a PC there is no hostd: garam starts `sluice` as the user's process and sets 
 **On a PC whose VPN or proxy answers names from `198.18.0.0/15`** (fake IPs), every request by name is refused, and the gateway's line says the address `is benchmarking`. Start it with `--fake-ip-range 198.18.0.0/15`, or the narrower range the tool is set to. That admits the range for the names each bot's `hosts` lists and for a token provider's and a model API's host, and for nothing else: a bot on the `internet` still reaches no other name. The gateway cannot see the address behind a fake IP, so a listed name may then lead wherever the VPN or proxy takes it, inside among other places ([ADR 0024](../architecture/adr/0024-a-flag-admits-a-fake-ip-range-for-the-destinations-a-table-names-and-for-no-other-amending-adr-0019.md)). Do not set the flag in a cluster.
 
 The gateway logs to its standard error, one line per tunnel, request and refusal as [below](#read-what-the-gateway-did), with `socket=<path>` in place of the source address.
+
+## Run the gateway as a part of a product
+
+What a program that closes boxes on a PC, such as an agent's launcher, does to have the gateway as its own part ([ADR 0027](../architecture/adr/0027-a-product-starts-the-gateway-as-a-process-of-its-own-is-the-one-writer-of-its-table-and-replaces-it-by-a-lock-on-its-state-directory.md)). `TestProduct_*` in `cmd/sluice/product_test.go` runs these steps against the gateway as a process, on Linux.
+
+1. **Carry the binary** `sluice` of a release and require `egressapi` and `sealed` at the same tag.
+2. **Give it a folder** that no box holds, mode 0700, such as `<folder>` below, and in it `keys` and a directory for each box, each mode 0700. The gateway makes `state` itself. A box's socket is `<folder>/<box>/gateway.sock`; keep the path within 103 bytes.
+3. **Ask whether a gateway runs:** `Client.Health` on `<folder>/control.sock`, for 2 seconds at most. If it answers with `version` your release, go on at step 5.
+4. **Start one:**
+
+   ```
+   sluice --control <folder>/control.sock --state <folder>/state \
+     --keys <folder>/keys --create-key --replace
+   ```
+
+   - Start it in a session of its own, so that a signal to your process group does not reach it, and with core dumps off, since it holds the secrets' values in memory.
+   - Send its standard error to a file opened for appending. A pipe breaks when your process ends, and the gateway ends at its next line.
+   - Ask for the health until it answers. If the process ends first, its last line says why. After `--replace` ends a gateway that hangs, this takes up to 15 seconds.
+5. **Set the table,** whole: no `listen`, no `workspacePrefixes`, and a workspace for each box with its `id`, `socket` and `hosts`. Seal each secret's value with `sealed` to a key of `Client.Keys`. `SetTable` returns once every socket is there; start a box after it.
+
+   ```
+   {"forbidden":[],
+    "workspaces":[
+     {"id":"brain","socket":"<folder>/brain/gateway.sock","hosts":["api.anthropic.com"]},
+     {"id":"tools","socket":"<folder>/tools/gateway.sock","hosts":["mcp.example.com"],
+      "bindings":[{"placeholder":"PLACEHOLDER_7c1e","secret":{"caller":"<body>","name":"tools-token"}}]}],
+    "secrets":[{"caller":"<body>","name":"tools-token","sealed":"...","keyId":"...","hosts":["mcp.example.com"]}]}
+   ```
+
+   An error of status 400 is a table that is wrong, and 503 one whose socket or CA could not be made, as when a box's directory is missing. Either way the table before stays, and no box of the new one is served.
+6. **Put into a box** its directory `<folder>/<box>`, read-only, and nothing else of `<folder>`. Mount the directory, not the socket: a gateway started again makes a new socket in it. For a box that binds a secret, `Client.Authority` answers the CA it trusts.
+7. **Give a box a new `id` and directory when its hosts or its secrets' hosts change.** Its CA is made for the hosts it had first, and at a host added later the gateway puts nothing in. The table before gave the old path to the old `id`, so a new `id` on it is refused.
+8. **Take a box out** by a table without it, which ends its connections and removes its socket. Delete its directory after.
+9. **Watch it.** Ask for the health every few seconds. No answer within 2 seconds, or the process ended: step 4. `table` is false: step 5, with the same table, its values sealed as before.
+10. **End it** with SIGTERM when nothing in a box needs the network any more. If your process ends without that, the gateway goes on and step 3 finds it.
 
 ## Change a caller that sets the table itself
 

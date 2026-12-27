@@ -336,3 +336,18 @@ func TestSockets_RefuseTheControlSocketsPath(t *testing.T) {
 	assert.ErrorIs(t, err, fs.ErrNotExist, "nothing is opened for a refused table")
 	require.NoError(t, gw.SetTable(socketTable(socketWorkspace(dir, wsA))), "control: a's own sockets")
 }
+
+func TestSockets_AWorkspaceWithNoLLMSocketIsServedOnItsOneSocket(t *testing.T) {
+	f := newFixture(t)
+	f.names["api.example.com"] = []netip.Addr{publicAddr}
+	dir := socketDir(t)
+	a, b := socketWorkspace(dir, wsA, "api.example.com"), socketWorkspace(dir, wsB)
+	a.LLMSocket, b.LLMSocket = "", ""
+	require.NoError(t, f.gw.SetTable(socketTable(a)))
+	require.NoError(t, f.gw.SetTable(socketTable(a, b)), "the LLM socket a leaves out is no socket b could share")
+	assert.Equal(t, http.StatusOK, connectOn(t, a.Socket, "api.example.com:443"))
+	assert.Equal(t, http.StatusForbidden, connectOn(t, b.Socket, "api.example.com:443"))
+	made, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Len(t, made, 2, "one socket each")
+}

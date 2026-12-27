@@ -81,6 +81,8 @@ type Config struct {
 	ListenSocket func(path string) (net.Listener, error)
 	// ControlSocket is the path of the control API's socket, which no workspace's socket may be.
 	ControlSocket string
+	// Version is the release the gateway is, which its health answers: "" for none.
+	Version string
 	// HTTPPort is the port of the transparent HTTP listener at the table's address, where the
 	// host's firewall sends a workspace's TCP port 80 (sluice ADR 0003): none when 0.
 	HTTPPort uint16
@@ -366,7 +368,7 @@ func (g *Gateway) dialChecked(addr string, reach core.Reach) (*dialed, error) {
 // with no listen address closes it. A connection already open goes on when the new table holds its
 // workspace and lets it go where it goes, and is ended when it does not (sluice ADR 0022).
 //
-// Each workspace known by its sockets has its two sockets opened, mode 0600 (mvmd ADR 0124 item 5): a
+// Each workspace known by its sockets has them opened, mode 0600 (mvmd ADR 0124 item 5): a
 // table opens the sockets it adds before it is taken, keeps open the ones the table before held
 // for the same workspace, and closes the ones it drops once it is taken. A socket the table before
 // gave to another workspace, or to the same workspace's other listener, is refused with
@@ -568,6 +570,9 @@ func (g *Gateway) wantSockets(rules core.Rules) (map[string]socketTag, error) {
 			continue
 		}
 		for _, t := range []socketTag{socketOf(a, false), socketOf(a, true)} {
+			if t.path == "" {
+				continue
+			}
 			if g.conf.ControlSocket != "" && t.path == filepath.Clean(g.conf.ControlSocket) {
 				return nil, fmt.Errorf("%w: workspace %s: the socket %s is the control API's", ErrInvalid, a.ID, t.path)
 			}
@@ -673,16 +678,16 @@ func (g *Gateway) Authority(id string) ([]byte, bool) {
 	return s.authorities[id].CertificatePEM(), true
 }
 
-// Health returns whether the gateway holds a table, where it listens and how many workspaces the
-// table holds.
+// Health returns the gateway's release, whether it holds a table, where it listens and how many
+// workspaces the table holds.
 func (g *Gateway) Health() egressapi.Health {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	r := g.state.Load()
 	if r == nil {
-		return egressapi.Health{}
+		return egressapi.Health{Version: g.conf.Version}
 	}
-	h := egressapi.Health{Table: true, Workspaces: r.Workspaces()}
+	h := egressapi.Health{Version: g.conf.Version, Table: true, Workspaces: r.Workspaces()}
 	if g.tcp == nil {
 		return h
 	}

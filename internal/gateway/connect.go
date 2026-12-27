@@ -69,10 +69,25 @@ var (
 	unnamedInside = refusal{http.StatusBadGateway, "the destination, which the hosts do not name, resolves only to addresses a workspace may not reach"}
 )
 
+// The refusals of a limited name's address (sluice ADR 0026), which the workspace is told as
+// insideOnly, or for a name its hosts do not name as unnamedInside.
+var (
+	limitedPort        = refusal{http.StatusForbidden, "the destination is at a limited name's address, on a port not open there"}
+	limitedUnknown     = refusal{http.StatusForbidden, "the hosts do not name the destination, and a limited name's addresses are not known"}
+	unnamedLimitedPort = refusal{http.StatusBadGateway, "the destination, which the hosts do not name, is at a limited name's address, on a port not open there"}
+	unnamedUnknown     = refusal{http.StatusBadGateway, "the hosts do not name the destination's name, and a limited name's addresses are not known"}
+)
+
+// ofUnnamed is each refusal of an address as it is for a name the workspace's hosts do not name.
+var ofUnnamed = map[refusal]refusal{unresolved: unnamed, insideOnly: unnamedInside, limitedPort: unnamedLimitedPort, limitedUnknown: unnamedUnknown}
+
 // told is the reason the workspace reads.
 func (r refusal) told() string {
-	if r == unnamed || r == unnamedInside {
+	switch r {
+	case unnamed, unnamedInside, unnamedLimitedPort, unnamedUnknown:
 		return "the destination did not resolve to an address the workspace may reach"
+	case limitedPort, limitedUnknown:
+		return insideOnly.reason
 	}
 	return r.reason
 }
@@ -229,19 +244,16 @@ func (g *Gateway) connect(c *held, host string, port uint16, st *state, ws core.
 	up, addr, needs, r := g.dial(host, port, &st.Rules, ws.Reach(host, port), ws.Names(host, port))
 	if up == nil {
 		if named(host) && !ws.NamesHost(host) {
-			switch r {
-			case unresolved:
-				r = unnamed
-			case insideOnly:
-				r = unnamedInside
+			if u, ok := ofUnnamed[r]; ok {
+				r = u
 			}
 		}
 		return nil, r
 	}
-	if !c.to(host, port, up, func(ws core.Workspace, admits func(netip.Addr, core.Reach) bool) bool {
+	if !c.to(host, port, up, func(ws core.Workspace, admits func(netip.AddrPort, core.Reach) bool) bool {
 		reach := ws.Reach(host, port)
 		// An address in the fake-IP range stays only while the table names the host.
-		return ws.Permits(host, port) && reach >= needs && admits(addr, reach) && (!g.conf.FakeIP.Contains(addr.Unmap()) || ws.Names(host, port))
+		return ws.Permits(host, port) && reach >= needs && admits(netip.AddrPortFrom(addr, port), reach) && (!g.conf.FakeIP.Contains(addr.Unmap()) || ws.Names(host, port))
 	}) {
 		_ = up.Close()
 		return nil, refusal{http.StatusForbidden, "the workspace may no longer reach the destination"}
@@ -252,7 +264,9 @@ func (g *Gateway) connect(c *held, host string, port uint16, st *state, ws core.
 // dial resolves host once, or takes the IP address it is, and connects to the first of its
 // addresses that the check admits for reach, trying the next admitted one when a connection fails.
 // It returns the address it connected to and the least reach that admits it, or nil and the refusal
-// when no admitted address answers or none is admitted. listed is whether a table names host.
+// when no admitted address answers or none is admitted. listed is whether a table names host. An
+// address a limited name closes is not admitted for core.ReachPublic, nor any that is not listed while
+// a limited name's addresses are not known.
 func (g *Gateway) dial(host string, port uint16, rules *core.Rules, reach core.Reach, listed bool) (net.Conn, netip.Addr, core.Reach, refusal) {
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
@@ -272,6 +286,12 @@ func (g *Gateway) dial(host string, port uint16, rules *core.Rules, reach core.R
 	r := insideOnly
 	for _, a := range addrs {
 		if g.checkAddress(a, networks, reach) != nil {
+			continue
+		}
+		if closed := g.limitedAt(a, port, reach, listed); closed != (refusal{}) {
+			if r == insideOnly {
+				r = closed
+			}
 			continue
 		}
 		dctx, dcancel := context.WithTimeout(ctx, dialTimeout)

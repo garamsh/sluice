@@ -13,6 +13,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,6 +21,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/garamsh/sluice/internal/core"
 )
 
 func TestPort_TakesATCPPortAndRefusesZeroAndAboveIt(t *testing.T) {
@@ -59,6 +62,25 @@ func TestFakeIPRange_TakesARangeWithinTheBenchmarkingRangeAndRefusesTheRest(t *t
 	for _, bad := range []string{"198.18.0.0", "198.18.0.0/14", "198.20.0.0/16", "10.0.0.0/8", "0.0.0.0/0", "::ffff:198.18.0.0/112", "fd00::/8", "all"} {
 		_, err := fakeIPRange(bad)
 		assert.ErrorContains(t, err, "--fake-ip-range", bad)
+	}
+}
+
+func TestAddLimitedName_TakesANameWithItsPortsOnceAndRefusesTheRest(t *testing.T) {
+	names, err := addLimitedName(nil, "WWW.example.com=80,443")
+	require.NoError(t, err)
+	names, err = addLimitedName(names, "git.example.com=22")
+	require.NoError(t, err)
+	require.Len(t, names, 2)
+	l := core.NewLimitedNames(names)
+	at := netip.MustParseAddr("93.184.215.10")
+	l.Answer("www.example.com", []netip.Addr{at}, true, time.Now())
+	for port, closed := range map[uint16]bool{80: false, 443: false, 22: true} {
+		assert.Equal(t, closed, l.Closes(at, port), port)
+	}
+	for _, bad := range []string{"", "www.example.net", "www.example.net=", "www.example.net=0", "www.example.net=65536", "www.example.net=80,",
+		"www.example.net=80, 443", "=80", "*.example.net=80", "93.184.215.10=80", "www.example.net=80=443", "www.EXAMPLE.com=80"} {
+		_, err := addLimitedName(names, bad)
+		assert.Error(t, err, bad)
 	}
 }
 

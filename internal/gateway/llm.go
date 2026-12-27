@@ -164,7 +164,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	} else {
 		req.Header.Set("X-Api-Key", string(b.Value))
 	}
-	bound := func(ws core.Workspace, _ func(netip.Addr, core.Reach) bool) bool {
+	bound := func(ws core.Workspace, _ func(netip.AddrPort, core.Reach) bool) bool {
 		now, ok := ws.LLMBinding(name)
 		return ok && now.Secret == b.Secret && now.Hosts[0] == to
 	}

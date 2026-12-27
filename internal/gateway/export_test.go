@@ -42,3 +42,12 @@ func (g *Gateway) LogLimited() { g.logEveryLimited() }
 func (g *Gateway) TakeTurn(ctx context.Context, id string, size int, read func()) bool {
 	return g.turnsFor(size).take(ctx, id, read)
 }
+
+// BeforeDial has g call do before its next dials. It is called before a connection is made.
+func (g *Gateway) BeforeDial(do func()) {
+	dial := g.conf.Dial
+	g.conf.Dial = func(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+		do()
+		return dial(ctx, to)
+	}
+}

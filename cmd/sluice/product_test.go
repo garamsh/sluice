@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -25,10 +26,25 @@ import (
 // This file starts sluice as a product on a PC does (sluice ADR 0027): a process of its own, its
 // folder in the product's, its table over the control socket.
 
-// sluiceEnv has a run of this test binary be sluice, with the arguments it is given.
-const sluiceEnv = "SLUICE_TEST_BE_SLUICE"
+// sluiceEnv has a run of this test binary be sluice, with the arguments it is given, and roleEnv one
+// of roles.
+const (
+	sluiceEnv = "SLUICE_TEST_BE_SLUICE"
+	roleEnv   = "SLUICE_TEST_ROLE"
+)
+
+// roles are what a run of this test binary may be beside sluice, by name: the processes a test puts
+// in namespaces of their own.
+var roles = map[string]func() error{}
 
 func TestMain(m *testing.M) {
+	if role, ok := roles[os.Getenv(roleEnv)]; ok {
+		if err := role(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if os.Getenv(sluiceEnv) != "" {
 		version = os.Getenv(sluiceEnv)
 		main()

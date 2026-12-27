@@ -108,3 +108,28 @@ func TestRecords_ARefusedAddressIsRecordedOnceAMinuteAndSomeOfOneDestination(t *
 	r.Refuse(to, many[:1], at.Add(2*time.Minute))
 	assert.Equal(t, 2+16+1, count(), "and another's beside them")
 }
+
+func TestRecords_TheBoundOfRefusedAddressesHoldsForTimesOutOfOrder(t *testing.T) {
+	r := NewLedger("e", nil)
+	at := time.Date(2026, 12, 27, 10, 0, 5, 0, time.UTC)
+	to := RefusedAddress{Workspace: "w", Host: "nas.example", Port: 443}
+	var many []netip.Addr
+	for i := range 40 {
+		many = append(many, netip.AddrFrom4([4]byte{10, 1, 0, byte(i)}))
+	}
+	for range 20 {
+		r.Refuse(to, many, at)
+		r.Refuse(to, many, at.Add(time.Minute))
+	}
+	assert.Len(t, r.After("e", 0).Records, 2*16, "16 for each of the two minutes, however they alternate")
+}
+
+func TestLedger_KeepsNoRefusedAddressOfAnEarlierMinute(t *testing.T) {
+	r := NewLedger("e", nil)
+	at := time.Date(2026, 12, 27, 10, 0, 5, 0, time.UTC)
+	for i := range 100 {
+		to := RefusedAddress{Workspace: "w", Host: "nas.example", Port: uint16(i + 1)}
+		r.Refuse(to, []netip.Addr{netip.MustParseAddr("10.9.0.6")}, at.Add(time.Duration(i)*time.Minute))
+	}
+	assert.Len(t, r.refused, 1)
+}

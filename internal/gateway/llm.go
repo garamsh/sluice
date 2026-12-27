@@ -186,7 +186,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	held.freeSent()
 	if err != nil {
 		if d, ok := errors.AsType[*core.AddressRefusal](err); ok {
-			g.ledger.Refuse(core.RefusedAddress{Workspace: ws.ID, Secret: b.Secret, Host: to.Name(), Port: to.Port()}, d.NotSet, now)
+			g.ledger.Refuse(core.RefusedAddress{Workspace: ws.ID, Secret: b.Secret, Host: to.Name(), Port: to.Port()}, d.NotSet, g.conf.Now())
 		}
 		var attrs []any
 		if runs {

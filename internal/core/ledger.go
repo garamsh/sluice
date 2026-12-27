@@ -85,9 +85,10 @@ type Ledger struct {
 	// whose seal failed to open that were recorded, until they open or no workspace binds them.
 	uses   map[useKey]*SecretUse
 	lacked map[Use]string
-	// refused holds the refused addresses recorded in the minute under way or, until the next one is
-	// refused, an earlier one: each as recorded but for At, which is its minute.
-	refused map[RefusedAddress]struct{}
+	// refused holds the refused addresses recorded in the minute from refusedSince, by destination: a
+	// RefusedAddress of no Address and no At. The first one refused after that minute starts another.
+	refused      map[RefusedAddress]map[netip.Addr]struct{}
+	refusedSince time.Time
 	// sink, when not nil, is handed each record as it is numbered.
 	sink Sink
 }
@@ -108,7 +109,7 @@ func NewEpoch() string {
 // NewLedger returns a Ledger that holds nothing under epoch, handing each record it numbers to
 // sink; a nil sink is none.
 func NewLedger(epoch string, sink Sink) *Ledger {
-	return &Ledger{epoch: epoch, uses: map[useKey]*SecretUse{}, lacked: map[Use]string{}, refused: map[RefusedAddress]struct{}{}, sink: sink}
+	return &Ledger{epoch: epoch, uses: map[useKey]*SecretUse{}, lacked: map[Use]string{}, refused: map[RefusedAddress]map[netip.Addr]struct{}{}, sink: sink}
 }
 
 // Epoch returns the ledger's epoch.
@@ -147,34 +148,35 @@ func (r *Ledger) Use(u Use, host string, now time.Time) {
 }
 
 // Refuse records each of addrs as one that is not set for to's Host and Port, which refused to's
-// Workspace a connection at now: once a minute, and at most maxRefused of one destination.
+// Workspace a connection at now: once a minute, and at most maxRefused of one destination in it. A now
+// before the minute under way, as of two calls that come out of order, is counted in that minute.
 func (r *Ledger) Refuse(to RefusedAddress, addrs []netip.Addr, now time.Time) {
 	if len(addrs) == 0 {
 		return
 	}
+	to.Address, to.At = netip.Addr{}, time.Time{}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	to.At = now.UTC().Truncate(time.Minute)
-	n := 0
-	for k := range r.refused {
-		if !k.At.Equal(to.At) {
-			delete(r.refused, k)
-			continue
-		}
-		if k.Address = to.Address; k == to {
-			n++
-		}
+	if now.Sub(r.refusedSince) >= time.Minute {
+		r.refusedSince = now
+		r.refused = map[RefusedAddress]map[netip.Addr]struct{}{}
+	}
+	known := r.refused[to]
+	if known == nil {
+		known = map[netip.Addr]struct{}{}
+		r.refused[to] = known
 	}
 	for _, a := range addrs {
-		k := to
-		k.Address = plainV4(a)
-		if _, known := r.refused[k]; known || n == maxRefused {
+		if len(known) == maxRefused {
+			return
+		}
+		a = plainV4(a)
+		if _, ok := known[a]; ok {
 			continue
 		}
-		r.refused[k] = struct{}{}
-		n++
-		rec := k
-		rec.At = now.UTC()
+		known[a] = struct{}{}
+		rec := to
+		rec.Address, rec.At = a, now.UTC()
 		r.addLocked(Record{RefusedAddress: &rec})
 	}
 }

@@ -276,7 +276,7 @@ A name in `internal`, and the host of an `llm` secret, may be at any private add
 | addresses or prefixes | those in the list |
 | `[]` | none, as `wiki.home.arpa`: for a name that is public now |
 
-- A public address is connected to whatever the list holds. A private one is also one on a network of the gateway's host or in `forbidden`.
+- A public address is connected to whatever the list holds. A private one is also one on a network of the gateway's host or in `forbidden`. A NAT64 prefix in public space other than `64:ff9b::/96` counts as public: put it in `forbidden` for a list to hold its addresses.
 - A key is written as its entry of `internal` is, and an entry is an address or a prefix such as `192.168.1.0/24`, 256 at most. A key `internal` does not hold, or a list with anything else, is refused with 400.
 - In Go, a nil `Secret.Addresses` is no field and an empty one is `[]`. A key of `InternalAddresses` with a nil list is `[]`.
 - A connection refused for it is answered 403 by the proxy and 502 by the LLM listener, with `the destination resolves only to internal addresses that are not set for it`. `GET /v1/records` then holds the address, once a minute while it is asked for:

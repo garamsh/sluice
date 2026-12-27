@@ -156,6 +156,56 @@ func TestAddresses_AModelAPIIsReachedOnlyAtOneSetForItsSecret(t *testing.T) {
 	}
 }
 
+func TestAddresses_AModelAPIsRefusalIsRecordedAtTheTimeOfTheRefusal(t *testing.T) {
+	const host = "api.anthropic.com"
+	f := newFixture(t)
+	f.names[host] = addrs(otherAddr)
+	tb := llmTable(egressapi.LLMAnthropic)
+	tb.Secrets[0].Addresses = []string{setAddr}
+	require.NoError(t, f.gw.SetTable(tb))
+	began := time.Date(2026, 12, 27, 10, 0, 30, 0, time.UTC)
+	f.setNow(began)
+
+	f.mu.Lock()
+	addr := f.llmListeners[0].Addr().String()
+	f.mu.Unlock()
+	send, w := io.Pipe()
+	req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/llm/claude/v1/messages", send)
+	require.NoError(t, err)
+	req.Header.Set("X-Api-Key", llmPlaceholder)
+	// The body is sent once the gateway reads it, which is after the request began there.
+	req.Header.Set("Expect", "100-continue")
+	tr := &http.Transport{ExpectContinueTimeout: time.Minute}
+	t.Cleanup(tr.CloseIdleConnections)
+	answered := make(chan int, 1)
+	go func() {
+		resp, err := tr.RoundTrip(req)
+		if err != nil {
+			answered <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		answered <- resp.StatusCode
+	}()
+	_, err = io.WriteString(w, `{"model":"m-a",`)
+	require.NoError(t, err)
+	refused := began.Add(time.Minute)
+	f.setNow(refused)
+	_, err = io.WriteString(w, `"messages":[]}`)
+	require.NoError(t, err)
+	require.NoError(t, w.Close())
+	require.Equal(t, http.StatusBadGateway, <-answered)
+	f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
+
+	var at []time.Time
+	for _, r := range readRecords(t, f.gw, "", 0).Records {
+		if r.RefusedAddress != nil {
+			at = append(at, r.RefusedAddress.At)
+		}
+	}
+	assert.Equal(t, []time.Time{refused}, at, "one record for two refusals in the minute, whenever each request began")
+}
+
 func TestAddresses_DNSAnswersOnlyTheOnesSetOnSomePort(t *testing.T) {
 	for name, tt := range answers {
 		t.Run(name, func(t *testing.T) {

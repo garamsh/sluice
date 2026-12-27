@@ -46,6 +46,10 @@ line of `tooling/nfpm/go.mod`. A tag `vX` with `egressapi/vX`, `sealed/vX` and `
 same commit releases the binaries for Linux and macOS, the Linux packages and the container image
 (`.github/workflows/release.yml`). The `.rpm` and Arch packages and SHA256SUMS
 are signed with the project's OpenPGP key, `sluice.asc` in the release, whose
-fingerprint garam.sh shows (`make sign-release`).
+fingerprint garam.sh shows (`make sign-release`). SHA256SUMS and the image are
+signed with cosign, keyless, by the release workflow. Check the image of a tag
+after `v0.1.0-dev.12`, the first that is signed, by its digest:
+
+    cosign verify --certificate-identity https://github.com/garamsh/sluice/.github/workflows/release.yml@refs/tags/<tag> --certificate-oidc-issuer https://token.actions.githubusercontent.com registry.garam.sh/sluice@<digest>
 
 No license is granted yet. All rights reserved.

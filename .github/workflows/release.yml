@@ -2,7 +2,8 @@ name: release
 
 # A pushed tag v* builds the release assets with `make release`, publishes them to the release store
 # under <prefix>/<tag>/ of an S3-compatible bucket, at the address RELEASES_PUBLIC_URL serves, and
-# pushes the container image <IMAGE_REPOSITORY>:<tag> for linux/amd64 and linux/arm64.
+# pushes the container image <IMAGE_REPOSITORY>:<tag> for linux/amd64 and linux/arm64, signed by its
+# digest.
 # workflow_dispatch repeats a run for a tag that already exists. The store, the registry, their
 # addresses and the secrets that write to them are settings (the env block below), and no step names
 # a vendor. The secrets are the environment `releases`'s, which only a v* tag deploys to
@@ -35,7 +36,8 @@ name: release
 #
 # A tag publishes once. A run for a tag whose SHA256SUMS is published compares the new build's,
 # signed, with it: if they agree it uploads, signs and attests nothing more, and if they differ it
-# fails.
+# fails. The image is held to the same: a tag whose image is in the registry is compared by its digest,
+# and pushed and signed only for what an earlier run left out.
 #
 # Moved by (every pin below): Dependabot (.github/dependabot.yml) proposes the bump of each action
 # SHA. The cosign version is moved by the PM, when an advisory is published for it and at each Go
@@ -189,6 +191,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: releases
+    outputs:
+      # The digest of the image at the tag in the registry, empty when none was pushed.
+      digest: ${{ steps.image.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -217,30 +222,107 @@ jobs:
           docker run --rm sluice-check --help
           docker buildx rm sluice-check
 
-      # Without the registry's secrets a pre-release builds the image and pushes nothing, with a
-      # notice; a release fails.
-      - name: Build and push the image
+      # Two builds of one commit give one digest: every file of the image is dated at the commit, and
+      # BuildKit's own provenance and SBOM, which hold the time of the build, are left out. So the image
+      # is built before anything is pushed, and one that is at the tag already must be this one: it is
+      # not pushed again, and another fails the run and is left as it is. A registry that gives no
+      # answer about the tag fails it too. Without the registry's secrets a pre-release builds the image
+      # and pushes nothing, with a notice; a release fails.
+      - name: Build the image, and push it unless the tag holds it
+        id: image
         env:
           REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
           REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
         run: |
           docker buildx version
           docker buildx create --use --name sluice
-          push=--push
+          ref="$IMAGE_REPOSITORY:$TAG"
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
+          build() {
+            docker buildx build --platform linux/amd64,linux/arm64 --file packaging/image/Dockerfile \
+              --provenance=false --sbom=false --tag "$ref" --metadata-file image.json \
+              --output "type=image,push=$1,rewrite-timestamp=true" .
+            digest=$(jq -r '."containerimage.digest"' image.json)
+            printf '%s' "$digest" | grep -Eq '^sha256:[0-9a-f]{64}$' \
+              || { echo "release: the image has no digest: $digest" >&2; exit 1; }
+          }
+          build false
+          built=$digest
           if [ -z "$REGISTRY_USERNAME" ] || [ -z "$REGISTRY_PASSWORD" ]; then
             case "$TAG" in
               *-*) ;;
               *) echo "release: the environment releases lacks the secrets REGISTRY_USERNAME and REGISTRY_PASSWORD, and $TAG is not a pre-release" >&2; exit 1 ;;
             esac
             echo "::notice::image: the secrets REGISTRY_USERNAME and REGISTRY_PASSWORD are not set, so the image of the pre-release $TAG is built and not pushed"
-            push=
-          else
-            printf '%s' "$REGISTRY_PASSWORD" | docker login "${IMAGE_REPOSITORY%%/*}" --username "$REGISTRY_USERNAME" --password-stdin
+            exit 0
           fi
-          docker buildx build --platform linux/amd64,linux/arm64 --file packaging/image/Dockerfile \
-            --tag "$IMAGE_REPOSITORY:$TAG" --metadata-file image.json $push .
-          digest=$(jq -r '."containerimage.digest"' image.json)
-          echo "image: $IMAGE_REPOSITORY:$TAG is $digest" | tee -a "$GITHUB_STEP_SUMMARY"
+          printf '%s' "$REGISTRY_PASSWORD" | docker login "${IMAGE_REPOSITORY%%/*}" --username "$REGISTRY_USERNAME" --password-stdin
+          if docker buildx imagetools inspect "$ref" --format '{{json .Manifest.Digest}}' >published.json 2>published.err; then
+            published=$(jq -r . published.json)
+            if [ "$published" != "$built" ]; then
+              echo "release: $ref is $published in the registry and this build is $built" >&2
+              exit 1
+            fi
+            echo "release: $ref is published already and this build agrees with it; nothing to push"
+          elif grep -Fq "$ref: not found" published.err; then
+            build true
+            if [ "$digest" != "$built" ]; then
+              echo "release: pushed $ref at $digest, and this run built $built before" >&2
+              exit 1
+            fi
+          else
+            cat published.err >&2
+            exit 1
+          fi
+          echo "digest=$built" >>"$GITHUB_OUTPUT"
+          echo "image: $ref is $built" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # cosign signs the image by its digest, keyless through this workflow's OIDC identity, as it signs
+  # SHA256SUMS; the signature is put beside the image in the registry. This job alone may ask for that
+  # identity for the image, and it builds nothing. It runs on every run of a tag, so a run that stopped
+  # before the signature is finished by the next, and a digest signed already is not signed again.
+  sign-image:
+    needs: image
+    if: needs.image.outputs.digest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: releases
+    permissions:
+      id-token: write
+    env:
+      DIGEST: ${{ needs.image.outputs.digest }}
+      IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
+      ISSUER: https://token.actions.githubusercontent.com
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v3.1.6"
+
+      - name: Log in to the registry
+        env:
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: printf '%s' "$REGISTRY_PASSWORD" | docker login "${IMAGE_REPOSITORY%%/*}" --username "$REGISTRY_USERNAME" --password-stdin
+
+      # A check that fails for another reason than a missing signature signs once more, which adds a
+      # signature and takes none away.
+      - name: Sign the image
+        run: |
+          ref="$IMAGE_REPOSITORY@$DIGEST"
+          if cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$ref" >/dev/null; then
+            echo "release: $ref is signed already"
+            exit 0
+          fi
+          cosign sign --yes "$ref"
+          echo "release: signed $ref"
+
+      # What a user is told to check.
+      - name: Check the signature
+        run: |
+          ref="$IMAGE_REPOSITORY@$DIGEST"
+          cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$ref" >/dev/null
+          echo "release: $ref verifies" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # The signing key is given to this job alone, which runs only make sign-release over the built
   # assets. The environment `releases`, which only a v* tag deploys to, holds the key's secrets.

@@ -49,9 +49,9 @@ const maxNamesAsked = 16
 // goingByName returns the name of ws's hosts whose address the redirected connection c was going to, as
 // the gateway answered it to ws over DNS, and how to connect to it with its port; false when ws's hosts
 // name the address itself or no name of theirs fits it on that port. One name that fits leads where it is
-// now. Of several, one that still leads to the address is meant, and the connection goes to that address
-// and no other: which of them the program looked up cannot be told, and one that moved would take a
-// connection meant for another (sluice ADR 0029).
+// now. Of several, or for a ws on the internet, whose other names are not remembered, one that still leads
+// to the address is meant, and the connection goes to that address and no other: which name the program
+// looked up cannot be told, and one that moved would take a connection meant for another (sluice ADR 0029).
 func (g *Gateway) goingByName(c net.Conn, ws core.Workspace) (name string, port uint16, to toward, ok bool) {
 	dst, err := g.conf.OriginalDst(c)
 	if err != nil || ws.Names(dst.Addr().Unmap().String(), dst.Port()) {
@@ -59,7 +59,7 @@ func (g *Gateway) goingByName(c net.Conn, ws core.Workspace) (name string, port 
 	}
 	to.addr = dst.Addr().Unmap()
 	names := g.answered.Names(ws, to.addr, dst.Port())
-	if len(names) == 1 {
+	if len(names) == 1 && !ws.Internet {
 		return names[0], dst.Port(), to, true
 	}
 	to.alone = true

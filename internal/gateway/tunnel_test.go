@@ -203,6 +203,31 @@ func TestTunnel_OfSeveralNamesAtAnAddressOneThatStillLeadsThereIsMeant(t *testin
 	}
 }
 
+// A name that internet alone admits is not remembered, so one name of hosts at its address may not be the
+// one a program looked up.
+func TestTunnel_OnTheInternetOneNameAtAnAddressTakesNoConnectionElsewhere(t *testing.T) {
+	const partner, elsewhere = "x.partner.example.org", "db.elsewhere.example.net"
+	at := func(a netip.Addr) netip.AddrPort { return netip.AddrPortFrom(a, 5432) }
+	o := newOnline(t, true)
+	tb := table("*.partner.example.org:5432")
+	tb.Workspaces[0].Internet = true
+	require.NoError(t, o.gw.SetTable(tb))
+	o.resolvesTo(partner, publicAddr)
+	o.resolvesTo(elsewhere, publicAddr)
+	require.Len(t, o.ask("udp", partner, dns.TypeA).Answer, 1)
+	o.resolvesTo(partner, publicAddr2)
+	require.Len(t, o.ask("udp", elsewhere, dns.TypeA).Answer, 1)
+	require.True(t, o.goes(publicAddr, 5432))
+	assert.Equal(t, []netip.AddrPort{at(publicAddr)}, o.dials(), "the name of hosts has moved")
+
+	o.resolvesTo(partner, publicAddr2, publicAddr)
+	o.fixture.mu.Lock()
+	o.failDial[publicAddr] = true
+	o.fixture.mu.Unlock()
+	assert.False(t, o.goes(publicAddr, 5432))
+	assert.NotContains(t, o.dials(), at(publicAddr2), "the name of hosts is at another address too")
+}
+
 func TestTunnel_AConnectionLooksUpSomeOfTheNamesAtItsAddress(t *testing.T) {
 	o := newOnline(t, true)
 	require.NoError(t, o.gw.SetTable(table("*.example.com:5432")))

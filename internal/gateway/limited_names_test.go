@@ -41,6 +41,7 @@ type limitedFixture struct {
 	at     map[string][]netip.Addr
 	fails  map[string]error
 	known  []bool
+	waits  []time.Duration
 }
 
 // LimitedName records what the gateway says of the name's addresses.
@@ -65,7 +66,13 @@ func newLimited(t *testing.T, at []netip.Addr, ports ...uint16) *limitedFixture 
 	l := &limitedFixture{tick: make(chan time.Time), fails: map[string]error{}}
 	l.leadsTo(at...)
 	l.online = newOnline(t, true, func(c *gateway.Config) {
-		c.LimitedNames, c.LimitedTick = []core.LimitedName{n}, l.tick
+		c.LimitedNames = []core.LimitedName{n}
+		c.LimitedWait = func(d time.Duration) <-chan time.Time {
+			l.siteMu.Lock()
+			defer l.siteMu.Unlock()
+			l.waits = append(l.waits, d)
+			return l.tick
+		}
 		c.Metrics = limitedMetrics{metrics.New(nil), l}
 		c.LookupLimited = func(_ context.Context, network, name string) ([]netip.Addr, error) {
 			l.siteMu.Lock()
@@ -119,6 +126,13 @@ func (l *limitedFixture) says() bool {
 	l.siteMu.Lock()
 	defer l.siteMu.Unlock()
 	return l.known[len(l.known)-1]
+}
+
+// waiting is how long the gateway waits before its next lookup.
+func (l *limitedFixture) waiting() time.Duration {
+	l.siteMu.Lock()
+	defer l.siteMu.Unlock()
+	return l.waits[len(l.waits)-1]
 }
 
 // portOf is the port each of ways and byAddress leaves on.
@@ -218,6 +232,7 @@ func TestLimitedName_RefusesWhatNoHostsNameWhileItsAddressesAreNotKnown(t *testi
 	reached := func(want bool, when string) {
 		t.Helper()
 		assert.Equal(t, want, l.says(), "the metric, %s", when)
+		assert.Equal(t, map[bool]time.Duration{true: 30 * time.Second, false: 5 * time.Second}[want], l.waiting(), "the next lookup, %s", when)
 		for what, way := range l.everyWay(publicAddr2) {
 			assert.Equal(t, want, way(), "%s: %s", when, what)
 		}
@@ -259,6 +274,32 @@ func TestLimitedName_RefusesWhatNoHostsNameWhileItsAddressesAreNotKnown(t *testi
 		}
 	}
 	assert.Equal(t, []string{"unknown", "unknown", "found", "failed", "unknown", "found"}, outcomes, "one line for each change")
+}
+
+// A hosts file that lists a name with an IPv4 address alone has the resolver answer for IPv6 with a
+// *net.AddrError, as an AAAA record that is an IPv4 address does.
+func TestLimitedName_IsFoundWithAnAddressOfOneFamilyAlone(t *testing.T) {
+	for name, tt := range map[string]struct {
+		at    netip.Addr
+		other string
+	}{"IPv4": {publicAddr, "ip6"}, "IPv6": {publicAddr6, "ip4"}} {
+		for what, err := range map[string]error{
+			"a hosts file": &net.AddrError{Err: "no suitable address found", Addr: siteName},
+			"DNS":          &net.DNSError{Err: "no such host", Name: siteName, IsNotFound: true},
+		} {
+			t.Run(name+" in "+what, func(t *testing.T) {
+				l := newLimited(t, nil, 443)
+				require.NoError(t, l.gw.SetTable(onlineTable()))
+				require.False(t, l.says(), "control: not found before")
+				l.leadsTo(tt.at)
+				l.fail(err, tt.other)
+				l.look()
+				assert.True(t, l.says())
+				assert.True(t, l.byAddress(publicAddr2)["transparent TCP"](), "the internet is open")
+				assert.False(t, l.byAddress(tt.at)["transparent TCP"](), "and the address closed")
+			})
+		}
+	}
 }
 
 func TestLimitedName_FollowsItsAddressAndKeepsTheOneBeforeForAnHour(t *testing.T) {
@@ -391,7 +432,13 @@ func TestDefaultLookupLimited_AsksForOneFamilyAndSaysWhenTheNameHasNoAddress(t *
 		mu.Lock()
 		asked[r.Question[0].Name+" "+dns.TypeToString[r.Question[0].Qtype]] = true
 		mu.Unlock()
-		_ = w.WriteMsg(new(dns.Msg).SetRcode(r, dns.RcodeNameError))
+		reply := new(dns.Msg).SetReply(r)
+		if r.Question[0].Name == "absent." {
+			reply.Rcode = dns.RcodeNameError
+		} else if r.Question[0].Qtype == dns.TypeAAAA {
+			reply.Answer = []dns.RR{&dns.AAAA{Hdr: dns.RR_Header{Name: r.Question[0].Name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET}, AAAA: net.ParseIP("93.184.215.10")}}
+		}
+		_ = w.WriteMsg(reply)
 	})}
 	go func() { _ = srv.ActivateAndServe() }()
 	t.Cleanup(func() { _ = pc.Close() })
@@ -405,7 +452,10 @@ func TestDefaultLookupLimited_AsksForOneFamilyAndSaysWhenTheNameHasNoAddress(t *
 		require.ErrorAs(t, err, &d)
 		assert.True(t, d.IsNotFound)
 	}
+	_, err = gateway.DefaultLookupLimited(t.Context(), "ip6", "mapped.example.com")
+	var a *net.AddrError
+	assert.ErrorAs(t, err, &a, "addresses of the other family alone")
 	mu.Lock()
 	defer mu.Unlock()
-	assert.ElementsMatch(t, []string{"absent. A", "absent. AAAA"}, slices.Collect(maps.Keys(asked)))
+	assert.ElementsMatch(t, []string{"absent. A", "absent. AAAA", "mapped.example.com. AAAA"}, slices.Collect(maps.Keys(asked)))
 }

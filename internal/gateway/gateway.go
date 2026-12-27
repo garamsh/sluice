@@ -47,11 +47,12 @@ type Config struct {
 	// LimitedNames are the names whose addresses are reached on the ports each lists alone (sluice ADR
 	// 0026): none when empty.
 	LimitedNames []core.LimitedName
-	// LookupLimited returns a limited name's addresses of network, "ip4" or "ip6", and an error that is a
-	// *net.DNSError with IsNotFound when it has none: DefaultLookupLimited, the host's resolvers.
+	// LookupLimited returns a limited name's addresses of network, "ip4" or "ip6", and the
+	// error net.Resolver's LookupNetIP gives when it has none: DefaultLookupLimited, the host's resolvers.
 	LookupLimited func(ctx context.Context, network, name string) ([]netip.Addr, error)
-	// LimitedTick is when the gateway looks the limited names up again: every 30 seconds when nil.
-	LimitedTick <-chan time.Time
+	// LimitedWait returns a channel that says when the wait before a limited name's next lookup is over:
+	// time.After.
+	LimitedWait func(time.Duration) <-chan time.Time
 	// Dial connects to the address the gateway checked: DefaultDial, admitting FakeIP.
 	Dial func(ctx context.Context, to netip.AddrPort) (net.Conn, error)
 	// HostAddrs returns the host's own addresses, which no destination may resolve to, each with the
@@ -241,6 +242,9 @@ func New(conf Config) *Gateway {
 	}
 	if conf.LookupLimited == nil {
 		conf.LookupLimited = DefaultLookupLimited
+	}
+	if conf.LimitedWait == nil {
+		conf.LimitedWait = time.After
 	}
 	if conf.Dial == nil {
 		conf.Dial = dialAdmitting(conf.FakeIP)

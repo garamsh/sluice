@@ -407,8 +407,8 @@ func (g *Gateway) binds(h *held, was core.Workspace, bs ...core.Binding) bool {
 	return ok && ws.Sandbox == was.Sandbox && ws.Principal == was.Principal && !slices.ContainsFunc(bs, func(b core.Binding) bool { return !ws.Binds(b) })
 }
 
-// admits reports whether st's own ranges, and the limited names, admit a, an address the check admitted for a connection
-// when it was made. The host's addresses are not a table's, so they are left out. Whether the fake-IP
+// admits reports whether st's own ranges, and the limited names, admit a, an address the check
+// admitted for a connection when it was made. The host's addresses are not a table's, so they are left out. Whether the fake-IP
 // range is open to the connection's host was decided then, and a workspace's right asks it again.
 func (g *Gateway) admits(st *state, a netip.AddrPort, reach core.Reach) bool {
 	n := st.Networks(nil)
@@ -439,7 +439,7 @@ func (g *Gateway) endRevoked(st *state, why, whyOwn string) {
 		h.end(why)
 	}
 	for _, d := range dials {
-		g.conf.Log.Warn("egress ended", "outcome", "ended", "address", d.addr.String(), "reason", whyOwn)
+		g.conf.Log.Warn("egress ended", "outcome", "ended", "address", d.addr.Addr().String(), "reason", whyOwn)
 		_ = d.Close()
 	}
 }

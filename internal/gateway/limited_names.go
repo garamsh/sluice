@@ -11,15 +11,15 @@ import (
 	"github.com/garamsh/sluice/internal/core"
 )
 
-// The gateway looks each limited name up at its start and every limitedEvery after, so that the
+// The gateway looks each limited name up at its start and again and again after, so that the
 // addresses it leads to now, and led to lately, are reached on the ports it lists alone (sluice ADR
 // 0026). It resolves through the host's resolvers, as it does a destination.
 
 const (
-	// limitedEvery is how often the gateway looks the limited names up.
+	// limitedEvery is how long after a lookup the gateway looks a limited name up again, and
+	// limitedRetry how long while its addresses are not known.
 	limitedEvery = 30 * time.Second
-	// limitedLookupTimeout bounds each lookup.
-	limitedLookupTimeout = 10 * time.Second
+	limitedRetry = 5 * time.Second
 )
 
 // DefaultLookupLimited returns name's addresses of network from the host's resolvers. The name is
@@ -42,33 +42,26 @@ func (g *Gateway) limitedAt(a netip.Addr, port uint16, reach core.Reach, listed 
 	return refusal{}
 }
 
-// followLimitedNames looks the limited names up now and at each tick until the gateway is closed,
-// each on its own, so that a slow one holds up no other.
+// followLimitedNames looks each limited name up now and again until the gateway is closed, each on its
+// own, so that a slow one holds up no other.
 func (g *Gateway) followLimitedNames() {
-	if len(g.conf.LimitedNames) == 0 {
-		return
-	}
-	tick := g.conf.LimitedTick
-	if tick == nil {
-		t := time.NewTicker(limitedEvery)
-		tick = t.C
-		context.AfterFunc(g.ctx, t.Stop)
-	}
-	g.conns.Go(func() {
-		said := make([]string, len(g.conf.LimitedNames))
-		for {
-			var round sync.WaitGroup
-			for i, n := range g.conf.LimitedNames {
-				round.Go(func() { said[i] = g.findLimited(n.Name(), said[i]) })
+	for _, n := range g.conf.LimitedNames {
+		g.conns.Go(func() {
+			said := ""
+			for {
+				said = g.findLimited(n.Name(), said)
+				wait := limitedEvery
+				if said == "unknown" {
+					wait = limitedRetry
+				}
+				select {
+				case <-g.ctx.Done():
+					return
+				case <-g.conf.LimitedWait(wait):
+				}
 			}
-			round.Wait()
-			select {
-			case <-g.ctx.Done():
-				return
-			case <-tick:
-			}
-		}
-	})
+		})
+	}
 }
 
 // findLimited looks name up, ends the connections its new addresses close, and logs what changed
@@ -123,7 +116,7 @@ func (g *Gateway) findLimited(name, said string) string {
 // lookupLimited returns name's addresses, of IPv4 and IPv6, and an error when either was not
 // answered: a family the name has no address of is answered.
 func (g *Gateway) lookupLimited(name string) ([]netip.Addr, error) {
-	ctx, cancel := context.WithTimeout(g.ctx, limitedLookupTimeout)
+	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
 	networks := [...]string{"ip4", "ip6"}
 	var found [len(networks)][]netip.Addr
@@ -132,11 +125,22 @@ func (g *Gateway) lookupLimited(name string) ([]netip.Addr, error) {
 	for i, network := range networks {
 		both.Go(func() {
 			found[i], errs[i] = g.conf.LookupLimited(ctx, network, name)
-			if d, ok := errors.AsType[*net.DNSError](errs[i]); ok && d.IsNotFound {
+			if noAddress(errs[i]) {
 				errs[i] = nil
 			}
 		})
 	}
 	both.Wait()
 	return append(found[0], found[1]...), errors.Join(errs[:]...)
+}
+
+// noAddress reports whether err, a lookup's of one family, answers that the name has no address of it.
+// The resolver says so with a *net.AddrError when it was given addresses of the other family alone, as
+// by a hosts file that lists the name with an IPv4 address.
+func noAddress(err error) bool {
+	if d, ok := errors.AsType[*net.DNSError](err); ok {
+		return d.IsNotFound
+	}
+	_, ok := errors.AsType[*net.AddrError](err)
+	return ok
 }

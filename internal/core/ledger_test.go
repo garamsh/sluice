@@ -124,6 +124,16 @@ func TestRecords_TheBoundOfRefusedAddressesHoldsForTimesOutOfOrder(t *testing.T)
 	assert.Len(t, r.After("e", 0).Records, 2*16, "16 for each of the two minutes, however they alternate")
 }
 
+func TestRecords_ARefusedDestinationThatIsAnAddressIsOneHoweverItIsWritten(t *testing.T) {
+	r := NewLedger("e", nil)
+	at := time.Date(2026, 12, 27, 10, 0, 5, 0, time.UTC)
+	for _, host := range []string{"10.9.0.6", "::ffff:10.9.0.6", "::ffff:a09:6", "::ffff:10.9.0.6%z1", "::ffff:10.9.0.6%z2"} {
+		r.Refuse(RefusedAddress{Workspace: "w", Host: host, Port: 443}, []netip.Addr{netip.MustParseAddr(host)}, at)
+	}
+	require.Len(t, r.After("e", 0).Records, 1)
+	assert.Equal(t, "10.9.0.6", r.After("e", 0).Records[0].RefusedAddress.Host)
+}
+
 func TestLedger_KeepsNoRefusedAddressOfAnEarlierMinute(t *testing.T) {
 	r := NewLedger("e", nil)
 	at := time.Date(2026, 12, 27, 10, 0, 5, 0, time.UTC)

@@ -20,6 +20,7 @@ Checked by reading garamsh/mvmd at commit 11342c2d6d5e33e6627001ea1cb349ca23b7ac
 - Set the addresses of an internal name
 - Read what the gateway did
 - Take ports 80 and 443 without the proxy
+- Reach a database or a device with no proxy
 - Give a workspace the internet
 - Show the token broker the cluster's SVID
 
@@ -244,7 +245,7 @@ What such a program, a desktop app or a node agent, changes when it takes the re
 
 1. **Give `workspacePrefixes`** when any workspace has a `source`: every prefix a workspace's address may be in, on this host and on the others. Take those prefixes out of `forbidden`. A table whose workspaces all have sockets leaves the field out.
 2. **Keep in `forbidden` the other ranges** of the network the gateway stands in, such as a cluster's Service, Pod and node ranges. A public range there needs an entry; a private one is refused with or without it. The networks the host's interfaces are in are refused with nothing listed. List the public addresses that lead to the host and are on none of its interfaces: the one a one-to-one NAT gives it, as a cloud's virtual machine has, and the outer address of the router it is behind. Leave out an address that a `--limited-name` leads to: `forbidden` closes every port of an address, the ones the flag lists too ([below](#give-a-workspace-the-internet)).
-3. **List each private service a workspace reaches** in that workspace's `internal`, as `<name>:<port>` with the port written, 443 too, and no `*.`. Name the same destination in its `hosts`: `internal` alone opens nothing, and neither does a wildcard in `hosts`. There is no list for the whole table. Where you know a service's addresses, set them ([below](#set-the-addresses-of-an-internal-name)).
+3. **List each private service a workspace reaches** in that workspace's `internal`, as `<name>:<port>`, or `<address>:<port>` for one that has no name, with the port written, 443 too, and no `*.`. Name the same destination in its `hosts`: `internal` alone opens nothing, and neither does a wildcard in `hosts`. There is no list for the whole table. Where you know a service's addresses, set them ([below](#set-the-addresses-of-an-internal-name)).
 4. **Expect no way to loopback, link-local, a cloud's metadata service, the host's own addresses or another workspace** through `internal`. A service on the gateway's own host that a workspace needs moves to another address.
 5. **Give a token provider a public address.** A GitHub App's `api` and an OAuth `tokenUrl` at a private address are refused. An `llm` secret's host may be private with nothing listed, and the workspace reaches it at the LLM listener alone.
 6. **Expect a table to end connections.** One whose workspace the new table no longer holds, or whose destination it no longer lets the workspace reach, is closed as the table is taken, a transfer under way among them. A request that waits on an open connection gets no secret the new table does not bind, or binds otherwise, and is answered 403. A table set again, or changed elsewhere, ends none ([ADR 0022](../architecture/adr/0022-a-workspace-holds-at-most-1024-connections-and-a-new-table-ends-those-it-gives-no-right-to.md)).
@@ -304,6 +305,25 @@ A program that ignores `HTTPS_PROXY` leaves through the gateway when the host's 
 
 A program that asks a resolver of its own gets an answer from the gateway when the firewall also sends the workspace's UDP and TCP 53 to it. Add `--transparent-dns-port 5353` (any port above 1024), and the gateway answers there only the names the workspace's hosts permit, with the addresses it would connect to itself; any other name is answered `REFUSED` and never looked up ([ADR 0007](../architecture/adr/0007-the-gateway-answers-a-workspaces-dns-only-for-the-names-its-hosts-permit-with-the-addresses-the-address-check-admits.md)). From the workspace, `dig example.com` answers the addresses of a permitted `example.com`, and `dig example.org` answers `status: REFUSED` when the workspace's hosts do not name it.
 
+## Reach a database or a device with no proxy
+
+A box may reach one destination on any TCP port, a private one too ([ADR 0029](../architecture/adr/0029-a-program-that-knows-no-proxy-reaches-a-named-destination-on-any-tcp-port-by-the-name-the-gateway-answered-or-by-its-address-amending-adr-0019-and-adr-0020.md)). Name it in the workspace's `hosts` with its port, by its name or, when it has none, by its address. Name it in `internal` as well when its address is private:
+
+```
+{"id":"tools","source":"10.88.0.5",
+ "hosts":["db.example.com:5432","192.168.1.20:1883"],
+ "internal":["db.example.com:5432","192.168.1.20:1883"]}
+```
+
+- **A program that knows a proxy,** or a box that has a socket and no network, sends `CONNECT db.example.com:5432` to the proxy and then speaks its own protocol. A WebSocket goes the same way.
+- **A program that knows none,** as a database driver, connects as it always does. The host's firewall sends the workspace's port 53 to the DNS listener and its other TCP ports to `--transparent-tcp-port`, as in [the next section](#give-a-workspace-the-internet), whose rules are the same. `internet` is not needed.
+- **The program has to look the name up through the gateway.** An address it kept from before the gateway was started again, or has from elsewhere, is refused until it does, unless `hosts` names the address. So is one that several names of `hosts` were answered with on that port, when none of them leads there any more.
+- **Write a private destination in one form in both lists.** With its address in `hosts` and its name in both, a connection with no proxy goes by the address, which `internal` does not hold, and is refused.
+- **On ports 80 and 443** the destination is the name in the request's `Host` or in TLS, or the address when there is none and `hosts` names it. Another protocol there goes by `CONNECT`.
+- **UDP does not leave,** and an IPv6 address is reached by `CONNECT` alone.
+
+A connection that is refused is closed with an `egress refused` line that names the address and port.
+
 ## Give a workspace the internet
 
 A workspace with `"internet":true` in the table reaches every public address over TCP on every port but 25, beside its `hosts` ([ADR 0020](../architecture/adr/0020-a-workspace-on-the-internet-reaches-every-public-address-over-tcp-but-port-25-and-a-secret-goes-only-to-a-host-its-hosts-name-amending-adr-0003-and-adr-0007.md)). Private addresses stay refused, and an `internal` destination still needs its entry in `hosts`.
@@ -336,7 +356,7 @@ A program that uses the proxy needs nothing more: `CONNECT` takes any name or ad
 
 3. Drop the workspace's IPv6 as well, which the gateway does not take and the table above, an `ip` one, does not see.
 
-The gateway asks the kernel where each redirected connection was going, checks that address and connects to it. It closes a connection on port 9000 from a workspace without `internet`, to port 25, or to an address it refuses, with an `egress refused` line that names the address and port. An `internal` destination on a port other than 80 and 443 is reached through the proxy alone.
+The gateway asks the kernel where each redirected connection was going, checks that address and connects to it. It closes a connection on port 9000 to port 25, or to an address it refuses, with an `egress refused` line that names the address and port, unless the workspace's `hosts` names the destination ([above](#reach-a-database-or-a-device-with-no-proxy)). A workspace without `internet` reaches those alone.
 
 A name its `hosts` do not hold that resolves inside is answered as one that does not exist, `NXDOMAIN` or 502; the `egress refused` line says which it was.
 

@@ -206,7 +206,7 @@ func TestTable_CheckRefusesATableWhole(t *testing.T) {
 			addresses(t, slices.Repeat([]string{"10.9.0.5"}, egressapi.MaxAddresses+1)...)
 		}},
 		{"addresses of a secret that is no llm one", func(t *egressapi.Table) { t.Secrets[0].Addresses = []string{} }},
-		{"an internal address", func(t *egressapi.Table) { t.Workspaces[0].Internal = []string{"10.96.0.10:443"} }},
+		{"an internal address with no port", func(t *egressapi.Table) { t.Workspaces[0].Internal = []string{"10.96.0.10"} }},
 		{"too many internal destinations", func(t *egressapi.Table) {
 			t.Workspaces[0].Internal = slices.Repeat([]string{"api.example.com:443"}, egressapi.MaxHosts+1)
 		}},
@@ -624,4 +624,29 @@ func TestLLM_EncodesNoBasePathKeyHeaderOrRemoteToolsItDoesNotState(t *testing.T)
 	js, err = json.Marshal(egressapi.LLM{Provider: egressapi.LLMAnthropic, BasePath: "/api", KeyHeader: egressapi.KeyHeaderAuthorization, RemoteTools: egressapi.RemoteToolsDeny, AllowedModels: []string{"m-a"}})
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"provider":"anthropic","basePath":"/api","keyHeader":"authorization","remoteTools":"deny","allowedModels":["m-a"]}`, string(js))
+}
+
+func TestTable_CheckTakesAnAddressWithItsPortInHostsAndInternalAlone(t *testing.T) {
+	for host, ok := range map[string]bool{
+		"192.0.2.7:5432": true, "10.0.0.1:443": true, "[2001:db8::7]:5432": true,
+		"192.0.2.7": false, "192.0.2.7:0": false, "192.0.2.7:05432": false, "192.0.2.07:5432": false, "192.0.2.0/24:5432": false, "*.192.0.2.7:5432": false,
+		"2001:db8::7": false, "[2001:db8:0::7]:5432": false, "[2001:DB8::7]:5432": false, "[::ffff:192.0.2.7]:5432": false, "[fe80::1%eth0]:5432": false,
+	} {
+		tb := egressapi.Table{Workspaces: []egressapi.Workspace{{ID: "a", Socket: "/run/a.sock", Hosts: []string{host}, Internal: []string{host}}}}
+		r, err := tb.Check()
+		if !ok {
+			assert.Error(t, err, host)
+			continue
+		}
+		require.NoError(t, err, host)
+		w, _ := r.LookupSocket("/run/a.sock")
+		at := netip.MustParseAddrPort(host)
+		assert.Equal(t, at.Addr(), w.Destinations[0].Addr())
+		assert.Equal(t, host, w.Destinations[0].String())
+		assert.True(t, w.Permits(at.Addr().String(), at.Port()), host)
+		assert.False(t, w.Permits(at.Addr().String(), at.Port()+1), host)
+		assert.False(t, w.Permits(at.Addr().Next().String(), at.Port()), host)
+		_, err = egressapi.ParseDestination(host)
+		assert.Error(t, err, "a secret's host is a name")
+	}
 }

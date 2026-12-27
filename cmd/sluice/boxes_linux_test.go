@@ -94,7 +94,7 @@ func sh(script string, env ...string) error {
 }
 
 // beOutside is the network outside: at outsideAddr, over TLS, a server that answers each request with
-// the headers it received.
+// the headers it received, and at realtimePath speaks a WebSocket.
 func beOutside() error {
 	in := bufio.NewReader(os.Stdin)
 	if _, err := in.ReadString('\n'); err != nil { // its link is there
@@ -110,6 +110,10 @@ func beOutside() error {
 	dir := os.Getenv("DIR")
 	go func() {
 		_ = http.ServeTLS(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == realtimePath {
+				beRealtime(w, r)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(r.Header)
 		}), filepath.Join(dir, "outside.pem"), filepath.Join(dir, "outside-key.pem"))
 	}()
@@ -121,11 +125,13 @@ func beOutside() error {
 // try is one thing a box is told to do, and its answer the box's line.
 type try struct {
 	// Do is "https" or "http", a request to URL through Socket with Header; "dial", a connection to
-	// Addr of Network; or "remove", of Path.
+	// Addr of Network; "talk", one that reads the line its other end sends first, sends it Line and
+	// answers with both lines it read, a name in Addr looked up at resolver; or "remove", of Path.
 	Do                  string
 	URL, Socket         string
 	Header              http.Header
 	Network, Addr, Path string
+	Line                string
 }
 
 type answer struct {
@@ -139,8 +145,13 @@ func beBox() error {
 	if err := sh(setBox); err != nil {
 		return err
 	}
+	return obey(os.Stdin)
+}
+
+// obey does what each line of r says.
+func obey(r io.Reader) error {
 	fmt.Println("ready")
-	in := json.NewDecoder(os.Stdin)
+	in := json.NewDecoder(r)
 	for {
 		var t try
 		if err := in.Decode(&t); err != nil {
@@ -164,6 +175,8 @@ func (t try) run() (answer, error) {
 			_ = c.Close()
 		}
 		return answer{}, err
+	case "talk":
+		return t.talk()
 	case "remove":
 		return answer{}, os.Remove(t.Path)
 	}
@@ -263,6 +276,7 @@ func inNamespaces(t *testing.T) bool {
 	}
 	out, err := spawn(os.Args[0], "-test.run=^"+t.Name()+"$", "-test.v").CombinedOutput()
 	require.NoError(t, err, "%s", out)
+	t.Logf("%s", out)
 	require.Contains(t, string(out), "--- PASS: "+t.Name(), "the test ran in its namespaces")
 	return false
 }
@@ -293,10 +307,10 @@ func writeCertificates(t *testing.T, dir string) {
 	write("outside-key.pem", "PRIVATE KEY", der)
 }
 
-func TestProduct_ABrainReachesItsModelThroughItsBoxAndAnotherBoxGetsNowhereItWasNotLet(t *testing.T) {
-	if !inNamespaces(t) {
-		return
-	}
+// outsideOf starts the network outside, with sluice's network linked to it, and returns the directory a
+// box's processes read and the product whose folder is in it.
+func outsideOf(t *testing.T) (string, *product) {
+	t.Helper()
 	// A file system of these namespaces, which a box may mount read-only.
 	dir, err := os.MkdirTemp("", "slb")
 	require.NoError(t, err)
@@ -315,6 +329,14 @@ func TestProduct_ABrainReachesItsModelThroughItsBoxAndAnotherBoxGetsNowhereItWas
 	_, err = io.WriteString(outside.in, "\n")
 	require.NoError(t, err)
 	outside.ready()
+	return dir, p
+}
+
+func TestProduct_ABrainReachesItsModelThroughItsBoxAndAnotherBoxGetsNowhereItWasNotLet(t *testing.T) {
+	if !inNamespaces(t) {
+		return
+	}
+	dir, p := outsideOf(t)
 
 	// The product: sluice, which trusts the root as it would the host's, and a table of two boxes.
 	// The resolver is Go's own, as in a release, which is built without cgo.

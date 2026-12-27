@@ -149,12 +149,16 @@ func (r *Ledger) Use(u Use, host string, now time.Time) {
 
 // Refuse records each of addrs as one that is not set for to's Host and Port, which refused to's
 // Workspace a connection at now: once a minute, and at most maxRefused of one destination in it. A now
-// before the minute under way, as of two calls that come out of order, is counted in that minute.
+// before the minute under way, as of two calls that come out of order, is counted in that minute. A Host
+// that is an IP address is recorded in one form, however the request wrote it.
 func (r *Ledger) Refuse(to RefusedAddress, addrs []netip.Addr, now time.Time) {
 	if len(addrs) == 0 {
 		return
 	}
 	to.Address, to.At = netip.Addr{}, time.Time{}
+	if a, err := netip.ParseAddr(to.Host); err == nil {
+		to.Host = plain(a).String()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if now.Sub(r.refusedSince) >= time.Minute {

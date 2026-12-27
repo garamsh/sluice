@@ -160,6 +160,7 @@ func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string, stri
 	}
 	ports, admitted := ws.InternalPorts(rec.host), false
 	refused := map[uint16][]netip.Addr{}
+	var given []netip.Addr
 	for _, a := range addrs {
 		if !g.answers(a, networks, ws, rec.host, ports, refused) {
 			continue
@@ -177,9 +178,13 @@ func (g *Gateway) answerDNS(req, reply *dns.Msg, rec *record) (int, string, stri
 		default:
 			continue
 		}
+		given = append(given, a)
 		if len(reply.Answer) == maxDNSAnswers {
 			break
 		}
+	}
+	if len(given) > 0 && ws.NamesHost(rec.host) {
+		g.answered.Add(ws.ID, rec.host, given)
 	}
 	switch {
 	case len(reply.Answer) > 0:

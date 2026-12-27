@@ -99,8 +99,7 @@ type Config struct {
 	// firewall sends a workspace's TCP port 443: none when 0.
 	TLSPort uint16
 	// TCPPort is the port of the transparent TCP listener at the table's address, where the host's
-	// firewall redirects the other TCP ports of a workspace on the internet (sluice ADR 0020): none
-	// when 0.
+	// firewall redirects a workspace's other TCP ports (sluice ADR 0020, 0029): none when 0.
 	TCPPort uint16
 	// OriginalDst returns where a redirected connection was going: DefaultOriginalDst.
 	OriginalDst func(net.Conn) (netip.AddrPort, error)
@@ -204,6 +203,8 @@ type Gateway struct {
 	checkAddress func(netip.Addr, core.Networks, core.Reach) error
 	// limitedNames are Config.LimitedNames and where they lead.
 	limitedNames *core.LimitedNames
+	// answered is which name each workspace was answered an address for.
+	answered *core.Answered
 	// wide holds the host's interface prefixes that networks logged as too wide.
 	wide sync.Map
 	// nonces are the latest DPoP-Nonce of each origin, for the proofs of bound tokens.
@@ -327,7 +328,7 @@ func New(conf Config) *Gateway {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &Gateway{conf: conf, ctx: ctx, cancel: cancel, meter: core.NewMeter(), cas: core.NewCAs(conf.Authorities, time.Now),
-		ledger: conf.Ledger, metrics: conf.Metrics, checkAddress: core.CheckAddress, limitedNames: core.NewLimitedNames(conf.LimitedNames), sockets: map[string]openSocket{}, holding: holding, turns: newTurns(), smallTurns: newTurns(), limits: limitedLog{m: map[string]*limitedCount{}}}
+		ledger: conf.Ledger, metrics: conf.Metrics, checkAddress: core.CheckAddress, limitedNames: core.NewLimitedNames(conf.LimitedNames), answered: core.NewAnswered(), sockets: map[string]openSocket{}, holding: holding, turns: newTurns(), smallTurns: newTurns(), limits: limitedLog{m: map[string]*limitedCount{}}}
 	if conf.Dialer != nil {
 		conf.Dialer.gw.Store(g)
 	}
@@ -371,7 +372,7 @@ func (g *Gateway) dialChecked(addr string, to provider) (*dialed, error) {
 	if !ok {
 		return nil, &core.AddressRefusal{Reason: "no workspace binds the secret any more"}
 	}
-	up, r, refused := g.dial(host, port, &st.Rules, way{to.reach, set, true})
+	up, r, refused := g.dial(host, port, &st.Rules, way{to.reach, set, true, toward{}})
 	if up == nil {
 		return nil, &core.AddressRefusal{Reason: r.reason, NotSet: refused}
 	}
@@ -511,6 +512,7 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 	}
 	g.ledger.Seals(g.conf.Now(), lacking)
 	g.secrets.Forget(rules)
+	g.answered.Keep(rules)
 	// The table is taken already; a CA a removal leaves behind is removed by the next start's first
 	// table.
 	for id, err := range g.cas.Take(authorities) {

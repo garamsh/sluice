@@ -1,6 +1,7 @@
 package core
 
 import (
+	"net/netip"
 	"testing"
 	"time"
 
@@ -79,4 +80,56 @@ func TestLedger_HandsEachRecordToItsSinkAsItIsNumbered(t *testing.T) {
 	assert.NotNil(t, sink.records[1].LLMUsage)
 	assert.NotNil(t, sink.records[2].SealFailure)
 	assert.Equal(t, r.After("e1", 0).Records, sink.records, "the sink is handed what the host reads")
+}
+
+func TestRecords_ARefusedAddressIsRecordedOnceAMinuteAndSomeOfOneDestination(t *testing.T) {
+	r := NewLedger("e", nil)
+	at := time.Date(2026, 12, 27, 10, 0, 5, 0, time.UTC)
+	to := RefusedAddress{Workspace: "w", Host: "nas.example", Port: 443}
+	a := netip.MustParseAddr("10.9.0.6")
+	count := func() int { return len(r.After("e", 0).Records) }
+
+	r.Refuse(to, []netip.Addr{a, netip.MustParseAddr("64:ff9b::a09:6")}, at)
+	r.Refuse(to, []netip.Addr{a}, at.Add(50*time.Second))
+	require.Equal(t, 1, count(), "the IPv4 address inside an IPv6 one is the IPv4 one")
+	want := to
+	want.Address, want.At = a, at
+	assert.Equal(t, &want, r.After("e", 0).Records[0].RefusedAddress)
+	r.Refuse(to, []netip.Addr{a}, at.Add(time.Minute))
+	require.Equal(t, 2, count(), "once more in the next minute")
+
+	var many []netip.Addr
+	for i := range 40 {
+		many = append(many, netip.AddrFrom4([4]byte{10, 1, 0, byte(i)}))
+	}
+	r.Refuse(to, many, at.Add(2*time.Minute))
+	assert.Equal(t, 2+16, count(), "a minute holds 16 of one destination")
+	to.Port = 8443
+	r.Refuse(to, many[:1], at.Add(2*time.Minute))
+	assert.Equal(t, 2+16+1, count(), "and another's beside them")
+}
+
+func TestRecords_TheBoundOfRefusedAddressesHoldsForTimesOutOfOrder(t *testing.T) {
+	r := NewLedger("e", nil)
+	at := time.Date(2026, 12, 27, 10, 0, 5, 0, time.UTC)
+	to := RefusedAddress{Workspace: "w", Host: "nas.example", Port: 443}
+	var many []netip.Addr
+	for i := range 40 {
+		many = append(many, netip.AddrFrom4([4]byte{10, 1, 0, byte(i)}))
+	}
+	for range 20 {
+		r.Refuse(to, many, at)
+		r.Refuse(to, many, at.Add(time.Minute))
+	}
+	assert.Len(t, r.After("e", 0).Records, 2*16, "16 for each of the two minutes, however they alternate")
+}
+
+func TestLedger_KeepsNoRefusedAddressOfAnEarlierMinute(t *testing.T) {
+	r := NewLedger("e", nil)
+	at := time.Date(2026, 12, 27, 10, 0, 5, 0, time.UTC)
+	for i := range 100 {
+		to := RefusedAddress{Workspace: "w", Host: "nas.example", Port: uint16(i + 1)}
+		r.Refuse(to, []netip.Addr{netip.MustParseAddr("10.9.0.6")}, at.Add(time.Duration(i)*time.Minute))
+	}
+	assert.Len(t, r.refused, 1)
 }

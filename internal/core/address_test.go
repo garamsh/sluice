@@ -193,14 +193,14 @@ func TestWorkspace_ReachesInsideOnlyWhereItsInternalAndItsHostsNameTheSameDestin
 		Internal:     []core.Destination{d("tools.example", false, 443), d("a.example.org", false, 443), d("unnamed.example", false, 443), d("listed.example", false, 8443)},
 	}
 	assert.Equal(t, core.ReachInternal, w.Reach("tools.example", 443))
-	assert.Equal(t, core.ReachInternal, w.ReachOfName("tools.example"))
+	assert.Equal(t, []uint16{443}, w.InternalPorts("tools.example"))
 	for name, port := range map[string]uint16{
 		"a.example.org":   443, // named by a wildcard alone
 		"unnamed.example": 443,
 		"listed.example":  443, // on another port
 	} {
 		assert.Equal(t, core.ReachPublic, w.Reach(name, port), name)
-		assert.Equal(t, core.ReachPublic, w.ReachOfName(name), name)
+		assert.Empty(t, w.InternalPorts(name), name)
 	}
 	assert.Equal(t, core.ReachPublic, w.Reach("tools.example", 80))
 }

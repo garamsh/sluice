@@ -103,6 +103,9 @@ type LLM struct {
 	AllowedModels []string
 
 	DeniesRemoteTools bool
+
+	// Addresses are the addresses set for the secret's host.
+	Addresses Addresses
 }
 
 // Allows reports whether model is one l allows.

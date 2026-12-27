@@ -3,6 +3,7 @@ package gateway_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/garamsh/sluice/internal/gateway"
 )
 
 // listOf returns a JSON list of n times item, after first.
@@ -144,4 +147,28 @@ func TestLLM_RefusesABodyThatIsNotUTF8(t *testing.T) {
 		}
 	}
 	assert.Len(t, u.sent(), 1)
+}
+
+// The transport looks at a request's body once more after the last byte, and keeps the connection for
+// the next request only when it finds the end there.
+func TestLLM_ABodyThatIsFreedEndsWhereItWasReadWholeAndFailsWhereItWasNot(t *testing.T) {
+	const sent = "the body"
+	whole, free := gateway.SentBody(sent)
+	p := make([]byte, len(sent))
+	n, _ := whole.Read(p)
+	require.Equal(t, sent, string(p[:n]))
+	free()
+	n, err := whole.Read(p)
+	assert.Zero(t, n)
+	assert.Equal(t, io.EOF, err)
+
+	part, free := gateway.SentBody(sent)
+	n, err = part.Read(p[:3])
+	require.NoError(t, err)
+	require.Equal(t, 3, n)
+	free()
+	n, err = part.Read(p)
+	assert.Zero(t, n)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, io.EOF, "a body cut short does not look like a whole one")
 }

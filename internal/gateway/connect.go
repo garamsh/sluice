@@ -3,6 +3,7 @@ package gateway
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -68,6 +69,10 @@ var (
 	unnamed       = refusal{http.StatusBadGateway, "the destination, which the hosts do not name, did not resolve"}
 	unnamedInside = refusal{http.StatusBadGateway, "the destination, which the hosts do not name, resolves only to addresses a workspace may not reach"}
 )
+
+// notSet is the refusal of a destination whose every admissible address is one not set for it (sluice ADR
+// 0028). The name is one the workspace's hosts name, or its model API's, so the workspace is told.
+var notSet = refusal{http.StatusForbidden, "the destination resolves only to internal addresses that are not set for it"}
 
 // The refusals of a limited name's address (sluice ADR 0026), which the workspace is told as
 // insideOnly, or for a name its hosts do not name as unnamedInside.
@@ -241,8 +246,9 @@ const established = "HTTP/1.1 200 Connection established\r\n\r\n"
 // connect connects c's workspace ws, which may ask for host and port, to them as dial does, and c
 // ends when a table no longer lets it go there.
 func (g *Gateway) connect(c *held, host string, port uint16, st *state, ws core.Workspace) (net.Conn, refusal) {
-	up, addr, needs, r := g.dial(host, port, &st.Rules, ws.Reach(host, port), ws.Names(host, port))
+	up, r, refused := g.dial(host, port, &st.Rules, way{ws.Reach(host, port), ws.AddressesOf(host, port), ws.Names(host, port)})
 	if up == nil {
+		g.ledger.Refuse(core.RefusedAddress{Workspace: ws.ID, Host: host, Port: port}, refused, g.conf.Now())
 		if named(host) && !ws.NamesHost(host) {
 			if u, ok := ofUnnamed[r]; ok {
 				r = u
@@ -250,45 +256,69 @@ func (g *Gateway) connect(c *held, host string, port uint16, st *state, ws core.
 		}
 		return nil, r
 	}
-	if !c.to(host, port, up, func(ws core.Workspace, admits func(netip.AddrPort, core.Reach) bool) bool {
-		reach := ws.Reach(host, port)
+	at := up.at
+	if !c.to(host, port, up.Conn, func(ws core.Workspace, admits func(reached, core.Reach, core.Addresses) bool) bool {
 		// An address in the fake-IP range stays only while the table names the host.
-		return ws.Permits(host, port) && reach >= needs && admits(netip.AddrPortFrom(addr, port), reach) && (!g.conf.FakeIP.Contains(addr.Unmap()) || ws.Names(host, port))
+		return ws.Permits(host, port) && admits(at, ws.Reach(host, port), ws.AddressesOf(host, port)) && (!g.conf.FakeIP.Contains(at.addr.Addr().Unmap()) || ws.Names(host, port))
 	}) {
 		_ = up.Close()
 		return nil, refusal{http.StatusForbidden, "the workspace may no longer reach the destination"}
 	}
-	return up, refusal{}
+	return up.Conn, refusal{}
+}
+
+// way is how far a destination may lead, the addresses set for it, and whether a table names it.
+type way struct {
+	reach  core.Reach
+	set    core.Addresses
+	listed bool
+}
+
+// reached is an address the gateway connected to, and the least reach that admits it.
+type reached struct {
+	addr  netip.AddrPort
+	needs core.Reach
+}
+
+// connected is a connection dial made.
+type connected struct {
+	net.Conn
+	at reached
 }
 
 // dial resolves host once, or takes the IP address it is, and connects to the first of its
-// addresses that the check admits for reach, trying the next admitted one when a connection fails.
-// It returns the address it connected to and the least reach that admits it, or nil and the refusal
-// when no admitted address answers or none is admitted. listed is whether a table names host. An
+// addresses that the check admits by w, trying the next admitted one when a connection fails, never
+// resolving again. It returns nil and the refusal when no admitted address answers or none is admitted,
+// and with notSet the addresses that are not set for host. An
 // address a limited name closes is not admitted for core.ReachPublic, nor any that is not listed while
 // a limited name's addresses are not known.
-func (g *Gateway) dial(host string, port uint16, rules *core.Rules, reach core.Reach, listed bool) (net.Conn, netip.Addr, core.Reach, refusal) {
+func (g *Gateway) dial(host string, port uint16, rules *core.Rules, w way) (*connected, refusal, []netip.Addr) {
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
 	var addrs []netip.Addr
 	if a, err := netip.ParseAddr(host); err == nil {
 		addrs = []netip.Addr{a}
 	} else if addrs, err = g.conf.Resolve(ctx, host); err != nil || len(addrs) == 0 {
-		return nil, netip.Addr{}, 0, unresolved
+		return nil, unresolved, nil
 	}
 	networks, err := g.networks(rules)
 	if err != nil {
-		return nil, netip.Addr{}, 0, refusal{http.StatusServiceUnavailable, "the host's own addresses could not be read"}
+		return nil, refusal{http.StatusServiceUnavailable, "the host's own addresses could not be read"}, nil
 	}
-	if listed && named(host) {
+	networks.Set = w.set
+	if w.listed && named(host) {
 		networks.FakeIP = g.conf.FakeIP
 	}
 	r := insideOnly
+	var refused []netip.Addr
 	for _, a := range addrs {
-		if g.checkAddress(a, networks, reach) != nil {
+		if err := g.checkAddress(a, networks, w.reach); err != nil {
+			if errors.Is(err, core.ErrNotSet) {
+				refused = append(refused, a)
+			}
 			continue
 		}
-		if closed := g.limitedAt(a, port, reach, listed); closed != (refusal{}) {
+		if closed := g.limitedAt(a, port, w.reach, w.listed); closed != (refusal{}) {
 			if r == insideOnly {
 				r = closed
 			}
@@ -302,11 +332,14 @@ func (g *Gateway) dial(host string, port uint16, rules *core.Rules, reach core.R
 			if g.checkAddress(a, networks, core.ReachPublic) != nil {
 				needs = core.ReachInternal
 			}
-			return up, a, needs, refusal{}
+			return &connected{up, reached{netip.AddrPortFrom(a, port), needs}}, refusal{}, nil
 		}
 		r = refusal{http.StatusBadGateway, "the destination did not answer"}
 	}
-	return nil, netip.Addr{}, 0, r
+	if r == insideOnly && len(refused) > 0 {
+		return nil, notSet, refused
+	}
+	return nil, r, nil
 }
 
 // tunnel copies bytes both ways until each side has ended, and returns how many went to the

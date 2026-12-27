@@ -508,9 +508,9 @@ func TestSetTable_ClosesTheModelAPIsConnectionsThatWaitForARequest(t *testing.T)
 }
 
 func TestLLMClient_KeepsAWaitingConnectionForABoundedTime(t *testing.T) {
-	for _, c := range []*http.Client{gateway.LLMClient(gateway.NewDialer(), nil), gateway.TokenClient(gateway.NewDialer(), nil)} {
-		tr, ok := c.Transport.(*http.Transport)
-		require.True(t, ok)
+	token, ok := gateway.TokenClient(gateway.NewDialer(), nil).Transport.(*http.Transport)
+	require.True(t, ok)
+	for _, tr := range []*http.Transport{gateway.ModelAPITransport(gateway.LLMClient(gateway.NewDialer(), nil)), token} {
 		assert.Positive(t, tr.IdleConnTimeout)
 		assert.Positive(t, tr.MaxIdleConns)
 	}

@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"net"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,21 +29,23 @@ func NewDialer() *Dialer { return &Dialer{} }
 // DialContext connects to addr, a host and port, through the address check of the gateway the
 // Dialer was given to, at a public address alone. A refusal is a *core.AddressRefusal with its reason.
 func (d *Dialer) DialContext(_ context.Context, _, addr string) (net.Conn, error) {
-	return d.dial(addr, core.ReachPublic)
+	return d.dial(addr, provider{reach: core.ReachPublic})
 }
 
-// dialModelAPI is DialContext for the LLM listener's client, whose model API may be at an internal
-// address (sluice ADR 0019).
-func (d *Dialer) dialModelAPI(_ context.Context, _, addr string) (net.Conn, error) {
-	return d.dial(addr, core.ReachInternal)
+// dialModelAPI returns DialContext for the LLM listener's client and the model API of secret, which may
+// be at an internal address (sluice ADR 0019) that is set for it. The zero secret has none set.
+func (d *Dialer) dialModelAPI(secret core.SecretRef) dialFunc {
+	return func(_ context.Context, _, addr string) (net.Conn, error) {
+		return d.dial(addr, provider{core.ReachInternal, secret})
+	}
 }
 
-func (d *Dialer) dial(addr string, reach core.Reach) (net.Conn, error) {
+func (d *Dialer) dial(addr string, to provider) (net.Conn, error) {
 	g := d.gw.Load()
 	if g == nil {
 		return nil, &core.AddressRefusal{Reason: "the gateway holds no table"}
 	}
-	c, err := g.dialChecked(addr, reach)
+	c, err := g.dialChecked(addr, to)
 	if err != nil {
 		return nil, err
 	}
@@ -54,7 +57,7 @@ func (d *Dialer) dial(addr string, reach core.Reach) (net.Conn, error) {
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // A client of a token provider or a model API keeps a connection for its next request for
-// idleProvider, and at most maxIdleProvider of them.
+// idleProvider, and at most maxIdleProvider of them, for a model API those of each secret.
 const (
 	idleProvider    = 90 * time.Second
 	maxIdleProvider = 32
@@ -80,11 +83,50 @@ func TokenClient(d *Dialer, roots *x509.CertPool) *http.Client {
 	return &http.Client{Timeout: requestTimeout, CheckRedirect: noRedirect, Transport: transport(d.DialContext, roots)}
 }
 
+// forSecret is the context's key of the core.SecretRef a request to a model API is sent for.
+type forSecret struct{}
+
+// modelAPIs sends a request to a model API over connections of its secret's own, so that one made to an
+// address set for one secret never carries a request of another at the same host.
+type modelAPIs struct {
+	dialer *Dialer
+	roots  *x509.CertPool
+	mu     sync.Mutex
+	each   map[core.SecretRef]*http.Transport
+}
+
+// of returns the transport of secret.
+func (m *modelAPIs) of(secret core.SecretRef) *http.Transport {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t := m.each[secret]
+	if t == nil {
+		t = transport(m.dialer.dialModelAPI(secret), m.roots)
+		t.ResponseHeaderTimeout = 5 * time.Minute
+		m.each[secret] = t
+	}
+	return t
+}
+
+func (m *modelAPIs) RoundTrip(r *http.Request) (*http.Response, error) {
+	secret, _ := r.Context().Value(forSecret{}).(core.SecretRef)
+	return m.of(secret).RoundTrip(r)
+}
+
+// CloseIdleConnections closes the connections no request is on, and drops every secret's transport, of
+// which the table may hold others now. A dropped one closes a connection its last request leaves.
+func (m *modelAPIs) CloseIdleConnections() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.each {
+		t.CloseIdleConnections()
+	}
+	clear(m.each)
+}
+
 // LLMClient returns the client the LLM listener sends a request on to a model API with: it dials
 // through d, at an internal address too, verifies with roots and follows no redirect. A model API's answer may stream for
 // minutes, so only its headers are bounded.
 func LLMClient(d *Dialer, roots *x509.CertPool) *http.Client {
-	t := transport(d.dialModelAPI, roots)
-	t.ResponseHeaderTimeout = 5 * time.Minute
-	return &http.Client{CheckRedirect: noRedirect, Transport: t}
+	return &http.Client{CheckRedirect: noRedirect, Transport: &modelAPIs{dialer: d, roots: roots, each: map[core.SecretRef]*http.Transport{}}}
 }

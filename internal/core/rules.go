@@ -26,18 +26,29 @@ type Rules struct {
 	// llmSockets the path of each one's proxy socket by the path of its LLM socket.
 	bySocket   map[string]Workspace
 	llmSockets map[string]string
+	// models are the model APIs of the LLM secrets the workspaces bind.
+	models map[SecretRef]ModelAPI
+}
+
+// ModelAPI is where an LLM secret's model API is: its host, and the addresses set for it.
+type ModelAPI struct {
+	Host      Destination
+	Addresses Addresses
 }
 
 // NewRules returns rules that listen at listen, the zero Addr for no TCP address, whose workspaces'
 // addresses are in workspaces, and that forbid forbidden, holding no workspace until Add gives one.
 func NewRules(listen netip.Addr, workspaces, forbidden []netip.Prefix) Rules {
 	return Rules{listen: listen, workspaces: workspaces, forbidden: forbidden, bySource: map[netip.Addr]Workspace{},
-		bySocket: map[string]Workspace{}, llmSockets: map[string]string{}}
+		bySocket: map[string]Workspace{}, llmSockets: map[string]string{}, models: map[SecretRef]ModelAPI{}}
 }
 
 // Add holds w in r: by its sockets when it names them, else by src, its source address. The
 // caller gives each workspace once, with a source or sockets no other workspace has.
 func (r Rules) Add(w Workspace, src netip.Addr) {
+	for _, b := range w.LLM {
+		r.models[b.Secret] = ModelAPI{Host: b.Hosts[0], Addresses: b.LLM.Addresses}
+	}
 	if w.Socket == "" {
 		r.bySource[src] = w
 		return
@@ -46,6 +57,12 @@ func (r Rules) Add(w Workspace, src netip.Addr) {
 	if w.LLMSocket != "" {
 		r.llmSockets[w.LLMSocket] = w.Socket
 	}
+}
+
+// ModelAPI returns the model API of the LLM secret ref, and false when no workspace binds it.
+func (r Rules) ModelAPI(ref SecretRef) (ModelAPI, bool) {
+	m, ok := r.models[ref]
+	return m, ok
 }
 
 // Listen returns the address the gateway listens on, and the zero Addr when it listens on no TCP
@@ -112,7 +129,8 @@ func (r Rules) Lookup(src netip.Addr) (Workspace, bool) {
 // Socket and LLMSocket are the paths of the workspace's sockets, empty for a workspace known by its
 // source address. Sandbox and Principal are the workspace's, the zero Sandbox and "" when it names
 // none. Internal are the destinations that may be at an internal address, each only when
-// Destinations names it exactly (sluice ADR 0019). Internet is whether it reaches every public address
+// Destinations names it exactly (sluice ADR 0019), and InternalAddresses the addresses set for one of
+// them, with nothing for one that may be at any. Internet is whether it reaches every public address
 // beside its destinations (sluice ADR 0020).
 type Workspace struct {
 	ID           string
@@ -122,10 +140,13 @@ type Workspace struct {
 	Principal    string
 	Destinations []Destination
 	Internal     []Destination
-	Internet     bool
-	Intercepted  []Destination
-	Bindings     []Binding
-	LLM          []Binding
+
+	InternalAddresses map[Destination]Addresses
+
+	Internet    bool
+	Intercepted []Destination
+	Bindings    []Binding
+	LLM         []Binding
 }
 
 // Sandbox is the Kubernetes agent-sandbox Sandbox a workspace belongs to, as the token broker is
@@ -202,15 +223,21 @@ func (w Workspace) Reach(host string, port uint16) Reach {
 	return ReachPublic
 }
 
-// ReachOfName returns the furthest Reach of name on any port, which the DNS listener answers a name
-// by, since a query names no port.
-func (w Workspace) ReachOfName(name string) Reach {
+// AddressesOf returns the addresses set for host and port, and nil when none are.
+func (w Workspace) AddressesOf(host string, port uint16) Addresses {
+	return w.InternalAddresses[NewDestination(host, false, port)]
+}
+
+// InternalPorts returns the ports name may lead w inside on, which the DNS listener answers a name by,
+// since a query names no port.
+func (w Workspace) InternalPorts(name string) []uint16 {
+	var ports []uint16
 	for _, d := range w.Internal {
-		if d.name == name && w.Reach(name, d.port) == ReachInternal {
-			return ReachInternal
+		if d.name == name && w.Reach(name, d.port) == ReachInternal && !slices.Contains(ports, d.port) {
+			ports = append(ports, d.port)
 		}
 	}
-	return ReachPublic
+	return ports
 }
 
 // PermitsName reports whether w may ask for name on some port, as the DNS listener answers a name

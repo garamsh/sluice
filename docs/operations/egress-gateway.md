@@ -17,6 +17,7 @@ Checked by reading garamsh/mvmd at commit 11342c2d6d5e33e6627001ea1cb349ca23b7ac
 - Run the gateway on its own
 - Run the gateway as a part of a product
 - Change a caller that sets the table itself
+- Set the addresses of an internal name
 - Read what the gateway did
 - Take ports 80 and 443 without the proxy
 - Give a workspace the internet
@@ -243,7 +244,7 @@ What such a program, a desktop app or a node agent, changes when it takes the re
 
 1. **Give `workspacePrefixes`** when any workspace has a `source`: every prefix a workspace's address may be in, on this host and on the others. Take those prefixes out of `forbidden`. A table whose workspaces all have sockets leaves the field out.
 2. **Keep in `forbidden` the other ranges** of the network the gateway stands in, such as a cluster's Service, Pod and node ranges. A public range there needs an entry; a private one is refused with or without it. The networks the host's interfaces are in are refused with nothing listed. List the public addresses that lead to the host and are on none of its interfaces: the one a one-to-one NAT gives it, as a cloud's virtual machine has, and the outer address of the router it is behind. Leave out an address that a `--limited-name` leads to: `forbidden` closes every port of an address, the ones the flag lists too ([below](#give-a-workspace-the-internet)).
-3. **List each private service a workspace reaches** in that workspace's `internal`, as `<name>:<port>` with the port written, 443 too, and no `*.`. Name the same destination in its `hosts`: `internal` alone opens nothing, and neither does a wildcard in `hosts`. There is no list for the whole table.
+3. **List each private service a workspace reaches** in that workspace's `internal`, as `<name>:<port>` with the port written, 443 too, and no `*.`. Name the same destination in its `hosts`: `internal` alone opens nothing, and neither does a wildcard in `hosts`. There is no list for the whole table. Where you know a service's addresses, set them ([below](#set-the-addresses-of-an-internal-name)).
 4. **Expect no way to loopback, link-local, a cloud's metadata service, the host's own addresses or another workspace** through `internal`. A service on the gateway's own host that a workspace needs moves to another address.
 5. **Give a token provider a public address.** A GitHub App's `api` and an OAuth `tokenUrl` at a private address are refused. An `llm` secret's host may be private with nothing listed, and the workspace reaches it at the LLM listener alone.
 6. **Expect a table to end connections.** One whose workspace the new table no longer holds, or whose destination it no longer lets the workspace reach, is closed as the table is taken, a transfer under way among them. A request that waits on an open connection gets no secret the new table does not bind, or binds otherwise, and is answered 403. A table set again, or changed elsewhere, ends none ([ADR 0022](../architecture/adr/0022-a-workspace-holds-at-most-1024-connections-and-a-new-table-ends-those-it-gives-no-right-to.md)).
@@ -254,6 +255,38 @@ What such a program, a desktop app or a node agent, changes when it takes the re
 9. **Keep each connection's hosts in the workspace's `hosts`,** with `internet` too: a token is put in only for a host the workspace's `hosts`, the `broker` secret's `hosts` and the broker's answer all name. For workspaces that use one connection with different hosts, give each its own secret, with a name of its own and the same `connection`. A placeholder may stand for one secret in a workspace, so a name that is both a model route and a connection is bound for neither.
 10. **Leave out `--replace`** where two gateways use one `--state` beside each other, as while a caller moves its connections from one release to the next: they go on as before [ADR 0027](../architecture/adr/0027-a-product-starts-the-gateway-as-a-process-of-its-own-is-the-one-writer-of-its-table-and-replaces-it-by-a-lock-on-its-state-directory.md), and `--replace` would end the other. A table with no `instance` is taken as before. Have a key in `--keys` before two gateways start at once: with `--create-key` and an empty directory each may make one, and a value sealed to the one that is replaced does not open.
 11. **Keep each workspace's socket out of a directory that holds `--keys` or `--state`,** directly or further below: such a table is refused with 400. A socket in a directory below `--state` is taken.
+
+## Set the addresses of an internal name
+
+A name in `internal`, and the host of an `llm` secret, may be at any private address unless the table sets which ([ADR 0028](../architecture/adr/0028-an-internal-destination-and-a-model-api-are-reached-only-at-the-addresses-set-for-them-amending-adr-0019.md)):
+
+```
+{"workspaces":[
+   {"id":"bot-a","socket":"...","llmSocket":"...",
+    "hosts":["nas.home.arpa:8443","wiki.home.arpa","any.home.arpa"],
+    "internal":["nas.home.arpa:8443","wiki.home.arpa:443","any.home.arpa:443"],
+    "internalAddresses":{"nas.home.arpa:8443":["192.168.1.20","fd12::20"],"wiki.home.arpa:443":[]}}],
+ "secrets":[
+   {"caller":"u","name":"local-llm","provider":"llm","hosts":["llm.home.arpa"],"addresses":["192.168.1.30"],"...":"..."}]}
+```
+
+| The list | Private addresses connected to |
+|---|---|
+| no key in `internalAddresses`, no `addresses` | any, as `any.home.arpa` |
+| addresses or prefixes | those in the list |
+| `[]` | none, as `wiki.home.arpa`: for a name that is public now |
+
+- A public address is connected to whatever the list holds. A private one is also one on a network of the gateway's host or in `forbidden`. A NAT64 prefix in public space other than `64:ff9b::/96` counts as public: put it in `forbidden` for a list to hold its addresses.
+- A key is written as its entry of `internal` is, and an entry is an address or a prefix such as `192.168.1.0/24`, 256 at most. A key `internal` does not hold, or a list with anything else, is refused with 400.
+- In Go, a nil `Secret.Addresses` is no field and an empty one is `[]`. A key of `InternalAddresses` with a nil list is `[]`.
+- A connection refused for it is answered 403 by the proxy and 502 by the LLM listener, with `the destination resolves only to internal addresses that are not set for it`. `GET /v1/records` then holds the address, once a minute while it is asked for:
+
+  ```
+  {"seq":7,"refusedAddress":{"workspace":"bot-a","host":"nas.home.arpa","port":8443,"address":"192.168.1.21","at":"2026-12-27T03:00:00Z"}}
+  ```
+
+  One for a model API has the `secret` too, its `caller` and `name`. To admit the address, add it to the list and set the table again.
+- A table that takes an address out ends the connections open to it. A change of `addresses` needs no new seal of the value.
 
 ## Read what the gateway did
 

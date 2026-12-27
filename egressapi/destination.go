@@ -2,6 +2,7 @@ package egressapi
 
 import (
 	"fmt"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -64,6 +65,30 @@ func parseInternal(s string) (Destination, error) {
 		return Destination{}, fmt.Errorf("%q names no port", s)
 	}
 	return d, nil
+}
+
+// MaxAddresses is the most addresses and prefixes that are set for one destination.
+const MaxAddresses = 256
+
+// parseAddresses returns the addresses and prefixes of ss, an address as the prefix of itself alone,
+// and never nil. It refuses more than MaxAddresses, one that is neither or has a zone, and a prefix
+// that is not in its masked form.
+func parseAddresses(ss []string) ([]netip.Prefix, error) {
+	if len(ss) > MaxAddresses {
+		return nil, fmt.Errorf("more than %d addresses", MaxAddresses)
+	}
+	out := make([]netip.Prefix, len(ss))
+	for i, s := range ss {
+		p, err := netip.ParsePrefix(s)
+		if a, aerr := netip.ParseAddr(s); aerr == nil && a.Zone() == "" {
+			p, err = netip.PrefixFrom(a, a.BitLen()), nil
+		}
+		if err != nil || p != p.Masked() {
+			return nil, fmt.Errorf("%q is neither an IP address with no zone nor a prefix in its masked form", s)
+		}
+		out[i] = p
+	}
+	return out, nil
 }
 
 // Matches reports whether a request for host and port goes to d: the port is d's, and host is a

@@ -73,6 +73,11 @@ type Table struct {
 // link-local, metadata, unspecified or multicast address, none of the gateway's host's own and none
 // in the table's workspacePrefixes (sluice ADR 0019).
 //
+// InternalAddresses are, by an entry of Internal as it is written there, the addresses that
+// destination may be at of those Internal opens to it, each an address or a prefix: any for an entry
+// with no key, and none for one whose list is empty. A public address is open to it either way (sluice
+// ADR 0028).
+//
 // Internet lets the workspace reach every public address over TCP beside its Hosts, on every port
 // but 25, by a name or a literal address. It opens no Internal destination and puts in no secret:
 // one goes only to a host that Hosts names as well (sluice ADR 0020).
@@ -88,10 +93,13 @@ type Workspace struct {
 	LLMSocket string     `json:"llmSocket,omitempty"`
 	Hosts     []string   `json:"hosts"`
 	Internal  []string   `json:"internal,omitempty"`
-	Internet  bool       `json:"internet,omitempty"`
-	Bindings  []Binding  `json:"bindings,omitempty"`
-	Sandbox   *Sandbox   `json:"sandbox,omitempty"`
-	Principal string     `json:"principal,omitempty"`
+
+	InternalAddresses map[string][]string `json:"internalAddresses,omitempty"`
+
+	Internet  bool      `json:"internet,omitempty"`
+	Bindings  []Binding `json:"bindings,omitempty"`
+	Sandbox   *Sandbox  `json:"sandbox,omitempty"`
+	Principal string    `json:"principal,omitempty"`
 }
 
 // Sandbox is a Kubernetes agent-sandbox Sandbox: its namespace, a DNS label; its name, a DNS
@@ -169,6 +177,8 @@ type Rules struct {
 // address, whether it reaches the internet, the destinations among them that a secret it binds may be put in for, which a CA made for it permits (mvmd ADR 0081 item 13), the
 // placeholders it binds, and apart from those the placeholders it binds to an LLM secret, which
 // only the LLM listener puts in and whose hosts are not intercepted (mvmd ADR 0111).
+// InternalAddresses holds the addresses set for a destination of Internal, never nil, and nothing for
+// one that may be at any.
 //
 // Socket and LLMSocket are the paths of the workspace's sockets, empty for a workspace known by its
 // source address. Sandbox and Principal are the workspace's, the zero Sandbox and "" when it names
@@ -181,10 +191,13 @@ type Allowed struct {
 	Principal    string
 	Destinations []Destination
 	Internal     []Destination
-	Internet     bool
-	Intercepted  []Destination
-	Bindings     []Bound
-	LLM          []Bound
+
+	InternalAddresses map[Destination][]netip.Prefix
+
+	Internet    bool
+	Intercepted []Destination
+	Bindings    []Bound
+	LLM         []Bound
 }
 
 // LLMBinding returns the binding of a's to the LLM secret of its caller named name, and false when
@@ -202,7 +215,8 @@ func (a Allowed) LLMBinding(name string) (Bound, bool) {
 // unspecified, multicast or the broadcast address, or none while a workspace names a source; a
 // prefix that is not in its masked form; a workspace whose source is in none of the
 // workspacePrefixes, or whose internal destinations are more than MaxHosts or one of them not
-// "<name>:<port>"; a workspace whose id is not a DNS label, that names
+// "<name>:<port>", or whose internalAddresses have a key that is no entry of internal or a list
+// parseAddresses refuses; a workspace whose id is not a DNS label, that names
 // neither a source address nor a proxy socket, or a source and a socket, whose source address is
 // not IPv4 or IPv6 in its own form or is unspecified or multicast, whose socket checkSocket
 // refuses, whose hosts are more than MaxHosts or one of them not a destination, or whose Sandbox or
@@ -280,6 +294,19 @@ func (t Table) Check() (Rules, error) {
 				return Rules{}, fmt.Errorf("workspaces[%d].internal[%d]: %w", i, j, err)
 			}
 			a.Internal = append(a.Internal, d)
+			if set, ok := w.InternalAddresses[s]; ok {
+				if a.InternalAddresses == nil {
+					a.InternalAddresses = make(map[Destination][]netip.Prefix, len(w.InternalAddresses))
+				}
+				if a.InternalAddresses[d], err = parseAddresses(set); err != nil {
+					return Rules{}, fmt.Errorf("workspaces[%d].internalAddresses[%q]: %w", i, s, err)
+				}
+			}
+		}
+		for s := range w.InternalAddresses {
+			if !slices.Contains(w.Internal, s) {
+				return Rules{}, fmt.Errorf("workspaces[%d].internalAddresses: %q is no entry of internal", i, s)
+			}
 		}
 		bound, err := checkBindings(w.Bindings, secrets)
 		if err != nil {

@@ -348,6 +348,26 @@ func TestSockets_RefuseADirectoryThatHoldsThePrivateKeysOrTheCAs(t *testing.T) {
 	require.NoError(t, gw.SetTable(in(below)), "nor does one below the state directory")
 }
 
+// A link that leads to itself is a directory the gateway cannot look at, for whoever runs the test.
+func TestSockets_RefuseATableWhileAPrivateDirectoryCannotBeLookedAt(t *testing.T) {
+	folder := socketDir(t)
+	keys, box := filepath.Join(folder, "keys"), filepath.Join(folder, "box")
+	require.NoError(t, os.Mkdir(box, 0o700))
+	require.NoError(t, os.Symlink(keys, keys))
+	gw := gateway.New(wired(gateway.Config{Authorities: ca.NewStore(t.TempDir()), Private: []string{keys}}))
+	t.Cleanup(func() { _ = gw.Close() })
+	socket := filepath.Join(box, "gateway.sock")
+	tb := socketTable(egressapi.Workspace{ID: wsA, Socket: socket, Hosts: []string{"api.example.com"}})
+	err := gw.SetTable(tb)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, gateway.ErrInvalid, "the table is not what is wrong")
+	assert.NoFileExists(t, socket)
+
+	require.NoError(t, os.Remove(keys))
+	require.NoError(t, os.Mkdir(keys, 0o700))
+	require.NoError(t, gw.SetTable(tb), "control: the table is taken once the directory can be looked at")
+}
+
 func TestSockets_RefuseTheControlSocketsPath(t *testing.T) {
 	dir := socketDir(t)
 	control := filepath.Join(dir, "control.sock")

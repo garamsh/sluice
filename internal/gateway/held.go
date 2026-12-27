@@ -145,8 +145,8 @@ type held struct {
 }
 
 // right reports whether ws may go on to where a connection of its goes, under a table that admits
-// an address for a reach as admits says.
-type right func(ws core.Workspace, admits func(netip.AddrPort, core.Reach) bool) bool
+// an address for a reach and the addresses set as admits says.
+type right func(ws core.Workspace, admits func(reached, core.Reach, core.Addresses) bool) bool
 
 // heldListener accepts the connections of a listener as held ones.
 type heldListener struct {
@@ -393,7 +393,7 @@ func (g *Gateway) stands(st *state, h *held) bool {
 		return true
 	}
 	ws, _, ok := st.workspaceOf(h.source, h.tag)
-	return ok && h.right(ws, func(a netip.AddrPort, reach core.Reach) bool { return g.admits(st, a, reach) })
+	return ok && h.right(ws, func(a reached, reach core.Reach, set core.Addresses) bool { return g.admits(st, a, reach, set) })
 }
 
 // binds reports whether the table the gateway holds still binds each of bs, as it is, to h's
@@ -409,11 +409,17 @@ func (g *Gateway) binds(h *held, was core.Workspace, bs ...core.Binding) bool {
 
 // admits reports whether st's own ranges, and the limited names, admit a, an address the check
 // admitted for a connection when it was made. The host's addresses are not a table's, so they are left out. Whether the fake-IP
-// range is open to the connection's host was decided then, and a workspace's right asks it again.
-func (g *Gateway) admits(st *state, a netip.AddrPort, reach core.Reach) bool {
+// range is open to the connection's host was decided then, and a workspace's right asks it again. set
+// are the addresses set for the destination now. An address that needed core.ReachInternal is held to
+// them by itself, since it may have needed it for a network of the host's.
+func (g *Gateway) admits(st *state, a reached, reach core.Reach, set core.Addresses) bool {
+	addr, port := a.addr.Addr(), a.addr.Port()
+	if a.needs == core.ReachInternal && (reach != core.ReachInternal || !set.Admit(addr) && !g.conf.FakeIP.Contains(addr.Unmap())) {
+		return false
+	}
 	n := st.Networks(nil)
-	n.FakeIP = g.conf.FakeIP
-	return g.checkAddress(a.Addr(), n, reach) == nil && g.limitedAt(a.Addr(), a.Port(), reach, true) == refusal{}
+	n.FakeIP, n.Set = g.conf.FakeIP, set
+	return g.checkAddress(addr, n, reach) == nil && g.limitedAt(addr, port, reach, true) == refusal{}
 }
 
 // endRevoked ends each connection st, the table the gateway holds, and the limited names no longer
@@ -430,7 +436,7 @@ func (g *Gateway) endRevoked(st *state, why, whyOwn string) {
 		}
 	}
 	for d := range o.dialed {
-		if !g.admits(st, d.addr, d.reach) {
+		if !g.keeps(st, d) {
 			dials = append(dials, d)
 		}
 	}
@@ -439,7 +445,7 @@ func (g *Gateway) endRevoked(st *state, why, whyOwn string) {
 		h.end(why)
 	}
 	for _, d := range dials {
-		g.conf.Log.Warn("egress ended", "outcome", "ended", "address", d.addr.Addr().String(), "reason", whyOwn)
+		g.conf.Log.Warn("egress ended", "outcome", "ended", "address", d.at.addr.Addr().String(), "reason", whyOwn)
 		_ = d.Close()
 	}
 }
@@ -448,17 +454,39 @@ func (g *Gateway) endRevoked(st *state, why, whyOwn string) {
 // may keep for the next request.
 type dialed struct {
 	net.Conn
-	o     *holding
-	addr  netip.AddrPort
-	reach core.Reach
+	o  *holding
+	at reached
+	to provider
 }
 
-// keep returns up, at addr, as a dialed one, or closes it and returns nil when the table the gateway
-// holds does not admit addr for reach.
-func (g *Gateway) keep(up net.Conn, addr netip.AddrPort, reach core.Reach) *dialed {
-	d := &dialed{Conn: up, o: g.holding, addr: addr, reach: reach}
+// provider is what a connection of the gateway's own is made to: how far it may lead and, for the
+// model API of an LLM secret, the secret, whose addresses hold.
+type provider struct {
+	reach  core.Reach
+	secret core.SecretRef
+}
+
+// addresses returns the addresses st sets for p, and false when p's secret is one no workspace binds.
+func (p provider) addresses(st *state) (core.Addresses, bool) {
+	if p.secret == (core.SecretRef{}) {
+		return nil, true
+	}
+	m, ok := st.ModelAPI(p.secret)
+	return m.Addresses, ok
+}
+
+// keeps reports whether st lets d go on.
+func (g *Gateway) keeps(st *state, d *dialed) bool {
+	set, ok := d.to.addresses(st)
+	return ok && g.admits(st, d.at, d.to.reach, set)
+}
+
+// keep returns up, a connection to to, as a dialed one, or closes it and returns nil when the table the
+// gateway holds does not admit its address.
+func (g *Gateway) keep(up *connected, to provider) *dialed {
+	d := &dialed{Conn: up.Conn, o: g.holding, at: up.at, to: to}
 	d.o.mu.Lock()
-	ok := g.admits(g.state.Load(), addr, reach)
+	ok := g.keeps(g.state.Load(), d)
 	if ok {
 		d.o.dialed[d] = struct{}{}
 	}

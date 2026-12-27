@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptrace"
-	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -164,7 +164,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	} else {
 		req.Header.Set("X-Api-Key", string(b.Value))
 	}
-	bound := func(ws core.Workspace, _ func(netip.AddrPort, core.Reach) bool) bool {
+	bound := func(ws core.Workspace, _ func(reached, core.Reach, core.Addresses) bool) bool {
 		now, ok := ws.LLMBinding(name)
 		return ok && now.Secret == b.Secret && now.Hosts[0] == to
 	}
@@ -180,11 +180,14 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	runs := runsModel(r.Method, path)
 	// A request a connection was had for may have reached the model API, answer or none.
 	var sent atomic.Bool
-	req = req.WithContext(httptrace.WithClientTrace(req.Context(),
+	req = req.WithContext(httptrace.WithClientTrace(context.WithValue(req.Context(), forSecret{}, b.Secret),
 		&httptrace.ClientTrace{GotConn: func(httptrace.GotConnInfo) { sent.Store(true) }}))
 	resp, err := g.conf.LLMClient.Do(req)
 	held.freeSent()
 	if err != nil {
+		if d, ok := errors.AsType[*core.AddressRefusal](err); ok {
+			g.ledger.Refuse(core.RefusedAddress{Workspace: ws.ID, Secret: b.Secret, Host: to.Name(), Port: to.Port()}, d.NotSet, g.conf.Now())
+		}
 		var attrs []any
 		if runs {
 			unread := sent.Load()

@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"net/netip"
+
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/core"
 )
@@ -35,11 +37,23 @@ func coreWorkspace(a egressapi.Allowed) core.Workspace {
 		Principal:    a.Principal,
 		Destinations: destinationsOf(a.Destinations),
 		Internal:     destinationsOf(a.Internal),
-		Internet:     a.Internet,
-		Intercepted:  destinationsOf(a.Intercepted),
-		Bindings:     bindingsOf(a.Bindings),
-		LLM:          bindingsOf(a.LLM),
+
+		InternalAddresses: internalAddressesOf(a.InternalAddresses),
+
+		Internet:    a.Internet,
+		Intercepted: destinationsOf(a.Intercepted),
+		Bindings:    bindingsOf(a.Bindings),
+		LLM:         bindingsOf(a.LLM),
 	}
+}
+
+// internalAddressesOf returns the inside's addresses of set, by destination.
+func internalAddressesOf(set map[egressapi.Destination][]netip.Prefix) map[core.Destination]core.Addresses {
+	out := make(map[core.Destination]core.Addresses, len(set))
+	for d, ps := range set {
+		out[core.NewDestination(d.Name(), d.Wildcard(), d.Port())] = core.NewAddresses(ps)
+	}
+	return out
 }
 
 // bindingsOf returns the inside's bindings of bs, nil for none.
@@ -80,6 +94,9 @@ func bindingOf(b egressapi.Bound) core.Binding {
 	if l := b.LLM; l != nil {
 		out.LLM = &core.LLM{Provider: l.Provider, BasePath: l.BasePath, KeyHeader: l.KeyHeader, AllowedModels: l.AllowedModels,
 			DeniesRemoteTools: l.RemoteTools == egressapi.RemoteToolsDeny}
+		if b.Addresses != nil {
+			out.LLM.Addresses = core.NewAddresses(b.Addresses)
+		}
 	}
 	return out
 }
@@ -132,6 +149,13 @@ func recordOf(r core.Record) egressapi.Record {
 	if u := r.LLMUsage; u != nil {
 		out.LLMUsage = &egressapi.LLMUsage{Workspace: u.Workspace, Secret: refOf(u.Secret), Model: u.Model, Minute: u.Minute,
 			Requests: u.Requests, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens, Refused: u.Refused, UnreadRequests: u.UnreadRequests}
+	}
+	if a := r.RefusedAddress; a != nil {
+		out.RefusedAddress = &egressapi.RefusedAddress{Workspace: a.Workspace, Host: a.Host, Port: a.Port, Address: a.Address, At: a.At}
+		if a.Secret != (core.SecretRef{}) {
+			ref := refOf(a.Secret)
+			out.RefusedAddress.Secret = &ref
+		}
 	}
 	return out
 }

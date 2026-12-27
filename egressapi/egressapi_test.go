@@ -132,6 +132,52 @@ func TestTable_CheckTakesAWorkspacesInternalDestinations(t *testing.T) {
 	assert.Empty(t, b.Internal, "and none is another workspace's")
 }
 
+// A list that is empty and one that is missing mean the opposite, and stay apart on the way to the
+// gateway.
+func TestTable_KeepsAnEmptyListOfAddressesApartFromNoneThroughJSON(t *testing.T) {
+	tb := validTable()
+	w := &tb.Workspaces[0]
+	w.Internal = []string{"api.example.com:443", "tools.example.org:8443", "nil.example.org:443", "any.example.org:443"}
+	w.InternalAddresses = map[string][]string{"api.example.com:443": {"10.9.0.5", "10.10.0.0/16", "fd12::5"}, "tools.example.org:8443": {}, "nil.example.org:443": nil}
+	llm := func(name string, addresses []string) egressapi.Secret {
+		return egressapi.Secret{SecretRef: egressapi.SecretRef{Caller: "alice", Name: name}, Hosts: []string{"llm.example.com"}, Provider: egressapi.ProviderLLM,
+			LLM: &egressapi.LLM{Provider: egressapi.LLMOpenAI, AllowedModels: []string{"m"}}, Addresses: addresses}
+	}
+	for name, addresses := range map[string][]string{"set": {"10.9.0.5"}, "empty": {}, "none": nil} {
+		s := llm(name, addresses)
+		tb.Secrets = append(tb.Secrets, s)
+		w.Bindings = append(w.Bindings, egressapi.Binding{Placeholder: "LLM-" + name, Secret: s.SecretRef})
+	}
+	b, err := json.Marshal(tb)
+	require.NoError(t, err)
+	var got egressapi.Table
+	require.NoError(t, json.Unmarshal(b, &got))
+	r, err := got.Check()
+	require.NoError(t, err)
+	a, _ := r.Lookup(w.Source)
+
+	only := []netip.Prefix{netip.MustParsePrefix("10.9.0.5/32")}
+	set := map[string][]netip.Prefix{}
+	for d, ps := range a.InternalAddresses {
+		set[d.String()] = ps
+	}
+	assert.Equal(t, map[string][]netip.Prefix{
+		"api.example.com:443":    append(slices.Clone(only), netip.MustParsePrefix("10.10.0.0/16"), netip.MustParsePrefix("fd12::5/128")),
+		"tools.example.org:8443": {}, "nil.example.org:443": {},
+	}, set, "a key with an empty list, or null, sets none, and an entry with no key is not there")
+	for name, want := range map[string][]netip.Prefix{"set": only, "empty": {}, "none": nil} {
+		llm, ok := a.LLMBinding(name)
+		require.True(t, ok)
+		assert.Equal(t, want, llm.Addresses, name)
+	}
+}
+
+// addresses sets as for an internal destination of t.
+func addresses(t *egressapi.Table, as ...string) {
+	t.Workspaces[0].Internal = []string{"api.example.com:443"}
+	t.Workspaces[0].InternalAddresses = map[string][]string{"api.example.com:443": as}
+}
+
 func TestTable_CheckRefusesATableWhole(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -149,6 +195,17 @@ func TestTable_CheckRefusesATableWhole(t *testing.T) {
 		{"no workspace prefix for a source", func(t *egressapi.Table) { t.WorkspacePrefixes = nil }},
 		{"an internal wildcard", func(t *egressapi.Table) { t.Workspaces[0].Internal = []string{"*.example.com:443"} }},
 		{"an internal destination with no port", func(t *egressapi.Table) { t.Workspaces[0].Internal = []string{"api.example.com"} }},
+		{"addresses for a destination internal does not name", func(t *egressapi.Table) {
+			t.Workspaces[0].Internal = []string{"api.example.com:443"}
+			t.Workspaces[0].InternalAddresses = map[string][]string{"api.example.com:8443": {}}
+		}},
+		{"a name among the addresses", func(t *egressapi.Table) { addresses(t, "nas.example.com") }},
+		{"an address with a zone", func(t *egressapi.Table) { addresses(t, "fd12::1%eth0") }},
+		{"a prefix not in its masked form", func(t *egressapi.Table) { addresses(t, "10.9.0.5/24") }},
+		{"more addresses than MaxAddresses", func(t *egressapi.Table) {
+			addresses(t, slices.Repeat([]string{"10.9.0.5"}, egressapi.MaxAddresses+1)...)
+		}},
+		{"addresses of a secret that is no llm one", func(t *egressapi.Table) { t.Secrets[0].Addresses = []string{} }},
 		{"an internal address", func(t *egressapi.Table) { t.Workspaces[0].Internal = []string{"10.96.0.10:443"} }},
 		{"too many internal destinations", func(t *egressapi.Table) {
 			t.Workspaces[0].Internal = slices.Repeat([]string{"api.example.com:443"}, egressapi.MaxHosts+1)

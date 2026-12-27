@@ -61,7 +61,7 @@ func run() error {
 	keyDir := flag.String("keys", gateway.DefaultKeyDir, "the directory of the private keys secrets are sealed to, one PKCS#8 PEM file each, mode 0600")
 	httpPort := flag.Uint("transparent-http-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 80; 0 opens no transparent HTTP listener")
 	tlsPort := flag.Uint("transparent-tls-port", 0, "the TCP port at the table's listen address where the host's firewall sends a workspace's port 443; 0 opens no transparent TLS listener")
-	tcpPort := flag.Uint("transparent-tcp-port", 0, "the TCP port at the table's listen address where the host's firewall redirects the other TCP ports of a workspace on the internet (sluice ADR 0020); 0 opens no transparent TCP listener, and it works on Linux alone")
+	tcpPort := flag.Uint("transparent-tcp-port", 0, "the TCP port at the table's listen address where the host's firewall redirects a workspace's other TCP ports (sluice ADR 0020, 0029); 0 opens no transparent TCP listener, and it works on Linux alone")
 	dnsPort := flag.Uint("transparent-dns-port", 0, "the port, UDP and TCP, at the table's listen address where the host's firewall sends a workspace's port 53; 0 opens no DNS listener")
 	maxConnections := flag.Int("max-connections", gateway.DefaultMaxConnections, "the connections one workspace may hold at once, at every listener together; one more is closed")
 	idleTimeout := flag.Duration("idle-timeout", gateway.DefaultIdleTimeout, "how long a workspace's connection may carry nothing before the gateway ends it")

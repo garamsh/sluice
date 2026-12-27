@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -156,7 +157,7 @@ func (g *Gateway) serve(c *held) {
 		g.refuse(c, rec, refusal{http.StatusForbidden, "the destination is not one of the workspace's hosts"})
 		return
 	}
-	up, r := g.connect(c, host, port, st, ws)
+	up, r := g.connect(c, host, port, netip.Addr{}, st, ws)
 	if up == nil {
 		g.refuse(c, rec, r)
 		return
@@ -202,7 +203,7 @@ func (g *Gateway) forward(c *held, req *http.Request, limited *io.LimitedReader,
 
 // send connects to to, which ws may ask for, and carries req there.
 func (g *Gateway) send(c *held, req *http.Request, limited *io.LimitedReader, st *state, ws core.Workspace, rec record, to destination) {
-	up, r := g.connect(c, to.host, to.port, st, ws)
+	up, r := g.connect(c, to.host, to.port, netip.Addr{}, st, ws)
 	if up == nil {
 		g.refuse(c, rec, r)
 		return
@@ -243,10 +244,10 @@ func route(u *url.URL, ws core.Workspace) (destination, bool) {
 // established is the answer to a CONNECT the gateway carries.
 const established = "HTTP/1.1 200 Connection established\r\n\r\n"
 
-// connect connects c's workspace ws, which may ask for host and port, to them as dial does, and c
-// ends when a table no longer lets it go there.
-func (g *Gateway) connect(c *held, host string, port uint16, st *state, ws core.Workspace) (net.Conn, refusal) {
-	up, r, refused := g.dial(host, port, &st.Rules, way{ws.Reach(host, port), ws.AddressesOf(host, port), ws.Names(host, port)})
+// connect connects c's workspace ws, which may ask for host and port, to them as dial does, at first
+// when host leads there, and c ends when a table no longer lets it go there.
+func (g *Gateway) connect(c *held, host string, port uint16, first netip.Addr, st *state, ws core.Workspace) (net.Conn, refusal) {
+	up, r, refused := g.dial(host, port, &st.Rules, way{ws.Reach(host, port), ws.AddressesOf(host, port), ws.Names(host, port), first})
 	if up == nil {
 		g.ledger.Refuse(core.RefusedAddress{Workspace: ws.ID, Host: host, Port: port}, refused, g.conf.Now())
 		if named(host) && !ws.NamesHost(host) {
@@ -267,11 +268,13 @@ func (g *Gateway) connect(c *held, host string, port uint16, st *state, ws core.
 	return up.Conn, refusal{}
 }
 
-// way is how far a destination may lead, the addresses set for it, and whether a table names it.
+// way is how far a destination may lead, the addresses set for it, whether a table names it, and the
+// address of it to try first, the zero Addr for none.
 type way struct {
 	reach  core.Reach
 	set    core.Addresses
 	listed bool
+	first  netip.Addr
 }
 
 // reached is an address the gateway connected to, and the least reach that admits it.
@@ -288,7 +291,7 @@ type connected struct {
 
 // dial resolves host once, or takes the IP address it is, and connects to the first of its
 // addresses that the check admits by w, trying the next admitted one when a connection fails, never
-// resolving again. It returns nil and the refusal when no admitted address answers or none is admitted,
+// resolving again. When w.first is among the addresses it is the one tried first. It returns nil and the refusal when no admitted address answers or none is admitted,
 // and with notSet the addresses that are not set for host. An
 // address a limited name closes is not admitted for core.ReachPublic, nor any that is not listed while
 // a limited name's addresses are not known.
@@ -300,6 +303,9 @@ func (g *Gateway) dial(host string, port uint16, rules *core.Rules, w way) (*con
 		addrs = []netip.Addr{a}
 	} else if addrs, err = g.conf.Resolve(ctx, host); err != nil || len(addrs) == 0 {
 		return nil, unresolved, nil
+	}
+	if i := slices.IndexFunc(addrs, func(a netip.Addr) bool { return a.Unmap() == w.first }); i > 0 {
+		addrs = slices.Concat(addrs[i:i+1], addrs[:i], addrs[i+1:])
 	}
 	networks, err := g.networks(rules)
 	if err != nil {

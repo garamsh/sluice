@@ -56,8 +56,9 @@ func (s *Answered) Add(id, name string, addrs []netip.Addr) {
 }
 
 // Names returns the names w was answered a for that w may ask for on port: those that may be at an
-// internal address first, and of either kind the one answered last first.
-func (s *Answered) Names(w Workspace, a netip.Addr, port uint16) []string {
+// internal address first, and of either kind the one answered last first. alone is whether they are one
+// name, and w was answered a for no other, on whatever port w may ask for that or on none now.
+func (s *Answered) Names(w Workspace, a netip.Addr, port uint16) (names []string, alone bool) {
 	a = plain(a)
 	type fit struct {
 		name  string
@@ -65,9 +66,14 @@ func (s *Answered) Names(w Workspace, a netip.Addr, port uint16) []string {
 		count uint64
 	}
 	var fits []fit
+	all := 0
 	s.mu.Lock()
 	for p, n := range s.at[w.ID] {
-		if p.addr == a && w.Names(p.name, port) {
+		if p.addr != a {
+			continue
+		}
+		all++
+		if w.Names(p.name, port) {
 			fits = append(fits, fit{p.name, w.Reach(p.name, port), n})
 		}
 	}
@@ -75,11 +81,11 @@ func (s *Answered) Names(w Workspace, a netip.Addr, port uint16) []string {
 	slices.SortFunc(fits, func(a, b fit) int {
 		return cmp.Or(cmp.Compare(b.reach, a.reach), cmp.Compare(b.count, a.count), cmp.Compare(a.name, b.name))
 	})
-	names := make([]string, len(fits))
+	names = make([]string, len(fits))
 	for i, f := range fits {
 		names[i] = f.name
 	}
-	return names
+	return names, all == 1 && len(names) == 1
 }
 
 // Keep forgets what was answered to a workspace that rules does not hold.

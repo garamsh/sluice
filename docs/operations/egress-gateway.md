@@ -317,7 +317,7 @@ A box may reach one destination on any TCP port, a private one too ([ADR 0029](.
 
 - **A program that knows a proxy,** or a box that has a socket and no network, sends `CONNECT db.example.com:5432` to the proxy and then speaks its own protocol. A WebSocket goes the same way.
 - **A program that knows none,** as a database driver, connects as it always does. The host's firewall sends the workspace's port 53 to the DNS listener and its other TCP ports to `--transparent-tcp-port`, as in [the next section](#give-a-workspace-the-internet), whose rules are the same. `internet` is not needed.
-- **The program has to look the name up through the gateway.** An address it kept from before the gateway was started again, or has from elsewhere, is refused until it does, unless `hosts` names the address. So is one that several names of `hosts` were answered with on that port, when none of them leads there any more.
+- **The program has to look the name up through the gateway.** An address it kept from before the gateway was started again, or has from elsewhere, is refused until it does, unless `hosts` names the address. So is one that several names of `hosts` were answered with, on whatever ports, when none that has the connection's port leads there any more.
 - **Write a private destination in one form in both lists.** With its address in `hosts` and its name in both, a connection with no proxy goes by the address, which `internal` does not hold, and is refused.
 - **On ports 80 and 443** the destination is the name in the request's `Host` or in TLS, or the address when there is none and `hosts` names it. Another protocol there goes by `CONNECT`.
 - **UDP does not leave,** and an IPv6 address is reached by `CONNECT` alone.

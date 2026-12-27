@@ -47,30 +47,37 @@ func (g *Gateway) goingTo(c net.Conn, ws core.Workspace) (host string, port uint
 const maxNamesAsked = 16
 
 // goingByName returns the name of ws's hosts whose address the redirected connection c was going to, as
-// the gateway answered it to ws over DNS, and how to connect to it with its port; false when ws's hosts
-// name the address itself or no name of theirs fits it on that port. One name that fits leads where it is
-// now. Of several, or for a ws on the internet, whose other names are not remembered, one that still leads
-// to the address is meant, and the connection goes to that address and no other: which name the program
-// looked up cannot be told, and one that moved would take a connection meant for another (sluice ADR 0029).
-func (g *Gateway) goingByName(c net.Conn, ws core.Workspace) (name string, port uint16, to toward, ok bool) {
+// the gateway answered it to ws over DNS, and how to connect to it with its port. The name is "" when ws's
+// hosts name the address itself or no name of theirs fits it on that port. A name that fits alone leads
+// where it is now. Where ws was answered the address for others too, on any port, or is on the internet,
+// whose other names are not remembered, one that still leads to the address is meant, and the connection
+// goes to that address and no other: which name the program looked up cannot be told, and one that moved
+// would take a connection meant for another (sluice ADR 0029, 0030). limited is why ws may have no more
+// names looked up now, for which the connection goes nowhere.
+func (g *Gateway) goingByName(c net.Conn, ws core.Workspace) (name string, port uint16, to toward, limited string) {
 	dst, err := g.conf.OriginalDst(c)
 	if err != nil || ws.Names(dst.Addr().Unmap().String(), dst.Port()) {
-		return "", 0, toward{}, false
+		return "", 0, toward{}, ""
 	}
 	to.addr = dst.Addr().Unmap()
-	names := g.answered.Names(ws, to.addr, dst.Port())
-	if len(names) == 1 && !ws.Internet {
-		return names[0], dst.Port(), to, true
+	names, alone := g.answered.Names(ws, to.addr, dst.Port())
+	if alone && !ws.Internet {
+		return names[0], dst.Port(), to, ""
 	}
 	to.alone = true
-	name, ok = g.leadingTo(names[:min(len(names), maxNamesAsked)], to.addr)
-	return name, dst.Port(), to, ok
+	names = names[:min(len(names), maxNamesAsked)]
+	done, limited := g.holding.query(ws.ID, len(names))
+	if limited != "" {
+		return "", dst.Port(), to, limited
+	}
+	defer done()
+	return g.leadingTo(names, to.addr), dst.Port(), to, ""
 }
 
-// leadingTo returns the first of names that resolves to a now, among other addresses or alone, and false
+// leadingTo returns the first of names that resolves to a now, among other addresses or alone, and ""
 // when none does. It looks them up at once, so that one whose DNS is slow delays the others no longer
 // than dialTimeout.
-func (g *Gateway) leadingTo(names []string, a netip.Addr) (string, bool) {
+func (g *Gateway) leadingTo(names []string, a netip.Addr) string {
 	ctx, cancel := context.WithTimeout(g.ctx, dialTimeout)
 	defer cancel()
 	leads := make([]bool, len(names))
@@ -83,9 +90,9 @@ func (g *Gateway) leadingTo(names []string, a netip.Addr) (string, bool) {
 	}
 	wg.Wait()
 	if i := slices.Index(leads, true); i >= 0 {
-		return names[i], true
+		return names[i]
 	}
-	return "", false
+	return ""
 }
 
 // namesAddressOf reports whether ws's hosts name the address and port the redirected connection c was
@@ -252,7 +259,13 @@ func (g *Gateway) serveTCP(c *held) {
 		return
 	}
 	rec.workspace = ws.ID
-	if name, port, to, ok := g.goingByName(c.Conn, ws); ok {
+	name, port, to, limited := g.goingByName(c.Conn, ws)
+	if limited != "" {
+		rec.host, rec.port = to.addr.String(), port
+		g.limited(rec, limited)
+		return
+	}
+	if name != "" {
 		rec.host, rec.port = name, port
 		g.carry(c, nil, to, st, ws, rec)
 		return

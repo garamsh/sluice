@@ -198,6 +198,8 @@ On a PC there is no hostd: garam starts `sluice` as the user's process and sets 
 
 **On a PC whose VPN or proxy answers names from `198.18.0.0/15`** (fake IPs), every request by name is refused, and the gateway's line says the address `is benchmarking`. Start it with `--fake-ip-range 198.18.0.0/15`, or the narrower range the tool is set to. That admits the range for the names each bot's `hosts` lists and for a token provider's and a model API's host, and for nothing else: a bot on the `internet` still reaches no other name. The gateway cannot see the address behind a fake IP, so a listed name may then lead wherever the VPN or proxy takes it, inside among other places ([ADR 0024](../architecture/adr/0024-a-flag-admits-a-fake-ip-range-for-the-destinations-a-table-names-and-for-no-other-amending-adr-0019.md)). Do not set the flag in a cluster.
 
+**In a virtual machine on a PC,** the gateway sees the machine's interfaces and not the PC's. Have a program on the PC write the PC's addresses to a file in the machine at least every 30 seconds, and at once when they change, and start the gateway with `--host-addresses-file <file>`. [egress.md](../architecture/egress.md) states the file's form. While the file is not written, every bot's new connections are refused with 503 ([ADR 0031](../architecture/adr/0031-the-addresses-of-a-host-around-the-gateways-machine-are-read-from-a-file-that-lasts-30-seconds-and-refused-as-the-machines-own-amending-adr-0019.md)).
+
 The gateway logs to its standard error, one line per tunnel, request and refusal as [below](#read-what-the-gateway-did), with `socket=<path>` in place of the source address.
 
 ## Run the gateway as a part of a product

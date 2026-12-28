@@ -416,9 +416,9 @@ func (g *Gateway) binds(h *held, was core.Workspace, bs ...core.Binding) bool {
 	return ok && ws.Sandbox == was.Sandbox && ws.Principal == was.Principal && !slices.ContainsFunc(bs, func(b core.Binding) bool { return !ws.Binds(b) })
 }
 
-// admits reports whether st's own ranges, and the limited names, admit a, an address the check
-// admitted for a connection when it was made. The host's addresses are not a table's, so they are left out. Whether the fake-IP
-// range is open to the connection's host was decided then, and a workspace's right asks it again. set
+// admits reports whether st's own ranges, the limited names and, where the gateway follows them, the
+// host's addresses admit a, an address the check admitted for a connection when it was made. Whether
+// the fake-IP range is open to the connection's host was decided then, and a workspace's right asks it again. set
 // are the addresses set for the destination now. An address that needed core.ReachInternal is held to
 // them by itself, since it may have needed it for a network of the host's.
 func (g *Gateway) admits(st *state, a reached, reach core.Reach, set core.Addresses) bool {
@@ -426,7 +426,7 @@ func (g *Gateway) admits(st *state, a reached, reach core.Reach, set core.Addres
 	if a.needs == core.ReachInternal && (reach != core.ReachInternal || !set.Admit(addr) && !g.conf.FakeIP.Contains(addr.Unmap())) {
 		return false
 	}
-	n := st.Networks(nil)
+	n := st.Networks(g.hostAddrs())
 	n.FakeIP, n.Set = g.conf.FakeIP, set
 	return g.checkAddress(addr, n, reach) == nil && g.limitedAt(addr, port, reach, true) == refusal{}
 }

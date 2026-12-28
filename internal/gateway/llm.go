@@ -177,6 +177,11 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.nowhere()
+	// The client may hold a connection to the model API from before, which dials nothing.
+	if g.lostHost() {
+		g.refuseLLM(w, rec, refusal{http.StatusBadGateway, hostUnknown.reason})
+		return
+	}
 	runs := runsModel(r.Method, path)
 	// A request a connection was had for may have reached the model API, answer or none.
 	var sent atomic.Bool

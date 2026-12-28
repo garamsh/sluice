@@ -62,6 +62,9 @@ type Config struct {
 	// prefix length of the network its interface is in, which is refused as the table's forbidden is:
 	// DefaultHostAddrs.
 	HostAddrs func() ([]netip.Prefix, error)
+	// HostAddrsTick is when the gateway reads HostAddrs again to end the open connections to an address
+	// that became the host's (sluice ADR 0031): never when nil.
+	HostAddrsTick <-chan time.Time
 	// Authorities keeps each workspace's CA (internal/ca's Store in the state directory). It is
 	// required.
 	Authorities core.Authorities
@@ -207,6 +210,8 @@ type Gateway struct {
 	answered *core.Answered
 	// wide holds the host's interface prefixes that networks logged as too wide.
 	wide sync.Map
+	// host are the host's addresses the open connections are held to, nil where they are not followed.
+	host atomic.Pointer[[]netip.Prefix]
 	// nonces are the latest DPoP-Nonce of each origin, for the proofs of bound tokens.
 	nonces nonces
 
@@ -344,6 +349,7 @@ func New(conf Config) *Gateway {
 	}
 	g.conns.Go(func() { g.logUsage(tick) })
 	g.followLimitedNames()
+	g.followHostAddrs()
 	return g
 }
 

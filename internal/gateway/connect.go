@@ -302,8 +302,12 @@ type connected struct {
 // resolved. It returns nil and the refusal when no admitted address answers or none is admitted,
 // and with notSet the addresses that are not set for host. An
 // address a limited name closes is not admitted for core.ReachPublic, nor any that is not listed while
-// a limited name's addresses are not known.
+// a limited name's addresses are not known. Where the host's addresses are followed and cannot be read, it
+// neither resolves host nor keeps a connection made meanwhile.
 func (g *Gateway) dial(host string, port uint16, rules *core.Rules, w way) (*connected, refusal, []netip.Addr) {
+	if g.lostHost() {
+		return nil, hostUnknown, nil
+	}
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
 	var addrs []netip.Addr
@@ -319,7 +323,7 @@ func (g *Gateway) dial(host string, port uint16, rules *core.Rules, w way) (*con
 	}
 	networks, err := g.networks(rules)
 	if err != nil {
-		return nil, refusal{http.StatusServiceUnavailable, "the host's own addresses could not be read"}, nil
+		return nil, hostUnknown, nil
 	}
 	networks.Set = w.set
 	if w.listed && named(host) {
@@ -343,6 +347,10 @@ func (g *Gateway) dial(host string, port uint16, rules *core.Rules, w way) (*con
 		dctx, dcancel := context.WithTimeout(ctx, dialTimeout)
 		up, err := g.conf.Dial(dctx, netip.AddrPortFrom(a.Unmap(), port))
 		dcancel()
+		if err == nil && g.lostHost() {
+			_ = up.Close()
+			return nil, hostUnknown, nil
+		}
 		if err == nil {
 			needs := core.ReachPublic
 			if g.checkAddress(a, networks, core.ReachPublic) != nil {

@@ -259,6 +259,10 @@ func (g *Gateway) serveTCP(c *held) {
 		return
 	}
 	rec.workspace = ws.ID
+	if g.lostHost() {
+		g.drop(rec, hostUnknown.reason)
+		return
+	}
 	name, port, to, limited := g.goingByName(c.Conn, ws)
 	if limited != "" {
 		rec.host, rec.port = to.addr.String(), port

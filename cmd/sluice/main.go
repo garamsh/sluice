@@ -34,6 +34,7 @@ import (
 	"github.com/garamsh/sluice/internal/core"
 	"github.com/garamsh/sluice/internal/events"
 	"github.com/garamsh/sluice/internal/gateway"
+	"github.com/garamsh/sluice/internal/hostaddr"
 	"github.com/garamsh/sluice/internal/keys"
 	"github.com/garamsh/sluice/internal/metrics"
 	"github.com/garamsh/sluice/internal/provider"
@@ -68,6 +69,17 @@ func run() error {
 	maxLLMBodies := flag.Int("max-llm-bodies-mib", gateway.DefaultMaxLLMBodies>>20, "the MiB of requests' bodies one workspace may have the gateway hold at once, beside one that came when it held none; a request to the LLM listener, or one whose body a secret is put in, above it is answered 429")
 	metricsAt := flag.String("metrics", "", "the TCP address, host:port, where the gateway's OpenTelemetry metrics are served for Prometheus at /metrics; empty serves none")
 	fakeIP := flag.String("fake-ip-range", "", "a range within "+core.FakeIPs.String()+" that a destination a table names by name may resolve into, for a PC whose VPN or proxy answers names from it (sluice ADR 0024); empty, as in a cluster, admits none")
+	hostAddrs, hostAddrsTick, hostAddrsFile := gateway.DefaultHostAddrs, (<-chan time.Time)(nil), ""
+	flag.Func("host-addresses-file", "a `file` with the addresses of the host around the virtual machine the gateway runs in, which are refused as the machine's own are, on Linux alone (sluice ADR 0031); while it is missing or holds no more, whatever is new is refused; without the flag the machine's own addresses are all", func(s string) error {
+		if s == "" {
+			return errors.New("it names no file")
+		}
+		if err := hostaddr.Supported(); err != nil {
+			return err
+		}
+		hostAddrs, hostAddrsTick, hostAddrsFile = hostaddr.File(s).Beside(gateway.DefaultHostAddrs), time.Tick(time.Second), s
+		return nil
+	})
 	var limitedNames []core.LimitedName
 	flag.Func("limited-name", "a `<name>=<port>[,<port>...]`, such as www.example.com=80,443: each public address the host's resolvers give for the name is reached on those ports alone, by whatever name or address a workspace asks for it (sluice ADR 0026); while the name cannot be found, a public destination no hosts entry names is refused; give the flag once for each name", func(s string) (err error) {
 		limitedNames, err = addLimitedName(limitedNames, s)
@@ -87,6 +99,11 @@ func run() error {
 	brokerKey := flag.String("token-broker-key-file", "", "a PEM file of the key of --token-broker-cert-file, read again at each new connection; needs --token-broker-cert-file")
 	flag.Parse()
 	log := slog.Default()
+	if hostAddrsFile != "" {
+		log.Info("egress host addresses", "outcome", "followed", "file", hostAddrsFile)
+	} else {
+		log.Info("egress host addresses", "outcome", "the machine's own alone")
+	}
 	eventsConf, err := eventsConfig(*eventsSink, *eventsToken, *eventsCA, *eventsSource, log)
 	if err != nil {
 		return err
@@ -213,6 +230,8 @@ func run() error {
 		DNSPort:        dnsAt,
 		FakeIP:         fake,
 		LimitedNames:   limitedNames,
+		HostAddrs:      hostAddrs,
+		HostAddrsTick:  hostAddrsTick,
 		MaxConnections: *maxConnections,
 		MaxLLMBodies:   *maxLLMBodies << 20,
 		IdleTimeout:    *idleTimeout,

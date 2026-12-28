@@ -1,6 +1,8 @@
 package hostaddr
 
 import (
+	"io/fs"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -13,4 +15,13 @@ func uptime() (time.Duration, error) {
 		return 0, err
 	}
 	return time.Duration(now.Nano()), nil
+}
+
+// owner is the account what info is of belongs to.
+func owner(info fs.FileInfo) (int, bool) {
+	s, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, false
+	}
+	return int(s.Uid), true
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -76,4 +77,22 @@ func TestBeside_IsAnErrorWhereTheMachinesAddressesCannotBeRead(t *testing.T) {
 	broken := errors.New("no interfaces")
 	_, err := written(t, said(t, `[]`, 20*time.Second, 0)).Beside(func() ([]netip.Prefix, error) { return nil, broken })()
 	require.ErrorIs(t, err, broken)
+}
+
+// Whoever may write the file or put another in its place says what is refused.
+func TestBeside_IsAnErrorWhereOthersMayWriteTheFile(t *testing.T) {
+	f := written(t, said(t, `[]`, 20*time.Second, 0))
+	folder := filepath.Dir(string(f))
+	for _, tt := range []struct {
+		file, folder os.FileMode
+		read         bool
+	}{
+		{0o600, 0o700, true}, {0o644, 0o755, true},
+		{0o620, 0o700, false}, {0o602, 0o700, false}, {0o600, 0o720, false}, {0o600, 0o702, false}, {0o600, 0o1777, false},
+	} {
+		require.NoError(t, os.Chmod(string(f), tt.file))
+		require.NoError(t, syscall.Chmod(folder, uint32(tt.folder)))
+		_, err := f.Beside(own)()
+		assert.Equal(t, tt.read, err == nil, "file %o, folder %o: %v", tt.file, tt.folder, err)
+	}
 }

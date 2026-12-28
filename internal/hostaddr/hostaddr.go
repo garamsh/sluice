@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"math"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -82,11 +84,25 @@ func (f File) addrs() ([]netip.Prefix, error) {
 }
 
 func (f File) content() ([]byte, error) {
+	folder, err := os.Stat(filepath.Dir(string(f)))
+	if err != nil {
+		return nil, err
+	}
+	if err := ours(folder); err != nil {
+		return nil, err
+	}
 	file, err := os.Open(string(f))
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if err := ours(info); err != nil {
+		return nil, err
+	}
 	raw, err := io.ReadAll(io.LimitReader(file, maxFile+1))
 	if err != nil {
 		return nil, err
@@ -95,6 +111,18 @@ func (f File) content() ([]byte, error) {
 		return nil, fmt.Errorf("%s is larger than %d bytes", string(f), maxFile)
 	}
 	return raw, nil
+}
+
+// ours returns why another account than root and the gateway's own could have written what info is of, the
+// file or its folder.
+func ours(info fs.FileInfo) error {
+	if by, ok := owner(info); !ok || by != 0 && by != os.Geteuid() {
+		return fmt.Errorf("%s belongs to an account that is neither root nor the gateway's", info.Name())
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("others than its owner may write %s", info.Name())
+	}
+	return nil
 }
 
 // holds returns why a file that holds to the uptime until, when the wall clock says wall, holds no more.

@@ -1,13 +1,17 @@
 package gateway_test
 
 import (
+	"context"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -28,15 +32,18 @@ type around struct {
 func newAround(t *testing.T, own ...string) *around {
 	a := &around{tick: make(chan time.Time)}
 	a.are(nil, own...)
-	a.fixture = newFixtureIn(t, t.TempDir(), func(c *gateway.Config) {
-		c.HostAddrsTick = a.tick
-		c.HostAddrs = func() ([]netip.Prefix, error) {
-			a.mu.Lock()
-			defer a.mu.Unlock()
-			return a.own, a.err
-		}
-	})
+	a.fixture = newFixtureIn(t, t.TempDir(), a.followedIn)
 	return a
+}
+
+// followedIn has a gateway of c follow the host's addresses.
+func (a *around) followedIn(c *gateway.Config) {
+	c.HostAddrsTick = a.tick
+	c.HostAddrs = func() ([]netip.Prefix, error) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.own, a.err
+	}
 }
 
 func (a *around) are(err error, own ...string) {
@@ -133,4 +140,119 @@ func TestHostAddrs_AreNotFollowedWithoutATick(t *testing.T) {
 	a.are(nil, publicAddr.String()+"/32")
 	require.NoError(t, f.gw.SetTable(with(table(host), egressapi.Workspace{ID: wsB, Source: second})))
 	assert.True(t, carries())
+}
+
+// What the file said may run out while a destination is slow to answer.
+func TestHostAddrs_AConnectionMadeWhileTheyRunOutIsRefused(t *testing.T) {
+	const host = "api.example.com"
+	for name, runOut := range map[string]bool{"they hold": false, "they run out": true} {
+		t.Run(name, func(t *testing.T) {
+			a := &around{tick: make(chan time.Time)}
+			a.are(nil, wasHere)
+			var made net.Conn
+			a.fixture = newFixtureIn(t, t.TempDir(), func(c *gateway.Config) {
+				a.followedIn(c)
+				dial := c.Dial
+				c.Dial = func(ctx context.Context, to netip.AddrPort) (net.Conn, error) {
+					up, err := dial(ctx, to)
+					made = up
+					if runOut {
+						a.are(errors.New("they ran out"))
+					}
+					return up, err
+				}
+			})
+			a.resolvesTo(host, publicAddr)
+			require.NoError(t, a.gw.SetTable(table(host)))
+			resp, _, _ := a.send(connectTo(host + ":443"))
+			if !runOut {
+				assert.Equal(t, http.StatusOK, resp.StatusCode, "control")
+				return
+			}
+			assert.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+			_, err := made.Write([]byte("x"))
+			assert.ErrorIs(t, err, net.ErrClosed)
+		})
+	}
+}
+
+func TestHostAddrs_WhileTheyCannotBeReadNoNameIsLookedUp(t *testing.T) {
+	const host, other = "web.example.org", "api.example.org"
+	a := &around{tick: make(chan time.Time)}
+	a.are(nil, wasHere)
+	o := newOnline(t, true, a.followedIn)
+	o.resolvesTo(host, publicAddr)
+	o.resolvesTo(other, publicAddr)
+	require.NoError(t, o.gw.SetTable(onlineTable(host+":5432", other+":5432")))
+	// A connection to an address that names of the hosts were answered with has them looked up again.
+	for _, name := range []string{host, other} {
+		require.Len(t, o.ask("udp", name, dns.TypeA).Answer, 1)
+	}
+	asked := func() int {
+		o.fixture.mu.Lock()
+		defer o.fixture.mu.Unlock()
+		return len(o.resolves)
+	}
+	ways := o.ways()
+	ways["the DNS listener"] = func(name string) bool { return len(o.ask("udp", name, dns.TypeA).Answer) > 0 }
+	ways["an address that was answered for names"] = func(string) bool { return o.byAddress(publicAddr)["transparent TCP"]() }
+	for what, way := range ways {
+		a.are(nil, wasHere)
+		before := asked()
+		require.True(t, way(host), "control: %s", what)
+		require.Greater(t, asked(), before, "control: %s", what)
+		a.are(errors.New("nobody tells"))
+		before = asked()
+		assert.False(t, way(host), what)
+		assert.Equal(t, before, asked(), what)
+	}
+}
+
+// A connection to the model API that is kept for the next request takes none while the addresses cannot
+// be read, and an answer under way goes on.
+func TestHostAddrs_WhileTheyCannotBeReadNoRequestGoesOverAKeptConnection(t *testing.T) {
+	a := newAround(t, wasHere)
+	carries := a.streamed()
+	a.become(errors.New("nobody tells"))
+	assert.True(t, carries(), "the answer under way")
+
+	u := &upstream{answer: jsonAnswer(`{}`)}
+	a = newAround(t, wasHere)
+	a.serveUpstream(newIssuer(t), "api.anthropic.com", u)
+	require.NoError(t, a.gw.SetTable(llmTable(egressapi.LLMAnthropic)))
+	status := func() int {
+		resp := a.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return resp.StatusCode
+	}
+	require.Equal(t, http.StatusOK, status())
+	require.Equal(t, http.StatusOK, status())
+	require.Len(t, a.dials(), 1, "control: the connection is kept")
+	a.become(errors.New("nobody tells"))
+	assert.Equal(t, http.StatusBadGateway, status())
+	assert.Len(t, u.sent(), 2)
+	a.become(nil, wasHere)
+	assert.Equal(t, http.StatusOK, status())
+	assert.Len(t, a.dials(), 1, "nothing ended it")
+}
+
+func TestHostAddrs_AreRefusedInEveryFormOfAnAddress(t *testing.T) {
+	const host = "api.example.com"
+	a := newAround(t, "2606:2800:220:1::5/64", "93.184.215.14/24")
+	require.NoError(t, a.gw.SetTable(table(host)))
+	for addr, status := range map[string]int{
+		"2606:2800:220:1::5":     http.StatusForbidden,
+		"2606:2800:220:1::6":     http.StatusForbidden,
+		"2606:2800:220:2::5":     http.StatusOK,
+		"::ffff:93.184.215.14":   http.StatusForbidden,
+		"::ffff:93.184.215.15":   http.StatusForbidden,
+		"::ffff:93.184.216.14":   http.StatusOK,
+		"64:ff9b::93.184.215.14": http.StatusForbidden,
+		"64:ff9b::93.184.215.15": http.StatusForbidden,
+		"64:ff9b::93.184.216.14": http.StatusOK,
+	} {
+		a.resolvesTo(host, netip.MustParseAddr(addr))
+		resp, _, _ := a.send(connectTo(host + ":443"))
+		assert.Equal(t, status, resp.StatusCode, addr)
+	}
 }

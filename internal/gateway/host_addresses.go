@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"net/http"
 	"net/netip"
 	"slices"
 )
@@ -32,6 +33,19 @@ func (g *Gateway) followHostAddrs() {
 			}
 		}
 	})
+}
+
+// hostUnknown is the refusal of whatever is new while the host's addresses cannot be read.
+var hostUnknown = refusal{http.StatusServiceUnavailable, "the host's own addresses could not be read"}
+
+// lostHost reports whether the gateway follows the host's addresses and cannot read them now. It is asked
+// before a name is looked up, and again before what is new goes out.
+func (g *Gateway) lostHost() bool {
+	if g.conf.HostAddrsTick == nil {
+		return false
+	}
+	_, err := g.conf.HostAddrs()
+	return err != nil
 }
 
 // takeHostAddrs holds the open connections to own from now on.

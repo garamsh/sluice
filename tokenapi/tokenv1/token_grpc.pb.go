@@ -56,10 +56,13 @@ type TokenBrokerClient interface {
 	// stays; until they come, or the first word, such a token is still used. A broker that wants the
 	// credentials renewed, such as an expired service account token, ends the stream.
 	//
-	// End: when the stream ends, whichever side ends it, with any status but UNIMPLEMENTED with no
-	// headers, the gateway drops every token it holds from the broker, since it may have missed a
-	// word, and opens the stream again with a wait that doubles from 1 second to 30. A word not
-	// answered when the stream ends needs no resend: its tokens are dropped.
+	// End: the gateway opens a stream again, after one that ended or could not be opened, with a wait
+	// that doubles from 1 second to 30. Once the broker has taken a stream, by its response headers,
+	// in the life of the gateway's process, the gateway drops every token it holds from the broker
+	// when a stream ends, whichever side ends it, or cannot be opened, since it may have missed a
+	// word; UNIMPLEMENTED with no headers alone drops nothing. Before the broker has taken one, a
+	// stream that cannot be opened drops nothing, so a broker without this method may restart. A word
+	// not answered when the stream ends needs no resend: its tokens are dropped.
 	//
 	// Keepalive: while the stream is open the gateway sends an HTTP/2 ping after 30 seconds with
 	// nothing from the broker, and ends the stream when 10 more seconds bring no answer. So where
@@ -130,10 +133,13 @@ type TokenBrokerServer interface {
 	// stays; until they come, or the first word, such a token is still used. A broker that wants the
 	// credentials renewed, such as an expired service account token, ends the stream.
 	//
-	// End: when the stream ends, whichever side ends it, with any status but UNIMPLEMENTED with no
-	// headers, the gateway drops every token it holds from the broker, since it may have missed a
-	// word, and opens the stream again with a wait that doubles from 1 second to 30. A word not
-	// answered when the stream ends needs no resend: its tokens are dropped.
+	// End: the gateway opens a stream again, after one that ended or could not be opened, with a wait
+	// that doubles from 1 second to 30. Once the broker has taken a stream, by its response headers,
+	// in the life of the gateway's process, the gateway drops every token it holds from the broker
+	// when a stream ends, whichever side ends it, or cannot be opened, since it may have missed a
+	// word; UNIMPLEMENTED with no headers alone drops nothing. Before the broker has taken one, a
+	// stream that cannot be opened drops nothing, so a broker without this method may restart. A word
+	// not answered when the stream ends needs no resend: its tokens are dropped.
 	//
 	// Keepalive: while the stream is open the gateway sends an HTTP/2 ping after 30 seconds with
 	// nothing from the broker, and ends the stream when 10 more seconds bring no answer. So where

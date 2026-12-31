@@ -16,8 +16,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/garamsh/sluice/internal/core"
@@ -207,6 +209,77 @@ func TestBroker_ReusesItsTokenFromABrokerWithoutDiscardTokens(t *testing.T) {
 	assert.Equal(t, first, token(t, b, clusterKey))
 	assert.Len(t, s.Requests(), 1)
 	assert.Equal(t, 1, strings.Count(log.String(), "\n"), log.String())
+}
+
+func TestBroker_KeepsItsTokenWhileABrokerWithoutDiscardTokensRestarts(t *testing.T) {
+	dir, err := os.MkdirTemp("", "broker")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "broker.sock")
+	s := &brokertest.Server{}
+	start := func() *grpc.Server {
+		l, err := net.Listen("unix", path)
+		require.NoError(t, err)
+		srv := grpc.NewServer()
+		tokenv1.RegisterTokenBrokerServer(srv, s)
+		go func() { _ = srv.Serve(l) }()
+		t.Cleanup(srv.Stop)
+		return srv
+	}
+	srv := start()
+	var log syncLog
+	b, err := provider.NewBroker("unix://"+path, "", "", slog.New(slog.NewTextHandler(&log, nil)))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = b.Close() })
+	first := token(t, b, clusterKey)
+
+	srv.Stop()
+	require.Eventually(t, func() bool { return strings.Contains(log.String(), "code=Unavailable") },
+		10*time.Second, 10*time.Millisecond, "a stream could not be opened")
+	assert.Equal(t, first, token(t, b, clusterKey), "while the broker is away")
+
+	start()
+	assert.Equal(t, first, token(t, b, clusterKey), "once it is back")
+	assert.Len(t, s.Requests(), 1)
+}
+
+func TestBroker_DropsItsTokensWhenAStreamCannotBeOpenedAfterTheBrokerTookOne(t *testing.T) {
+	var streams atomic.Int32
+	taken := make(chan *held, 1)
+	asked, refuse := make(chan struct{}), make(chan struct{})
+	s := &brokertest.Server{}
+	s.Discards = func(stream tokenv1.TokenBroker_DiscardTokensServer) error {
+		switch streams.Add(1) {
+		case 1:
+			h := &held{stream: stream, end: make(chan error)}
+			if err := stream.SendHeader(nil); err != nil {
+				return err
+			}
+			taken <- h
+			return <-h.end
+		case 2:
+			close(asked)
+			<-refuse
+			return status.Error(codes.Unavailable, "not now")
+		default: // never taken, so that the refusal alone can have dropped the token
+			<-stream.Context().Done()
+			return nil
+		}
+	}
+	b := serve(t, s, "", discard)
+	h := next(t, taken)
+	h.discard(t, 1, "nobody")
+	h.end <- nil
+	select {
+	case <-asked:
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "the gateway opened no second stream")
+	}
+	between := token(t, b, clusterKey)
+	require.Equal(t, between, token(t, b, clusterKey), "held while the second stream is not yet refused")
+
+	close(refuse)
+	assert.Eventually(t, func() bool { return token(t, b, clusterKey) != between }, 10*time.Second, 10*time.Millisecond)
 }
 
 func TestBroker_SendsItsTokenFileOnTheStream(t *testing.T) {

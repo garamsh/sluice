@@ -23,15 +23,15 @@ const (
 	discardPingTimeout = 10 * time.Second
 )
 
-// followDiscards keeps a DiscardTokens stream open to the token broker until ctx ends, and drops
-// every token when one ends, since a word may have been missed (sluice ADR 0034). A broker without
-// the method drops nothing.
+// followDiscards keeps a DiscardTokens stream open to the token broker until ctx ends. Once the
+// broker has taken one, it drops every token when a stream ends or cannot be opened, since a word
+// may have been missed; before that none can have been (sluice ADR 0034).
 func (b *Broker) followDiscards(ctx context.Context) {
 	defer close(b.discardsEnded)
 	// logged is the code of the end last logged, so an end that repeats is not logged again.
 	const none = codes.Code(^uint32(0))
 	wait, logged := discardWaitFirst, none
-	var toldPings bool
+	var taken, toldPings bool
 	for {
 		opened := time.Now()
 		accepted, err := b.takeDiscards(ctx)
@@ -42,8 +42,11 @@ func (b *Broker) followDiscards(ctx context.Context) {
 		if errors.Is(err, io.EOF) {
 			code = codes.OK
 		}
+		if accepted && !taken {
+			taken, logged = true, none
+		}
 		without := code == codes.Unimplemented && !accepted
-		if !without {
+		if taken && !without {
 			b.drop(func(core.BrokerKey) bool { return true })
 		}
 		// The message is read for this one cause and never logged: it is the broker's text.
@@ -58,7 +61,7 @@ func (b *Broker) followDiscards(ctx context.Context) {
 		case without:
 			b.log.Info("the token broker has no DiscardTokens: a token it ends is used until the gateway asks again")
 		default:
-			b.log.Warn("the token broker's DiscardTokens stream ended or could not be opened: the gateway dropped its tokens and tries again", "code", code.String())
+			b.log.Warn("the token broker's DiscardTokens stream ended or could not be opened and is tried again", "code", code.String(), "tokens_dropped", taken)
 		}
 		logged = code
 		if time.Since(opened) >= discardWaitLongest {

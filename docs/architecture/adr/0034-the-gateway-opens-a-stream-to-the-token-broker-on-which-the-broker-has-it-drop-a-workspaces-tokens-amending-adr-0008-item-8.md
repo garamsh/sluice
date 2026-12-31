@@ -15,10 +15,10 @@ The gateway's control API is a socket on its own host that gives the whole table
 
 1. **The gateway opens the stream.** `sluice.token.v1.TokenBroker/DiscardTokens` is a stream in both directions that each gateway opens to its broker and keeps open. The broker needs no address of any gateway and no credential for one, and the gateway listens nowhere new.
 2. **A word names a workspace, and the answer follows the drop.** What is dropped, what a broker must allow and what each side does when the stream ends are the contract, in `token.proto`.
-3. **A missed word is made up for by dropping everything.** The gateway drops every token it holds from the broker when a stream ends and when the broker takes a new one. Words have no replay, and a broker keeps no record of what a gateway holds.
+3. **A missed word is made up for by dropping everything.** The gateway drops every token it holds from the broker when the broker takes a stream, and, once it has taken one in the life of the process, when a stream ends or cannot be opened. Before that no word can have been missed that the drop at the first take does not cover, and a broker without the method that restarts costs no token. Words have no replay, and a broker keeps no record of what a gateway holds.
 4. **The stream has a connection of its own, with keepalive.** A connection that stopped answering is ended within 40 seconds. The calls for a token have no keepalive, so a broker without the method gets no ping, and a broker that closes a connection over the pings ends no call.
 
-This amends ADR 0008 item 8: a token is also dropped when the broker says so or the stream ends. The rest of ADR 0008 stands.
+This amends ADR 0008 item 8: a token is also dropped when the broker says so or a word may have been missed. The rest of ADR 0008 stands.
 
 ## Consequences
 

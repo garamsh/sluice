@@ -201,7 +201,7 @@ func TestProduct_ASluiceStartedPlainlyIsRefusedWhereOneReplacedTheOthers(t *test
 	assert.Contains(t, log.String(), "another sluice has the state directory alone")
 	h, err := p.health()
 	require.NoError(t, err)
-	assert.Equal(t, egressapi.Health{Version: "v1", Instance: first, Table: true, Workspaces: 1}, h, "the first keeps its control socket and its table")
+	assert.Equal(t, egressapi.Health{Version: "v1", Instance: first, Revision: 1, Table: true, Workspaces: 1}, h, "the first keeps its control socket and its table")
 }
 
 func TestProduct_ReplaceEndsTheSluiceThatRunsAndTakesItsPlace(t *testing.T) {
@@ -243,7 +243,7 @@ func TestProduct_TwoSluicesStartedPlainlyShareAStateDirectory(t *testing.T) {
 	next.start("v2", "--control", filepath.Join(p.dir, "next.sock"))
 	h, err := p.health()
 	require.NoError(t, err)
-	assert.Equal(t, egressapi.Health{Version: "v1", Instance: first, Table: true, Workspaces: 1}, h, "the first goes on")
+	assert.Equal(t, egressapi.Health{Version: "v1", Instance: first, Revision: 1, Table: true, Workspaces: 1}, h, "the first goes on")
 }
 
 // The sluice that is replaced is of the same release and answers until it is ended, so a table that
@@ -263,7 +263,7 @@ func TestProduct_ATableSetWhileASluiceIsReplacedIsTheNewOnes(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, e.Status, "the old one refuses the table of the one to come")
 	h, err := p.health()
 	require.NoError(t, err)
-	assert.Equal(t, egressapi.Health{Version: "v1", Instance: old, Table: true, Workspaces: 1}, h, "and keeps its own")
+	assert.Equal(t, egressapi.Health{Version: "v1", Instance: old, Revision: 1, Table: true, Workspaces: 1}, h, "and keeps its own")
 
 	require.NoError(t, next.Start())
 	t.Cleanup(func() { _ = next.Process.Kill(); _ = next.Wait() })
@@ -271,7 +271,7 @@ func TestProduct_ATableSetWhileASluiceIsReplacedIsTheNewOnes(t *testing.T) {
 	assert.NoError(t, first.Wait())
 	h, err = p.health()
 	require.NoError(t, err)
-	assert.Equal(t, egressapi.Health{Version: "v1", Instance: p.instance, Table: true, Workspaces: 1}, h, "the table that was taken is held")
+	assert.Equal(t, egressapi.Health{Version: "v1", Instance: p.instance, Revision: 1, Table: true, Workspaces: 1}, h, "the table that was taken is held")
 }
 
 func TestProduct_NoBoxesNameLeadsToThePrivateKeysOrTheCAs(t *testing.T) {

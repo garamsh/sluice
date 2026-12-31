@@ -97,6 +97,71 @@ func TestControl_RefusesATableForAnotherInstanceWith409(t *testing.T) {
 	require.NoError(t, c.SetTable(ctx, table("api.example.com")), "a table that names no instance is taken by any")
 }
 
+// A table its sender gave up takes the place of none that came after it.
+func TestControl_RefusesATableMadeForAnotherRevisionWith412(t *testing.T) {
+	f := newFixture(t)
+	c, _ := control(t, f.gw)
+	ctx := context.Background()
+	replacing := func(revision uint64, host string) egressapi.Table {
+		made := table(host)
+		made.Instance, made.Replaces = testInstance, &revision
+		return made
+	}
+	at := func() uint64 {
+		h, err := c.Health(ctx)
+		require.NoError(t, err)
+		return h.Revision
+	}
+	require.Zero(t, at())
+	late := replacing(at(), "late.example.com")
+	require.NoError(t, c.SetTable(ctx, replacing(at(), "api.example.com")), "the first replaces none")
+	assert.Equal(t, uint64(1), at())
+
+	for _, made := range []egressapi.Table{late, replacing(2, "early.example.com")} {
+		err := c.SetTable(ctx, made)
+		var e *egressapi.Error
+		require.ErrorAs(t, err, &e)
+		assert.Equal(t, http.StatusPreconditionFailed, e.Status)
+	}
+	assert.Equal(t, uint64(1), at(), "it kept the table it had")
+	resp, _, _ := f.send(connectTo("late.example.com:443"))
+	assert.Equal(t, http.StatusForbidden, resp.StatusCode)
+
+	require.Error(t, c.SetTable(ctx, replacing(at(), "10.0.0.1")))
+	assert.Equal(t, uint64(1), at(), "a table that is refused is none")
+	require.NoError(t, c.SetTable(ctx, replacing(at(), "api.example.com")))
+	require.NoError(t, c.SetTable(ctx, table("api.example.com")), "a table that names no revision is taken at any")
+	assert.Equal(t, uint64(3), at())
+
+	unnamed := replacing(at(), "api.example.com")
+	unnamed.Instance = ""
+	err := c.SetTable(ctx, unnamed)
+	var e *egressapi.Error
+	require.ErrorAs(t, err, &e)
+	assert.Equal(t, http.StatusBadRequest, e.Status, "a gateway started again counts anew")
+}
+
+// Of the tables made for one revision the gateway takes one.
+func TestControl_TakesOneOfTheTablesMadeForARevision(t *testing.T) {
+	f := newFixture(t)
+	c, _ := control(t, f.gw)
+	taken := make(chan error, 8)
+	for range cap(taken) {
+		go func() {
+			made, first := table("api.example.com"), uint64(0)
+			made.Instance, made.Replaces = testInstance, &first
+			taken <- c.SetTable(context.Background(), made)
+		}()
+	}
+	took := 0
+	for range cap(taken) {
+		if err := <-taken; err == nil {
+			took++
+		}
+	}
+	assert.Equal(t, 1, took)
+}
+
 func TestControl_AnswersAnInstanceOfItsOwnWhenGivenNone(t *testing.T) {
 	instance := func() string {
 		conf := wired(gateway.Config{Authorities: ca.NewStore(t.TempDir())})

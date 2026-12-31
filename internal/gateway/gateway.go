@@ -181,6 +181,9 @@ var ErrInvalid = errors.New("the table does not check")
 // ErrOtherInstance is a table for another process than this one; the gateway keeps the table it had.
 var ErrOtherInstance = errors.New("the table names another instance of the gateway")
 
+// ErrOtherRevision is a table made for another than the gateway holds, which it keeps.
+var ErrOtherRevision = errors.New("the gateway took another table since the one this replaces")
+
 // Gateway carries workspaces' CONNECT tunnels by the table it was last given, and opens TLS inside
 // those to a destination its workspace's CA was made for.
 type Gateway struct {
@@ -242,6 +245,8 @@ type state struct {
 	authorities map[string]core.Authority
 	// listen is where the proxy listens, and zero where the table has no listen address.
 	listen netip.AddrPort
+	// revision is how many tables the gateway has taken with this one.
+	revision uint64
 }
 
 // New returns a Gateway that holds no table: it listens nowhere and so carries nothing until
@@ -415,6 +420,8 @@ func (g *Gateway) dialChecked(addr string, to provider) (*dialed, error) {
 // one it lacks, and each is logged once a table by name and reason, never by value. The tokens the
 // token broker issued are dropped for every workspace, Sandbox, principal and connection the table
 // no longer binds (sluice ADR 0008).
+//
+// A table that names the revision it replaces is taken at that one alone (sluice ADR 0033).
 func (g *Gateway) SetTable(t egressapi.Table) error {
 	if t.Instance != "" && t.Instance != g.conf.Instance {
 		return ErrOtherInstance
@@ -444,6 +451,10 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 		return errors.New("the gateway is closed")
 	}
 	old := g.state.Load()
+	revision := g.Health().Revision
+	if t.Replaces != nil && *t.Replaces != revision {
+		return ErrOtherRevision
+	}
 	want, err := g.wantSockets(rules)
 	if err != nil {
 		return err
@@ -468,7 +479,7 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 			return err
 		}
 	}
-	taken := &state{Rules: rules, authorities: authorities}
+	taken := &state{Rules: rules, authorities: authorities, revision: revision + 1}
 	switch {
 	case tcp != nil:
 		taken.listen, _ = netip.ParseAddrPort(tcp.proxy.Addr().String())
@@ -773,7 +784,7 @@ func (g *Gateway) Health() egressapi.Health {
 	if r == nil {
 		return egressapi.Health{Version: g.conf.Version, Instance: g.conf.Instance}
 	}
-	return egressapi.Health{Version: g.conf.Version, Instance: g.conf.Instance, Table: true, Listen: r.listen, Workspaces: r.Workspaces()}
+	return egressapi.Health{Version: g.conf.Version, Instance: g.conf.Instance, Revision: r.revision, Table: true, Listen: r.listen, Workspaces: r.Workspaces()}
 }
 
 // Close stops listening, removes the workspaces' sockets, ends every connection the gateway holds

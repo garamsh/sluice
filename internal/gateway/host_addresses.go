@@ -7,7 +7,7 @@ import (
 )
 
 // followHostAddrs reads Config.HostAddrs at the start and at each HostAddrsTick, and ends the open
-// connections to an address that became one of the host's or of its networks' (sluice ADR 0031). While
+// connections to an address that became one of the host's or of its networks' (sluice ADR 0031, 0032). While
 // the addresses cannot be read it ends none: a new connection is refused then.
 func (g *Gateway) followHostAddrs() {
 	if g.conf.HostAddrsTick == nil {

@@ -63,7 +63,7 @@ type Config struct {
 	// DefaultHostAddrs.
 	HostAddrs func() ([]netip.Prefix, error)
 	// HostAddrsTick is when the gateway reads HostAddrs again to end the open connections to an address
-	// that became the host's (sluice ADR 0031): never when nil.
+	// that became the host's or its networks' (sluice ADR 0031, 0032): never when nil.
 	HostAddrsTick <-chan time.Time
 	// Authorities keeps each workspace's CA (internal/ca's Store in the state directory). It is
 	// required.

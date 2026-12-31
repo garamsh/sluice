@@ -33,19 +33,23 @@ func DefaultResolve(ctx context.Context, host string) ([]netip.Addr, error) {
 }
 
 // DefaultHostAddrs returns the addresses of the host's interfaces, each with its network's prefix
-// length.
+// length, and on Linux the IPv6 networks that a route alone names beside it.
 func DefaultHostAddrs() ([]netip.Prefix, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return nil, err
 	}
-	own := make([]netip.Prefix, 0, len(addrs))
+	beside, err := routedBeside()
+	if err != nil {
+		return nil, err
+	}
+	own := make([]netip.Prefix, 0, len(addrs)+len(beside))
 	for _, a := range addrs {
 		if p, err := netip.ParsePrefix(a.String()); err == nil {
 			own = append(own, p)
 		}
 	}
-	return own, nil
+	return append(own, beside...), nil
 }
 
 // networks returns what the address check refuses on the host under rules, and logs once each

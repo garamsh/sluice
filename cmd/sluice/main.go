@@ -69,7 +69,7 @@ func run() error {
 	maxLLMBodies := flag.Int("max-llm-bodies-mib", gateway.DefaultMaxLLMBodies>>20, "the MiB of requests' bodies one workspace may have the gateway hold at once, beside one that came when it held none; a request to the LLM listener, or one whose body a secret is put in, above it is answered 429")
 	metricsAt := flag.String("metrics", "", "the TCP address, host:port, where the gateway's OpenTelemetry metrics are served for Prometheus at /metrics; empty serves none")
 	fakeIP := flag.String("fake-ip-range", "", "a range within "+core.FakeIPs.String()+" that a destination a table names by name may resolve into, for a PC whose VPN or proxy answers names from it (sluice ADR 0024); empty, as in a cluster, admits none")
-	hostAddrs, hostAddrsTick, hostAddrsFile := gateway.DefaultHostAddrs, (<-chan time.Time)(nil), ""
+	hostAddrs, hostAddrsTick, hostAddrsFile := gateway.DefaultHostAddrs, time.Tick(time.Second), ""
 	flag.Func("host-addresses-file", "a `file` with the addresses of the host around the virtual machine the gateway runs in, which are refused as the machine's own are, on Linux alone (sluice ADR 0031); while it is missing or holds no more, whatever is new is refused; without the flag the machine's own addresses are all", func(s string) error {
 		if s == "" {
 			return errors.New("it names no file")
@@ -77,7 +77,7 @@ func run() error {
 		if err := hostaddr.Supported(); err != nil {
 			return err
 		}
-		hostAddrs, hostAddrsTick, hostAddrsFile = hostaddr.File(s).Beside(gateway.DefaultHostAddrs), time.Tick(time.Second), s
+		hostAddrs, hostAddrsFile = hostaddr.File(s).Beside(gateway.DefaultHostAddrs), s
 		return nil
 	})
 	var limitedNames []core.LimitedName

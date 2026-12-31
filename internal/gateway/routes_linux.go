@@ -14,7 +14,8 @@ import (
 var routeTable = syscall.NetlinkRIB
 
 // routedBeside returns the IPv6 networks beside the host that a route names: one with no gateway,
-// which the kernel made for an interface or a router's word did, in any table (sluice ADR 0032).
+// which the kernel made for an interface or a router's word did, in any table (sluice ADR 0032). One
+// to a single address names no network.
 func routedBeside() ([]netip.Prefix, error) {
 	rib, err := routeTable(unix.RTM_GETROUTE, unix.AF_INET6)
 	if err != nil {
@@ -32,7 +33,7 @@ func routedBeside() ([]netip.Prefix, error) {
 		route := (*unix.RtMsg)(unsafe.Pointer(&m.Data[0]))
 		// A kernel without IPv6 answers with the routes of other families.
 		if route.Family != unix.AF_INET6 || route.Type != unix.RTN_UNICAST ||
-			route.Protocol != unix.RTPROT_KERNEL && route.Protocol != unix.RTPROT_RA {
+			route.Dst_len == 128 || route.Protocol != unix.RTPROT_KERNEL && route.Protocol != unix.RTPROT_RA {
 			continue
 		}
 		attrs, err := syscall.ParseNetlinkRouteAttr(&m)
@@ -45,7 +46,7 @@ func routedBeside() ([]netip.Prefix, error) {
 			switch a.Attr.Type {
 			case unix.RTA_DST:
 				to, _ = netip.AddrFromSlice(a.Value)
-			case unix.RTA_GATEWAY:
+			case unix.RTA_GATEWAY, unix.RTA_MULTIPATH: // Each of several ways has a gateway in IPv6.
 				direct = false
 			}
 		}

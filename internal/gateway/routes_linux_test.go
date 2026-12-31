@@ -23,6 +23,8 @@ ip route add 2606:2800:220:2::/64 dev net proto kernel table 477
 ip route add 2606:2800:220:3::/64 dev net proto static
 ip route add 2606:2800:220:4::/64 via 2606:2800:220:1::1 dev net proto ra
 ip route add blackhole 2606:2800:220:5::/64 proto ra
+ip route add 2606:2800:220:6::/64 proto ra nexthop via 2606:2800:220:1::1 dev net nexthop via 2606:2800:220:1::2 dev net
+ip addr add 2606:2800:220:8::1 peer 2606:2800:220:8::2 dev net nodad
 ip route add default via 2606:2800:220:1::1 dev net proto ra`
 
 func TestDefaultHostAddrs_HasTheNetworksThatARouteAloneNames(t *testing.T) {
@@ -39,7 +41,7 @@ func TestDefaultHostAddrs_HasTheNetworksThatARouteAloneNames(t *testing.T) {
 			routed[s] = true
 		}
 	}
-	assert.Equal(t, map[string]bool{"2606:2800:220:1::5/128": true, "2606:2800:220:1::/64": true, "2606:2800:220:2::/64": true}, routed)
+	assert.Equal(t, map[string]bool{"2606:2800:220:1::5/128": true, "2606:2800:220:1::/64": true, "2606:2800:220:2::/64": true, "2606:2800:220:8::1/128": true}, routed)
 }
 
 // While the routes are not known, a neighbour of the host's is not told from a server far away.

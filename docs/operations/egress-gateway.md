@@ -208,7 +208,7 @@ What a program that closes boxes on a PC, such as an agent's launcher, does to h
 
 1. **Carry the binary** `sluice` of a release and require `egressapi` and `sealed` at the same tag.
 2. **Give it a folder** that no box holds, mode 0700, such as `<folder>` below, and in it `keys` and `boxes`, and in `boxes` a directory for each box, each mode 0700. The gateway makes `state` itself. A box's socket is `<folder>/boxes/<box>/gateway.sock`; keep the path within 103 bytes. A box's directory directly in `<folder>` could have the name of the private keys' directory. Keep the control socket out of `boxes` too: a box that is given its directory could set the table. The gateway refuses a box's directory that holds the keys or the CAs, which finds a mistake and stops nobody who can write in `boxes`, and it does not look for the control socket there.
-3. **Ask whether a gateway runs:** `Client.Health` on `<folder>/control.sock`, for 2 seconds at most. If it answers with `version` your release, keep its `instance` and go on at step 5.
+3. **Ask whether a gateway runs:** `Client.Health` on `<folder>/control.sock`, for 2 seconds at most. If it answers with `version` your release, keep its `instance` and `revision` and go on at step 5.
 4. **Start one,** with a random `<instance>` made for this start:
 
    ```
@@ -221,10 +221,10 @@ What a program that closes boxes on a PC, such as an agent's launcher, does to h
    - Send its standard error to a file opened for appending. A pipe breaks when your process ends, and the gateway ends at its next line.
    - Ask for the health until it answers with your `instance`. An answer with another is the gateway that is being ended. If the process ends first, its last line says why. After `--replace` ends a gateway that hangs, this takes up to 15 seconds.
    - To give a start up, end it with SIGTERM and wait until it has ended before you start the next. While it waits for the directory it ends whoever holds that.
-5. **Set the table,** whole: the `instance` of step 3 or 4, no `listen`, no `workspacePrefixes`, and a workspace for each box with its `id`, `socket` and `hosts`. Seal each secret's value with `sealed` to a key of `Client.Keys`. `SetTable` returns once every socket is there; start a box after it. Give the call a time limit: a gateway that hangs while it takes a table still answers its health.
+5. **Set the table,** whole: the `instance` of step 3 or 4, the health's `revision` as `replaces`, no `listen`, no `workspacePrefixes`, and a workspace for each box with its `id`, `socket` and `hosts`. Seal each secret's value with `sealed` to a key of `Client.Keys`. `SetTable` returns once every socket is there; start a box after it. Give the call a time limit: a gateway that hangs while it takes a table still answers its health.
 
    ```
-   {"instance":"<instance>","forbidden":[],
+   {"instance":"<instance>","replaces":0,"forbidden":[],
     "workspaces":[
      {"id":"brain","socket":"<folder>/boxes/brain/gateway.sock","hosts":["api.anthropic.com"]},
      {"id":"tools","socket":"<folder>/boxes/tools/gateway.sock","hosts":["mcp.example.com"],
@@ -232,7 +232,7 @@ What a program that closes boxes on a PC, such as an agent's launcher, does to h
     "secrets":[{"caller":"<body>","name":"tools-token","sealed":"...","keyId":"...","hosts":["mcp.example.com"]}]}
    ```
 
-   An error of status 409 is a table for another instance: step 3. 400 is a table that is wrong, and 503 one whose socket or CA could not be made, as when a box's directory is missing. Either way the table before stays, and no box of the new one is served. That holds for a right the new table takes away as well: leave out the box the error names and send the table again.
+   An error of status 409 is a table for another instance: step 3. 412 is one made for another `revision`: read the health and send your newest table. After a call you gave up, read the health again too, since that table may be held by now. 400 is a table that is wrong, and 503 one whose socket or CA could not be made, as when a box's directory is missing. Either way the table before stays, and no box of the new one is served. That holds for a right the new table takes away as well: leave out the box the error names and send the table again.
 
    204 does not say that every secret opened. Before you send values sealed earlier, see that `Client.Keys` holds each `keyId` of the table; seal again a value whose key is gone, as when the `keys` directory was lost and the gateway made a new key.
 6. **Put into a box** its directory `<folder>/boxes/<box>`, read-only, and nothing else of `<folder>`. Mount the directory, not the socket: a gateway started again makes a new socket in it. For a box that binds a secret, `Client.Authority` answers the CA it trusts.

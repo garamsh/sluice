@@ -18,8 +18,8 @@ import (
 
 // The paths of the control API.
 const (
-	// TablePath takes a Table by PUT and answers 204 when the gateway took it, and 409 when the table
-	// names another instance.
+	// TablePath takes a Table by PUT and answers 204 when the gateway took it, 409 when the table
+	// names another instance, and 412 when it names another revision than the gateway is at.
 	TablePath = "/v1/table"
 	// HealthPath answers the gateway's Health by GET.
 	HealthPath = "/v1/health"
@@ -49,8 +49,13 @@ func AuthorityPath(id string) string { return "/v1/workspaces/" + id + "/ca" }
 //
 // Instance, when it is not empty, is the Health.Instance of the one process that may take the table:
 // any other answers 409 and keeps the table it holds (sluice ADR 0027).
+//
+// Replaces, when it is set, is the Health.Revision that the table was made for, and Instance is then
+// set too. A gateway at another answers 412 and keeps the table it holds, so a table whose sender gave
+// it up takes the place of none that came after it (sluice ADR 0033).
 type Table struct {
 	Instance          string         `json:"instance,omitempty"`
+	Replaces          *uint64        `json:"replaces,omitempty"`
 	Listen            netip.Addr     `json:"listen,omitzero"`
 	WorkspacePrefixes []netip.Prefix `json:"workspacePrefixes,omitempty"`
 	Forbidden         []netip.Prefix `json:"forbidden"`
@@ -125,11 +130,13 @@ const (
 const MaxSocketPath = 103
 
 // Health is what the gateway answers at HealthPath: its release's tag, empty in a build that is no
-// release's; its instance, a value of this process and of no other; whether it holds a table, the address it listens on when it does, and how many
+// release's; its instance, a value of this process and of no other; its revision, how many tables this
+// process has taken; whether it holds a table, the address it listens on when it does, and how many
 // workspaces the table holds. An answer means that the gateway takes a table (sluice ADR 0027).
 type Health struct {
 	Version    string         `json:"version,omitempty"`
 	Instance   string         `json:"instance,omitempty"`
+	Revision   uint64         `json:"revision"`
 	Table      bool           `json:"table"`
 	Listen     netip.AddrPort `json:"listen,omitzero"`
 	Workspaces int            `json:"workspaces"`
@@ -224,6 +231,9 @@ func (a Allowed) LLMBinding(name string) (Bound, bool) {
 // of one id or one source address, and two sockets of one path; and a secret or a binding
 // checkSecrets or checkBindings refuses.
 func (t Table) Check() (Rules, error) {
+	if t.Replaces != nil && t.Instance == "" {
+		return Rules{}, errors.New("the table names the revision it replaces and not the instance that is at it")
+	}
 	if t.Listen.IsValid() {
 		switch {
 		case !t.Listen.Is4():

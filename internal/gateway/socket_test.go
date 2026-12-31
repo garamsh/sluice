@@ -121,7 +121,7 @@ func TestSockets_EachWorkspaceReachesOnlyItsHostsAndPutsInOnlyItsSecret(t *testi
 	assert.Empty(t, f.listens, "a table of sockets alone opens no TCP listener")
 	assert.Empty(t, f.llmListeners, "nor a TCP LLM listener")
 	h := f.gw.Health()
-	assert.Equal(t, egressapi.Health{Instance: testInstance, Table: true, Workspaces: 2}, h)
+	assert.Equal(t, egressapi.Health{Instance: testInstance, Revision: 1, Table: true, Workspaces: 2}, h)
 
 	assert.Equal(t, http.StatusOK, connectOn(t, a.Socket, "api.example.com:443"), "a's own host")
 	assert.Equal(t, http.StatusForbidden, connectOn(t, b.Socket, "api.example.com:443"), "a's host, which b does not name")

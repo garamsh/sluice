@@ -364,3 +364,50 @@ func TestGateway_RefusesTheRequestWhenTheBrokerDoesNotTrustTheDevicesCertificate
 		})
 	}
 }
+
+func TestGateway_EndsNoRequestAlreadySentWhenTheBrokerDiscardsItsToken(t *testing.T) {
+	s := &brokertest.Server{}
+	words, answers := make(chan struct{}), make(chan uint64, 1)
+	s.Discards = func(stream tokenv1.TokenBroker_DiscardTokensServer) error {
+		if err := stream.SendHeader(nil); err != nil {
+			return err
+		}
+		<-words
+		if err := stream.Send(&tokenv1.DiscardTokensResponse{Number: 7, Workspace: &tokenv1.Workspace{Id: workspaceID}}); err != nil {
+			return err
+		}
+		a, err := stream.Recv()
+		if err != nil {
+			return err
+		}
+		answers <- a.GetNumber()
+		<-stream.Context().Done()
+		return nil
+	}
+	f, _ := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	arrived, release := make(chan string, 1), make(chan struct{})
+	is := newIssuer(t)
+	f.roots.AddCert(is.cert)
+	f.serveTLSWith(is, "api.github.com", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrived <- r.Header.Get("Authorization")
+		<-release
+		_, _ = io.WriteString(w, "done")
+	}))
+	cl := f.client()
+
+	answered := make(chan int, 1)
+	go func() {
+		res, err := cl.Do(newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "token GH_TOKEN"))
+		if !assert.NoError(t, err) {
+			answered <- 0
+			return
+		}
+		_ = res.Body.Close()
+		answered <- res.StatusCode
+	}()
+	assert.Equal(t, "Bearer "+brokertest.Marker+"1", <-arrived)
+	close(words)
+	assert.EqualValues(t, 7, <-answers)
+	close(release)
+	assert.Equal(t, http.StatusOK, <-answered)
+}

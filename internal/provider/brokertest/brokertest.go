@@ -26,6 +26,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -37,10 +38,14 @@ import (
 const Marker = "BROKERTOKEN-"
 
 // Server is the fake broker. Answer, when set, answers the n-th call, counted from 1; Default
-// answers otherwise.
+// answers otherwise. Discards, when set before it is served, serves each DiscardTokens stream;
+// otherwise the broker lacks the method. Options are added to the server's, after a keepalive
+// policy that lets a client ping as often as token.proto asks of a broker.
 type Server struct {
 	tokenv1.UnimplementedTokenBrokerServer
-	Answer func(n int, req *tokenv1.IssueTokenRequest) (*tokenv1.IssueTokenResponse, error)
+	Answer   func(n int, req *tokenv1.IssueTokenRequest) (*tokenv1.IssueTokenResponse, error)
+	Discards func(tokenv1.TokenBroker_DiscardTokensServer) error
+	Options  []grpc.ServerOption
 
 	mu       sync.Mutex
 	requests []*tokenv1.IssueTokenRequest
@@ -71,6 +76,14 @@ func (s *Server) IssueToken(ctx context.Context, req *tokenv1.IssueTokenRequest)
 		return answer(n, req)
 	}
 	return Default(n), nil
+}
+
+// DiscardTokens serves stream with Discards, or answers as a broker without the method.
+func (s *Server) DiscardTokens(stream tokenv1.TokenBroker_DiscardTokensServer) error {
+	if s.Discards == nil {
+		return s.UnimplementedTokenBrokerServer.DiscardTokens(stream)
+	}
+	return s.Discards(stream)
 }
 
 // Requests returns what the broker was asked, in order.
@@ -127,7 +140,7 @@ func ServeUnix(t testing.TB, s *Server) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	serve(t, grpc.NewServer(), s, l)
+	serve(t, s, l)
 	return "unix://" + path
 }
 
@@ -181,7 +194,7 @@ func ServeRotatingMTLS(t testing.TB, s *Server, clients *x509.CertPool) *Rotatin
 		conf.ClientAuth, conf.ClientCAs = tls.RequireAndVerifyClientCert, clients
 	}
 	creds := credentials.NewTLS(conf)
-	serve(t, grpc.NewServer(grpc.Creds(creds)), s, &tracked{Listener: l, b: b})
+	serve(t, s, &tracked{Listener: l, b: b}, grpc.Creds(creds))
 	return b
 }
 
@@ -232,7 +245,9 @@ func (l *tracked) Accept() (net.Conn, error) {
 	return c, err
 }
 
-func serve(t testing.TB, srv *grpc.Server, s *Server, l net.Listener) {
+func serve(t testing.TB, s *Server, l net.Listener, opts ...grpc.ServerOption) {
+	opts = append(opts, grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 20 * time.Second}))
+	srv := grpc.NewServer(append(opts, s.Options...)...)
 	tokenv1.RegisterTokenBrokerServer(srv, s)
 	go func() { _ = srv.Serve(l) }()
 	t.Cleanup(srv.Stop)

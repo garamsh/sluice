@@ -377,6 +377,115 @@ func (x *Header) GetScheme() string {
 	return ""
 }
 
+// DiscardTokensResponse is a word from the broker: drop the tokens of one workspace. The gateway
+// drops every token it holds for the workspace, of every connection and principal, with the proof
+// key made for each, and then answers. A token it asked for before the word came, and is answered
+// after, is not kept either: the requests that wait for it ask again. A request that already has
+// its token goes out with it. The gateway takes one word at a time, so a broker that sends words
+// faster than it reads the answers is held back by the stream's flow control. A broker sends no
+// word as part of answering IssueToken, which would leave the request asking again until it times
+// out. A word out of form, one that names no workspace ID, ends the stream and nothing else.
+type DiscardTokensResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// A number the broker picks, which the answer repeats.
+	Number uint64 `protobuf:"varint,1,opt,name=number,proto3" json:"number,omitempty"`
+	// The workspace, as IssueToken names it. Its id alone picks the tokens: the sandbox is not read.
+	// A workspace the gateway does not know, or holds nothing for, is answered like any other.
+	Workspace     *Workspace `protobuf:"bytes,2,opt,name=workspace,proto3" json:"workspace,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DiscardTokensResponse) Reset() {
+	*x = DiscardTokensResponse{}
+	mi := &file_sluice_token_v1_token_proto_msgTypes[5]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DiscardTokensResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DiscardTokensResponse) ProtoMessage() {}
+
+func (x *DiscardTokensResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_sluice_token_v1_token_proto_msgTypes[5]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DiscardTokensResponse.ProtoReflect.Descriptor instead.
+func (*DiscardTokensResponse) Descriptor() ([]byte, []int) {
+	return file_sluice_token_v1_token_proto_rawDescGZIP(), []int{5}
+}
+
+func (x *DiscardTokensResponse) GetNumber() uint64 {
+	if x != nil {
+		return x.Number
+	}
+	return 0
+}
+
+func (x *DiscardTokensResponse) GetWorkspace() *Workspace {
+	if x != nil {
+		return x.Workspace
+	}
+	return nil
+}
+
+// DiscardTokensRequest is the gateway's answer to a word: the tokens are dropped.
+type DiscardTokensRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The number of the word it answers.
+	Number        uint64 `protobuf:"varint,1,opt,name=number,proto3" json:"number,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DiscardTokensRequest) Reset() {
+	*x = DiscardTokensRequest{}
+	mi := &file_sluice_token_v1_token_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DiscardTokensRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DiscardTokensRequest) ProtoMessage() {}
+
+func (x *DiscardTokensRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_sluice_token_v1_token_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DiscardTokensRequest.ProtoReflect.Descriptor instead.
+func (*DiscardTokensRequest) Descriptor() ([]byte, []int) {
+	return file_sluice_token_v1_token_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *DiscardTokensRequest) GetNumber() uint64 {
+	if x != nil {
+		return x.Number
+	}
+	return 0
+}
+
 var File_sluice_token_v1_token_proto protoreflect.FileDescriptor
 
 const file_sluice_token_v1_token_proto_rawDesc = "" +
@@ -407,10 +516,16 @@ const file_sluice_token_v1_token_proto_rawDesc = "" +
 	"token_type\x18\x06 \x01(\tR\ttokenType\"4\n" +
 	"\x06Header\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x16\n" +
-	"\x06scheme\x18\x02 \x01(\tR\x06scheme2d\n" +
+	"\x06scheme\x18\x02 \x01(\tR\x06scheme\"i\n" +
+	"\x15DiscardTokensResponse\x12\x16\n" +
+	"\x06number\x18\x01 \x01(\x04R\x06number\x128\n" +
+	"\tworkspace\x18\x02 \x01(\v2\x1a.sluice.token.v1.WorkspaceR\tworkspace\".\n" +
+	"\x14DiscardTokensRequest\x12\x16\n" +
+	"\x06number\x18\x01 \x01(\x04R\x06number2\xc8\x01\n" +
 	"\vTokenBroker\x12U\n" +
 	"\n" +
-	"IssueToken\x12\".sluice.token.v1.IssueTokenRequest\x1a#.sluice.token.v1.IssueTokenResponseB4Z2github.com/garamsh/sluice/tokenapi/tokenv1;tokenv1b\x06proto3"
+	"IssueToken\x12\".sluice.token.v1.IssueTokenRequest\x1a#.sluice.token.v1.IssueTokenResponse\x12b\n" +
+	"\rDiscardTokens\x12%.sluice.token.v1.DiscardTokensRequest\x1a&.sluice.token.v1.DiscardTokensResponse(\x010\x01B4Z2github.com/garamsh/sluice/tokenapi/tokenv1;tokenv1b\x06proto3"
 
 var (
 	file_sluice_token_v1_token_proto_rawDescOnce sync.Once
@@ -424,27 +539,32 @@ func file_sluice_token_v1_token_proto_rawDescGZIP() []byte {
 	return file_sluice_token_v1_token_proto_rawDescData
 }
 
-var file_sluice_token_v1_token_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
+var file_sluice_token_v1_token_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_sluice_token_v1_token_proto_goTypes = []any{
 	(*IssueTokenRequest)(nil),     // 0: sluice.token.v1.IssueTokenRequest
 	(*Workspace)(nil),             // 1: sluice.token.v1.Workspace
 	(*Sandbox)(nil),               // 2: sluice.token.v1.Sandbox
 	(*IssueTokenResponse)(nil),    // 3: sluice.token.v1.IssueTokenResponse
 	(*Header)(nil),                // 4: sluice.token.v1.Header
-	(*timestamppb.Timestamp)(nil), // 5: google.protobuf.Timestamp
+	(*DiscardTokensResponse)(nil), // 5: sluice.token.v1.DiscardTokensResponse
+	(*DiscardTokensRequest)(nil),  // 6: sluice.token.v1.DiscardTokensRequest
+	(*timestamppb.Timestamp)(nil), // 7: google.protobuf.Timestamp
 }
 var file_sluice_token_v1_token_proto_depIdxs = []int32{
 	1, // 0: sluice.token.v1.IssueTokenRequest.workspace:type_name -> sluice.token.v1.Workspace
 	2, // 1: sluice.token.v1.Workspace.sandbox:type_name -> sluice.token.v1.Sandbox
-	5, // 2: sluice.token.v1.IssueTokenResponse.expires_at:type_name -> google.protobuf.Timestamp
+	7, // 2: sluice.token.v1.IssueTokenResponse.expires_at:type_name -> google.protobuf.Timestamp
 	4, // 3: sluice.token.v1.IssueTokenResponse.header:type_name -> sluice.token.v1.Header
-	0, // 4: sluice.token.v1.TokenBroker.IssueToken:input_type -> sluice.token.v1.IssueTokenRequest
-	3, // 5: sluice.token.v1.TokenBroker.IssueToken:output_type -> sluice.token.v1.IssueTokenResponse
-	5, // [5:6] is the sub-list for method output_type
-	4, // [4:5] is the sub-list for method input_type
-	4, // [4:4] is the sub-list for extension type_name
-	4, // [4:4] is the sub-list for extension extendee
-	0, // [0:4] is the sub-list for field type_name
+	1, // 4: sluice.token.v1.DiscardTokensResponse.workspace:type_name -> sluice.token.v1.Workspace
+	0, // 5: sluice.token.v1.TokenBroker.IssueToken:input_type -> sluice.token.v1.IssueTokenRequest
+	6, // 6: sluice.token.v1.TokenBroker.DiscardTokens:input_type -> sluice.token.v1.DiscardTokensRequest
+	3, // 7: sluice.token.v1.TokenBroker.IssueToken:output_type -> sluice.token.v1.IssueTokenResponse
+	5, // 8: sluice.token.v1.TokenBroker.DiscardTokens:output_type -> sluice.token.v1.DiscardTokensResponse
+	7, // [7:9] is the sub-list for method output_type
+	5, // [5:7] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_sluice_token_v1_token_proto_init() }
@@ -458,7 +578,7 @@ func file_sluice_token_v1_token_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_sluice_token_v1_token_proto_rawDesc), len(file_sluice_token_v1_token_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   5,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

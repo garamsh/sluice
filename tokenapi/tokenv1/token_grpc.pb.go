@@ -24,7 +24,8 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	TokenBroker_IssueToken_FullMethodName = "/sluice.token.v1.TokenBroker/IssueToken"
+	TokenBroker_IssueToken_FullMethodName    = "/sluice.token.v1.TokenBroker/IssueToken"
+	TokenBroker_DiscardTokens_FullMethodName = "/sluice.token.v1.TokenBroker/DiscardTokens"
 )
 
 // TokenBrokerClient is the client API for TokenBroker service.
@@ -39,6 +40,38 @@ const (
 // UNAVAILABLE when it cannot issue one now.
 type TokenBrokerClient interface {
 	IssueToken(ctx context.Context, in *IssueTokenRequest, opts ...grpc.CallOption) (*IssueTokenResponse, error)
+	// DiscardTokens lets the broker make the gateway drop, at once, the tokens it holds for one
+	// workspace. The gateway opens the stream and keeps it open, one for each gateway, with the
+	// credentials it sends IssueToken: the broker sends DiscardTokensResponse, a word, and the
+	// gateway answers each with DiscardTokensRequest. The names are gRPC's: the request is the side
+	// that opened the stream, not the side that asks (sluice ADR 0034).
+	//
+	// Support: a broker without this method, which answers UNIMPLEMENTED, gets IssueToken as before,
+	// and the gateway tries the stream again with a growing wait of at most 30 seconds, so a broker
+	// that gains the method needs no gateway restart. A gateway from before this method never opens
+	// it.
+	//
+	// Opening: the broker sends the response headers as soon as it takes the stream. On them, the
+	// gateway drops every token it holds from the broker, so none issued while there was no stream
+	// stays; until they come, or the first word, such a token is still used. A broker that wants the
+	// credentials renewed, such as an expired service account token, ends the stream.
+	//
+	// End: the gateway opens a stream again, after one that ended or could not be opened, with a wait
+	// that doubles from 1 second to 30. Once the broker has taken a stream, by its response headers,
+	// in the life of the gateway's process, the gateway drops every token it holds from the broker
+	// when a stream ends, whichever side ends it, or cannot be opened, since it may have missed a
+	// word; UNIMPLEMENTED with no headers alone drops nothing. Before the broker has taken one, a
+	// stream that cannot be opened drops nothing, so a broker without this method may restart. A word
+	// not answered when the stream ends needs no resend: its tokens are dropped.
+	//
+	// Keepalive: while the stream is open the gateway sends an HTTP/2 ping after 30 seconds with
+	// nothing from the broker, and ends the stream when 10 more seconds bring no answer. So where
+	// the broker finds the stream gone and the gateway has not, the gateway keeps a token at most 40
+	// seconds after it last heard from the broker, or from what answers its pings, such as a proxy
+	// that ends HTTP/2 between them. A broker that serves this method lets a client ping every 20
+	// seconds or less while a stream is open: in grpc-go, a KeepaliveEnforcementPolicy whose MinTime
+	// is at most 20s. grpc-go's default, 5 minutes, closes the connection after a few pings.
+	DiscardTokens(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[DiscardTokensRequest, DiscardTokensResponse], error)
 }
 
 type tokenBrokerClient struct {
@@ -59,6 +92,19 @@ func (c *tokenBrokerClient) IssueToken(ctx context.Context, in *IssueTokenReques
 	return out, nil
 }
 
+func (c *tokenBrokerClient) DiscardTokens(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[DiscardTokensRequest, DiscardTokensResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &TokenBroker_ServiceDesc.Streams[0], TokenBroker_DiscardTokens_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[DiscardTokensRequest, DiscardTokensResponse]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type TokenBroker_DiscardTokensClient = grpc.BidiStreamingClient[DiscardTokensRequest, DiscardTokensResponse]
+
 // TokenBrokerServer is the server API for TokenBroker service.
 // All implementations must embed UnimplementedTokenBrokerServer
 // for forward compatibility.
@@ -71,6 +117,38 @@ func (c *tokenBrokerClient) IssueToken(ctx context.Context, in *IssueTokenReques
 // UNAVAILABLE when it cannot issue one now.
 type TokenBrokerServer interface {
 	IssueToken(context.Context, *IssueTokenRequest) (*IssueTokenResponse, error)
+	// DiscardTokens lets the broker make the gateway drop, at once, the tokens it holds for one
+	// workspace. The gateway opens the stream and keeps it open, one for each gateway, with the
+	// credentials it sends IssueToken: the broker sends DiscardTokensResponse, a word, and the
+	// gateway answers each with DiscardTokensRequest. The names are gRPC's: the request is the side
+	// that opened the stream, not the side that asks (sluice ADR 0034).
+	//
+	// Support: a broker without this method, which answers UNIMPLEMENTED, gets IssueToken as before,
+	// and the gateway tries the stream again with a growing wait of at most 30 seconds, so a broker
+	// that gains the method needs no gateway restart. A gateway from before this method never opens
+	// it.
+	//
+	// Opening: the broker sends the response headers as soon as it takes the stream. On them, the
+	// gateway drops every token it holds from the broker, so none issued while there was no stream
+	// stays; until they come, or the first word, such a token is still used. A broker that wants the
+	// credentials renewed, such as an expired service account token, ends the stream.
+	//
+	// End: the gateway opens a stream again, after one that ended or could not be opened, with a wait
+	// that doubles from 1 second to 30. Once the broker has taken a stream, by its response headers,
+	// in the life of the gateway's process, the gateway drops every token it holds from the broker
+	// when a stream ends, whichever side ends it, or cannot be opened, since it may have missed a
+	// word; UNIMPLEMENTED with no headers alone drops nothing. Before the broker has taken one, a
+	// stream that cannot be opened drops nothing, so a broker without this method may restart. A word
+	// not answered when the stream ends needs no resend: its tokens are dropped.
+	//
+	// Keepalive: while the stream is open the gateway sends an HTTP/2 ping after 30 seconds with
+	// nothing from the broker, and ends the stream when 10 more seconds bring no answer. So where
+	// the broker finds the stream gone and the gateway has not, the gateway keeps a token at most 40
+	// seconds after it last heard from the broker, or from what answers its pings, such as a proxy
+	// that ends HTTP/2 between them. A broker that serves this method lets a client ping every 20
+	// seconds or less while a stream is open: in grpc-go, a KeepaliveEnforcementPolicy whose MinTime
+	// is at most 20s. grpc-go's default, 5 minutes, closes the connection after a few pings.
+	DiscardTokens(grpc.BidiStreamingServer[DiscardTokensRequest, DiscardTokensResponse]) error
 	mustEmbedUnimplementedTokenBrokerServer()
 }
 
@@ -83,6 +161,9 @@ type UnimplementedTokenBrokerServer struct{}
 
 func (UnimplementedTokenBrokerServer) IssueToken(context.Context, *IssueTokenRequest) (*IssueTokenResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method IssueToken not implemented")
+}
+func (UnimplementedTokenBrokerServer) DiscardTokens(grpc.BidiStreamingServer[DiscardTokensRequest, DiscardTokensResponse]) error {
+	return status.Error(codes.Unimplemented, "method DiscardTokens not implemented")
 }
 func (UnimplementedTokenBrokerServer) mustEmbedUnimplementedTokenBrokerServer() {}
 func (UnimplementedTokenBrokerServer) testEmbeddedByValue()                     {}
@@ -123,6 +204,13 @@ func _TokenBroker_IssueToken_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _TokenBroker_DiscardTokens_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(TokenBrokerServer).DiscardTokens(&grpc.GenericServerStream[DiscardTokensRequest, DiscardTokensResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type TokenBroker_DiscardTokensServer = grpc.BidiStreamingServer[DiscardTokensRequest, DiscardTokensResponse]
+
 // TokenBroker_ServiceDesc is the grpc.ServiceDesc for TokenBroker service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -135,6 +223,13 @@ var TokenBroker_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _TokenBroker_IssueToken_Handler,
 		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "DiscardTokens",
+			Handler:       _TokenBroker_DiscardTokens_Handler,
+			ServerStreams: true,
+			ClientStreams: true,
+		},
+	},
 	Metadata: "sluice/token/v1/token.proto",
 }

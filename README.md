@@ -24,7 +24,8 @@ The code came from [garamsh/mvmd](https://github.com/garamsh/mvmd)
 - `sealed/`: the sealed-secret format, a Go module of its own
   (`github.com/garamsh/sluice/sealed`).
 - `tokenapi/`: the token broker's gRPC API, `sluice.token.v1.TokenBroker`,
-  which the gateway asks its caller's broker for an app's token with, and
+  which the gateway asks its caller's broker for an app's token with and
+  the broker has it drop one over, and
   its generated Go code (`make gen`), a Go module of its own
   (`github.com/garamsh/sluice/tokenapi`).
 - `packaging/`: the Linux packages' unit, system user and maintainer

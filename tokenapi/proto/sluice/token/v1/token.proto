@@ -18,6 +18,39 @@ option go_package = "github.com/garamsh/sluice/tokenapi/tokenv1;tokenv1";
 // UNAVAILABLE when it cannot issue one now.
 service TokenBroker {
   rpc IssueToken(IssueTokenRequest) returns (IssueTokenResponse);
+
+  // DiscardTokens lets the broker make the gateway drop, at once, the tokens it holds for one
+  // workspace. The gateway opens the stream and keeps it open, one for each gateway, with the
+  // credentials it sends IssueToken: the broker sends DiscardTokensResponse, a word, and the
+  // gateway answers each with DiscardTokensRequest. The names are gRPC's: the request is the side
+  // that opened the stream, not the side that asks (sluice ADR 0034).
+  //
+  // Support: a broker without this method, which answers UNIMPLEMENTED, gets IssueToken as before,
+  // and the gateway tries the stream again with a growing wait of at most 30 seconds, so a broker
+  // that gains the method needs no gateway restart. A gateway from before this method never opens
+  // it.
+  //
+  // Opening: the broker sends the response headers as soon as it takes the stream. On them, the
+  // gateway drops every token it holds from the broker, so none issued while there was no stream
+  // stays; until they come, or the first word, such a token is still used. A broker that wants the
+  // credentials renewed, such as an expired service account token, ends the stream.
+  //
+  // End: the gateway opens a stream again, after one that ended or could not be opened, with a wait
+  // that doubles from 1 second to 30. Once the broker has taken a stream, by its response headers,
+  // in the life of the gateway's process, the gateway drops every token it holds from the broker
+  // when a stream ends, whichever side ends it, or cannot be opened, since it may have missed a
+  // word; UNIMPLEMENTED with no headers alone drops nothing. Before the broker has taken one, a
+  // stream that cannot be opened drops nothing, so a broker without this method may restart. A word
+  // not answered when the stream ends needs no resend: its tokens are dropped.
+  //
+  // Keepalive: while the stream is open the gateway sends an HTTP/2 ping after 30 seconds with
+  // nothing from the broker, and ends the stream when 10 more seconds bring no answer. So where
+  // the broker finds the stream gone and the gateway has not, the gateway keeps a token at most 40
+  // seconds after it last heard from the broker, or from what answers its pings, such as a proxy
+  // that ends HTTP/2 between them. A broker that serves this method lets a client ping every 20
+  // seconds or less while a stream is open: in grpc-go, a KeepaliveEnforcementPolicy whose MinTime
+  // is at most 20s. grpc-go's default, 5 minutes, closes the connection after a few pings.
+  rpc DiscardTokens(stream DiscardTokensRequest) returns (stream DiscardTokensResponse);
 }
 
 message IssueTokenRequest {
@@ -84,4 +117,26 @@ message IssueTokenResponse {
 message Header {
   string name = 1;
   string scheme = 2;
+}
+
+// DiscardTokensResponse is a word from the broker: drop the tokens of one workspace. The gateway
+// drops every token it holds for the workspace, of every connection and principal, with the proof
+// key made for each, and then answers. A token it asked for before the word came, and is answered
+// after, is not kept either: the requests that wait for it ask again. A request that already has
+// its token goes out with it. The gateway takes one word at a time, so a broker that sends words
+// faster than it reads the answers is held back by the stream's flow control. A broker sends no
+// word as part of answering IssueToken, which would leave the request asking again until it times
+// out. A word out of form, one that names no workspace ID, ends the stream and nothing else.
+message DiscardTokensResponse {
+  // A number the broker picks, which the answer repeats.
+  uint64 number = 1;
+  // The workspace, as IssueToken names it. Its id alone picks the tokens: the sandbox is not read.
+  // A workspace the gateway does not know, or holds nothing for, is answered like any other.
+  Workspace workspace = 2;
+}
+
+// DiscardTokensRequest is the gateway's answer to a word: the tokens are dropped.
+message DiscardTokensRequest {
+  // The number of the word it answers.
+  uint64 number = 1;
 }

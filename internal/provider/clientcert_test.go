@@ -1,7 +1,6 @@
 package provider_test
 
 import (
-	"bytes"
 	"context"
 	"log/slog"
 	"os"
@@ -103,7 +102,7 @@ func TestBroker_ShowsThePairOnDiskAtEachNewConnection(t *testing.T) {
 
 func TestBroker_RefusesTheCallsWhileThePairCannotBeReadAndLogsNoKey(t *testing.T) {
 	s := &brokertest.Server{}
-	var log bytes.Buffer
+	var log syncLog
 	b, srv, _, keyFile := svidBroker(t, s, brokertest.NewTrustDomain(t), slog.New(slog.NewJSONHandler(&log, nil)))
 	key, err := os.ReadFile(keyFile)
 	require.NoError(t, err)

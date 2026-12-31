@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
@@ -47,12 +48,19 @@ var forbiddenHeaders = []string{"Host", "Content-Length", "Transfer-Encoding", "
 
 // Broker asks the caller's token broker, over sluice.token.v1.TokenBroker, for the access token of
 // an app connection for a workspace, and keeps each in memory alone until the earlier of its expiry
-// and BrokerReuse. It never writes a token anywhere, and its errors never hold one.
+// and BrokerReuse, or until the broker says to drop it over DiscardTokens (sluice ADR 0034). It
+// never writes a token anywhere, and its errors never hold one.
 type Broker struct {
-	conn      *grpc.ClientConn
-	client    tokenv1.TokenBrokerClient
-	tokenFile string
-	proofKey  func() (*ecdsa.PrivateKey, error)
+	conn   *grpc.ClientConn
+	client tokenv1.TokenBrokerClient
+	// discards is the connection the DiscardTokens stream alone is on, so its keepalive pings, and
+	// a broker closing a connection over them, never reach a call for a token.
+	discards      *grpc.ClientConn
+	stopDiscards  context.CancelFunc
+	discardsEnded chan struct{}
+	log           *slog.Logger
+	tokenFile     string
+	proofKey      func() (*ecdsa.PrivateKey, error)
 	// certFile and keyFile are the client certificate a dns:/// broker is shown, and its key.
 	certFile, keyFile string
 
@@ -64,6 +72,10 @@ type Broker struct {
 // held while it is asked for, so concurrent requests for the key wait for one answer instead of
 // each asking.
 type brokerSlot struct {
+	// dropped is set when the broker's tokens are discarded, and is guarded by Broker.mu: nothing
+	// the slot holds or is being asked for is used after it.
+	dropped bool
+
 	mu     sync.Mutex
 	issued core.Issued
 	proof  *ecdsa.PrivateKey
@@ -100,7 +112,7 @@ func WithProofKeys(gen func() (*ecdsa.PrivateKey, error)) BrokerOption {
 // NewBroker. It refuses a client certificate without its key, a key without its certificate, and
 // either for a unix:/// broker.
 func NewBroker(target, tokenFile, caFile string, log *slog.Logger, opts ...BrokerOption) (*Broker, error) {
-	b := &Broker{tokenFile: tokenFile, slots: map[core.BrokerKey]*brokerSlot{},
+	b := &Broker{tokenFile: tokenFile, log: log, slots: map[core.BrokerKey]*brokerSlot{},
 		proofKey: func() (*ecdsa.PrivateKey, error) { return ecdsa.GenerateKey(elliptic.P256(), rand.Reader) }}
 	for _, o := range opts {
 		o(b)
@@ -149,41 +161,69 @@ func NewBroker(target, tokenFile, caFile string, log *slog.Logger, opts ...Broke
 	if err != nil {
 		return nil, fmt.Errorf("the token broker %q: %w", target, err)
 	}
-	b.conn, b.client = conn, tokenv1.NewTokenBrokerClient(conn)
+	discards, err := grpc.NewClient(target, grpc.WithTransportCredentials(creds),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: discardPingAfter, Timeout: discardPingTimeout}))
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("the token broker %q: %w", target, err), conn.Close())
+	}
+	b.conn, b.client, b.discards = conn, tokenv1.NewTokenBrokerClient(conn), discards
+	ctx, stop := context.WithCancel(context.Background())
+	b.stopDiscards, b.discardsEnded = stop, make(chan struct{})
+	go b.followDiscards(ctx)
 	return b, nil
 }
 
-// Close closes the connection to the token broker.
-func (b *Broker) Close() error { return b.conn.Close() }
+// Close ends the DiscardTokens stream and closes the connections to the token broker.
+func (b *Broker) Close() error {
+	b.stopDiscards()
+	<-b.discardsEnded
+	return errors.Join(b.discards.Close(), b.conn.Close())
+}
 
 // Token returns the token for key at now: the one it holds while now is before the earlier of its
 // expiry and BrokerReuse after it was asked for, else one it asks the token broker for, sending the
-// public half of a proof key it makes for that token alone and holds in memory with it. The error
-// is an *Error, whose reason names the refusal's gRPC code but never what the broker wrote, the
-// gateway's own token or an access token.
+// public half of a proof key it makes for that token alone and holds in memory with it. A token
+// discarded while it was asked for is not returned: it asks again. The error is an *Error, whose
+// reason names the refusal's gRPC code but never what the broker wrote, the gateway's own token or
+// an access token.
 func (b *Broker) Token(ctx context.Context, key core.BrokerKey, now time.Time) (core.Issued, error) {
-	b.mu.Lock()
-	s := b.slots[key]
-	if s == nil {
-		s = &brokerSlot{}
-		b.slots[key] = s
-	}
-	b.mu.Unlock()
+	for {
+		b.mu.Lock()
+		s := b.slots[key]
+		if s == nil {
+			s = &brokerSlot{}
+			b.slots[key] = s
+		}
+		b.mu.Unlock()
 
+		issued, err := b.tokenIn(ctx, s, key, now)
+		b.mu.Lock()
+		dropped := s.dropped
+		b.mu.Unlock()
+		if err != nil || !dropped {
+			return issued, err
+		}
+	}
+}
+
+// tokenIn returns the token s holds for key at now, or asks for one and keeps it in s. It asks
+// nothing for a dropped slot, whose answer Token does not use.
+func (b *Broker) tokenIn(ctx context.Context, s *brokerSlot, key core.BrokerKey, now time.Time) (core.Issued, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	b.mu.Lock()
+	dropped := s.dropped
+	b.mu.Unlock()
+	if dropped {
+		return core.Issued{}, nil
+	}
 	if s.issued.Token != "" && now.Before(s.until) {
 		return s.issued, nil
 	}
 	s.issued, s.proof, s.until = core.Issued{}, nil, time.Time{}
-	if b.tokenFile != "" {
-		raw, err := os.ReadFile(b.tokenFile)
-		tok := strings.TrimSpace(string(raw))
-		clear(raw)
-		if err != nil || !headerSafe(tok) {
-			return core.Issued{}, &Error{"the gateway's token file could not be read, is empty or is not one token"}
-		}
-		ctx = metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok)
+	ctx, err := b.authorize(ctx)
+	if err != nil {
+		return core.Issued{}, err
 	}
 	proof, err := b.proofKey()
 	if err != nil {
@@ -216,6 +256,21 @@ func (b *Broker) Token(ctx context.Context, key core.BrokerKey, now time.Time) (
 		s.until = expires
 	}
 	return issued, nil
+}
+
+// authorize returns ctx with the token the token file holds now as the call's authorization
+// metadata, or ctx itself with no token file.
+func (b *Broker) authorize(ctx context.Context) (context.Context, error) {
+	if b.tokenFile == "" {
+		return ctx, nil
+	}
+	raw, err := os.ReadFile(b.tokenFile)
+	tok := strings.TrimSpace(string(raw))
+	clear(raw)
+	if err != nil || !headerSafe(tok) {
+		return ctx, &Error{"the gateway's token file could not be read, is empty or is not one token"}
+	}
+	return metadata.AppendToOutgoingContext(ctx, "authorization", "Bearer "+tok), nil
 }
 
 // Forget drops the tokens, and the proof keys made for them, of every key keep does not hold, so a

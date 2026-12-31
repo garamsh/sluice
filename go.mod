@@ -13,7 +13,7 @@ replace (
 
 require (
 	github.com/cloudevents/sdk-go/v2 v2.16.2
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.17
 	github.com/garamsh/sluice/egressapi v0.1.0-dev.13
 	github.com/garamsh/sluice/sealed v0.1.0-dev.13
 	github.com/garamsh/sluice/tokenapi v0.1.0-dev.13

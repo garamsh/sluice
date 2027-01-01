@@ -436,8 +436,8 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	for i, s := range checked.HostServices() {
-		if err := core.CheckHostService(s.Addr(), t.Listen); err != nil {
+	for i, s := range t.HostServices {
+		if _, err := egressapi.CheckHostService(s, t.Listen); err != nil {
 			return fmt.Errorf("%w: hostServices[%d]: %v", ErrInvalid, i, err)
 		}
 	}

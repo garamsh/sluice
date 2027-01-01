@@ -82,6 +82,9 @@ type addressRange struct {
 	name   string
 }
 
+// The ranges below that a host service is refused for are also in egressapi/host_service.go, which
+// internal/gateway/host_service_ranges_test.go holds to these: change both.
+
 // closed are the ranges no Reach admits: IPv4's that are not global unicast, and the ranges of
 // IANA's special-purpose registries that are not globally reachable
 // (https://www.iana.org/assignments/iana-ipv4-special-registry,
@@ -170,19 +173,6 @@ func CheckAddress(a netip.Addr, n Networks, reach Reach) error {
 		if err := n.check(v4, reach); err != nil {
 			return fmt.Errorf("%v carries an IPv4 address: %w", a, err)
 		}
-	}
-	return nil
-}
-
-// CheckHostService refuses an address that no host service may be: one no destination may be at,
-// whatever lists it, as a loopback, link-local or metadata address, and listen, the address the gateway
-// listens at (sluice ADR 0037).
-func CheckHostService(a, listen netip.Addr) error {
-	if err := CheckAddress(a, Networks{}, ReachInternal); err != nil {
-		return err
-	}
-	if plain(a) == listen {
-		return fmt.Errorf("%v is the gateway's listen address", a)
 	}
 	return nil
 }

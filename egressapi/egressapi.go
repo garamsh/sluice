@@ -51,8 +51,8 @@ func AuthorityPath(id string) string { return "/v1/workspaces/" + id + "/ca" }
 // takes an address, that a workspace may be let reach: one opens only to a workspace whose Hosts and
 // Internal both name that address and port, by a connection or a request to the address itself and
 // never to a name that resolves to it (sluice ADR 0037). The gateway refuses a table that lists a
-// loopback, link-local or metadata address, or its Listen address. A gateway of a release before this
-// field refuses the whole table.
+// loopback, link-local or metadata address, or its Listen address. A gateway of a release before
+// v0.1.0-dev.18 refuses the whole table.
 //
 // Instance, when it is not empty, is the Health.Instance of the one process that may take the table:
 // any other answers 409 and keeps the table it holds (sluice ADR 0027).

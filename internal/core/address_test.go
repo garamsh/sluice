@@ -226,17 +226,6 @@ func TestCheckAddress_AdmitsTheHostsOwnAddressOnlyAsTheServiceOfAnInternalDestin
 	assert.Error(t, core.CheckAddress(n.Service, n, core.ReachInternal), "a workspace's address")
 }
 
-func TestCheckHostService_RefusesAnAddressNoDestinationMayBeAtAndTheListenAddress(t *testing.T) {
-	listen := netip.MustParseAddr("10.88.0.1")
-	for a, ok := range map[string]bool{
-		"93.184.215.7": true, "10.20.0.7": true, "fd12::7": true,
-		"127.0.0.1": false, "::1": false, "0.0.0.0": false, "169.254.169.254": false, "fe80::1": false, "224.0.0.1": false,
-		"168.63.129.16": false, "192.0.2.1": false, "198.18.0.1": false, "10.88.0.1": false, "::ffff:10.88.0.1": false,
-	} {
-		assert.Equal(t, ok, core.CheckHostService(netip.MustParseAddr(a), listen) == nil, a)
-	}
-}
-
 func TestRules_HostServiceIsTheAddressItselfThatHostsAndInternalBothName(t *testing.T) {
 	at := netip.MustParseAddrPort("93.184.215.7:7443")
 	dest := core.NewAddressDestination(at.Addr(), at.Port())

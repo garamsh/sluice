@@ -43,7 +43,7 @@ type destination struct {
 // connection was made.
 var unbound = refusal{http.StatusForbidden, "the workspace no longer binds a secret the request carries the placeholder of, or binds it otherwise"}
 
-// full refuses a request whose body the gateway reads for a secret when its workspace may not have
+// full refuses a request the gateway puts a secret in the body of when its workspace may not have
 // that body held.
 var full = refusal{http.StatusTooManyRequests, "the workspace's requests hold as many bytes of bodies as they may"}
 
@@ -141,14 +141,14 @@ func (a *answerWriter) Write(p []byte) (int, error) {
 
 // prepare puts in req each secret of bs it may, and returns the secrets it put in, by name, or the
 // refusal of req. It searches req's header names and values, its path and its query, and its body
-// when it reads it, which it does only when a secret that may be put in the body, or that names a
-// header, applies to to.
+// when it reads it, which it does only when a secret that may be put in the body applies to to.
 // A placeholder found anywhere whose secret is not allowed for to, or for req's path (sluice ADR
 // 0002), or with no verified TLS to it, refuses req, so none of its secrets is put in. One whose secret applies is put in the header values, and in the query and the body
 // only for a secret that turned them on; the path is never changed. A secret that names a header is
-// put in that header alone: a request that carries its placeholder anywhere else, its body and
-// trailers among the places, or whose header is not the scheme and the placeholder alone, or is
-// sent twice, is refused (sluice ADR 0036). value gives what is put in
+// put in that header alone: a request that carries its placeholder anywhere else it searches, or
+// whose header is not the scheme and the placeholder alone, or is sent twice, is refused. No body
+// is read for such a secret, so one it does not read for another secret goes on as it was sent
+// (sluice ADR 0036). value gives what is put in
 // for a secret, or the refusal when it cannot be had, and bound reports, once the body is read and
 // every value is had, whether the workspace still binds the secrets it puts in. A broker secret's token goes in the header
 // its token broker names, whose whole value it replaces, and nowhere else: a request whose
@@ -184,7 +184,7 @@ func prepare(req *http.Request, bs []core.Binding, to destination, read func() (
 	var body []byte
 	readBody := false
 	for _, b := range bs {
-		readBody = readBody || (b.Body || b.Header != nil) && applies(b)
+		readBody = readBody || b.Body && applies(b)
 	}
 	if readBody && req.Body != nil && req.Body != http.NoBody {
 		if enc := req.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {

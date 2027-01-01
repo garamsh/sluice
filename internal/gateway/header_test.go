@@ -2,6 +2,7 @@ package gateway_test
 
 import (
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -109,7 +110,6 @@ func TestGateway_RefusesThePlaceholderOfASecretWithAHeaderAnywhereElse(t *testin
 		"the header and another":            also("/x", "", "X-Copy", "GH_TOKEN"),
 		"the header and the path":           also("/GH_TOKEN", ""),
 		"the header and the query":          also("/x?t=GH_TOKEN", ""),
-		"the header and the body":           also("/x", "k=GH_TOKEN"),
 		"the header twice":                  also("/x", "", "Authorization", "Bearer GH_TOKEN"),
 		"the header twice, once without it": also("/x", "", "Authorization", "Basic eDp5"),
 		"the path alone": func(t *testing.T) *http.Request {
@@ -117,9 +117,6 @@ func TestGateway_RefusesThePlaceholderOfASecretWithAHeaderAnywhereElse(t *testin
 		},
 		"the query alone": func(t *testing.T) *http.Request {
 			return newRequest(t, http.MethodGet, "https://api.github.com/x?t=GH_TOKEN", "")
-		},
-		"the body alone": func(t *testing.T) *http.Request {
-			return newRequest(t, http.MethodPost, "https://api.github.com/x", "k=GH_TOKEN")
 		},
 		"the header twice under two letter cases": func(t *testing.T) *http.Request {
 			r := headed(t, "https://api.github.com/x", "")
@@ -142,47 +139,151 @@ func TestGateway_RefusesThePlaceholderOfASecretWithAHeaderAnywhereElse(t *testin
 	}
 }
 
-func TestGateway_RefusesThePlaceholderOfASecretWithAHeaderInATrailer(t *testing.T) {
-	f, hits := secretFixture(t, []string{"api.github.com"}, bearer)
+// received is what a destination got of a request, its trailers with it, which an echo does not
+// return.
+type received struct {
+	header, trailer http.Header
+	body            string
+}
+
+// receive starts a destination over TLS for api.github.com that sends what it got of each request.
+func (f *fixture) receive() <-chan received {
+	is := newIssuer(f.t)
+	f.roots.AddCert(is.cert)
+	got := make(chan received, 8)
+	f.serveTLSWith(is, "api.github.com", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		got <- received{header: r.Header, trailer: r.Trailer, body: string(b)}
+	}))
+	return got
+}
+
+// bodied is secretTable with bearer as GH_TOKEN and, as BODY_TOKEN, a second secret of
+// api.github.com that is put in the body.
+func bodied() egressapi.Table {
+	ref := egressapi.SecretRef{Caller: "alice", Name: "body"}
+	t := secretTable([]string{"api.github.com"}, bearer)
+	t.Workspaces[0].Bindings = append(t.Workspaces[0].Bindings, egressapi.Binding{Placeholder: "BODY_TOKEN", Secret: ref})
+	t.Secrets = append(t.Secrets, secret{Value: marker + "body", Body: true, Anywhere: true}.seal(ref, "api.github.com"))
+	return t
+}
+
+func TestGateway_ReadsNoBodyForASecretWithAHeader(t *testing.T) {
+	large := strings.Repeat("x", 2<<20) + "GH_TOKEN"
+	for name, tt := range map[string]struct{ body, encoding string }{
+		"above the bound a read body has": {body: large, encoding: "identity"},
+		"compressed":                      {body: "k=GH_TOKEN", encoding: "gzip"},
+		"with the placeholder":            {body: "k=GH_TOKEN", encoding: "identity"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, _ := secretFixture(t, []string{"api.github.com"}, bearer)
+			got := f.receive()
+			status, _, answer := do2(t, f.client(), headed(t, "https://api.github.com/x", tt.body, "Content-Encoding", tt.encoding))
+			require.Equal(t, http.StatusOK, status, answer)
+			r := <-got
+			assert.Equal(t, "Bearer "+value, r.header.Get("Authorization"), "the header's value alone is changed")
+			assert.Equal(t, tt.encoding, r.header.Get("Content-Encoding"))
+			assert.True(t, tt.body == r.body, "the body arrives as it was sent, with no value in it")
+		})
+	}
+}
+
+// do2 is do for a destination that does not answer with an echo.
+func do2(t *testing.T, cl *http.Client, req *http.Request) (int, http.Header, string) {
+	resp, err := cl.Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	b, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	return resp.StatusCode, resp.Header, string(b)
+}
+
+func TestGateway_StreamsTheBodyOfARequestOfASecretWithAHeader(t *testing.T) {
+	f, _ := secretFixture(t, []string{"api.github.com"}, bearer)
+	is := newIssuer(t)
+	f.roots.AddCert(is.cert)
+	first := make(chan string, 1)
+	f.serveTLSWith(is, "api.github.com", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b := make([]byte, len("first"))
+		_, _ = io.ReadFull(r.Body, b)
+		first <- string(b)
+		_, _ = io.Copy(io.Discard, r.Body)
+	}))
+	body, send := io.Pipe()
+	req := headed(t, "https://api.github.com/x", "")
+	req.Method, req.Body = http.MethodPost, body
+	status := make(chan int, 1)
+	cl := f.client()
+	go func() {
+		resp, err := cl.Do(req)
+		if err != nil {
+			status <- 0
+			return
+		}
+		_ = resp.Body.Close()
+		status <- resp.StatusCode
+	}()
+
+	_, err := io.WriteString(send, "first")
+	require.NoError(t, err)
+	select {
+	case got := <-first:
+		assert.Equal(t, "first", got)
+	case <-time.After(5 * time.Second):
+		t.Error("the destination got nothing of the body before the body ended")
+	}
+	require.NoError(t, send.Close())
+	assert.Equal(t, http.StatusOK, <-status)
+}
+
+// A trailer comes after a body the gateway does not read, so it is not searched, as for any other
+// secret whose body is not read; no value is put in it. With a body read for another secret, the
+// trailer is seen, and the placeholder in it refuses the request.
+func TestGateway_PutsNoValueOfASecretWithAHeaderInATrailer(t *testing.T) {
+	f, _ := secretFixture(t, []string{"api.github.com"}, bearer)
+	got := f.receive()
 	// send writes a chunked request with an undeclared trailer, which no http.Client sends.
-	send := func(header, trailer string) string {
+	send := func(header, body string) string {
 		c, err := net.Dial("tcp", f.gatewayAddr())
 		require.NoError(t, err)
 		defer func() { _ = c.Close() }()
 		require.NoError(t, c.SetDeadline(time.Now().Add(10*time.Second)))
 		_, err = io.WriteString(c, "POST http://api.github.com/x HTTP/1.1\r\nHost: api.github.com\r\n"+
-			"Authorization: "+header+"\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nk\r\n0\r\nX-After: "+trailer+"\r\n\r\n")
+			"Authorization: "+header+"\r\nTransfer-Encoding: chunked\r\n\r\n1\r\n"+body+"\r\n0\r\nX-After: GH_TOKEN\r\n\r\n")
 		require.NoError(t, err)
 		b, err := io.ReadAll(c)
 		require.NoError(t, err)
 		return string(b)
 	}
 
-	require.True(t, strings.HasPrefix(send("Bearer GH_TOKEN", "plain"), "HTTP/1.1 200 "), "control: a trailer without the placeholder")
+	answer := send("Bearer GH_TOKEN", "k")
+	require.True(t, strings.HasPrefix(answer, "HTTP/1.1 200 "), "%q", answer)
+	r := <-got
+	assert.Equal(t, "Bearer "+value, r.header.Get("Authorization"))
+	assert.NotContains(t, fmt.Sprint(r.trailer), marker, "no value is put in a trailer")
+	assert.Equal(t, "k", r.body)
+
+	require.NoError(t, f.gw.SetTable(bodied()))
 	for what, header := range map[string]string{"beside the header": "Bearer GH_TOKEN", "alone": "Bearer other"} {
-		answer := send(header, "GH_TOKEN")
+		answer = send(header, "k")
 		assert.True(t, strings.HasPrefix(answer, "HTTP/1.1 403 "), "%s: %q", what, answer)
 	}
-	assert.EqualValues(t, 1, hits.Load())
+	assert.Empty(t, got, "no refused request is forwarded")
 }
 
-func TestGateway_ReadsTheBodyOfARequestToAHostOfASecretWithAHeader(t *testing.T) {
-	tests := map[string]struct {
-		body     string
-		encoding string
-		status   int
-	}{
-		"compressed":      {body: "k", encoding: "gzip", status: http.StatusUnsupportedMediaType},
-		"above the bound": {body: strings.Repeat("x", 1<<20+1), encoding: "identity", status: http.StatusRequestEntityTooLarge},
-	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
-			f, hits := secretFixture(t, []string{"api.github.com"}, bearer)
-			status, _, answer := do(t, f.client(), headed(t, "https://api.github.com/x", tt.body, "Content-Encoding", tt.encoding))
-			assert.Equal(t, tt.status, status, answer)
-			assert.Zero(t, hits.Load(), "a body the gateway cannot search is not forwarded")
-		})
-	}
+func TestGateway_RefusesThePlaceholderOfASecretWithAHeaderInABodyReadForAnother(t *testing.T) {
+	f, hits := secretFixture(t, []string{"api.github.com"}, bearer)
+	require.NoError(t, f.gw.SetTable(bodied()))
+	cl := f.client()
+
+	status, got, answer := do(t, cl, headed(t, "https://api.github.com/x", "k=BODY_TOKEN"))
+	require.Equal(t, http.StatusOK, status, "control: a body without the placeholder: %s", answer)
+	assert.Equal(t, "k="+marker+"body", got.Body)
+
+	status, _, answer = do(t, cl, headed(t, "https://api.github.com/x", "k=BODY_TOKEN&l=GH_TOKEN"))
+	assert.Equal(t, http.StatusForbidden, status, answer)
+	assert.Contains(t, answer, "other than as the whole value of the header Authorization")
+	assert.EqualValues(t, 1, hits.Load())
 }
 
 func TestGateway_ForwardsAWrappedPlaceholderOfASecretWithAHeaderAsItIs(t *testing.T) {

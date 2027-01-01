@@ -30,6 +30,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
+	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/ca"
 	"github.com/garamsh/sluice/internal/core"
 	"github.com/garamsh/sluice/internal/events"
@@ -84,6 +85,10 @@ func run() error {
 	flag.Func("limited-name", "a `<name>=<port>[,<port>...]`, such as www.example.com=80,443: each public address the host's resolvers give for the name is reached on those ports alone, by whatever name or address a workspace asks for it (sluice ADR 0026); while the name cannot be found, a public destination no hosts entry names is refused; give the flag once for each name", func(s string) (err error) {
 		limitedNames, err = addLimitedName(limitedNames, s)
 		return err
+	})
+	destinationCAs := map[string]string{}
+	flag.Func("destination-ca-file", "a `<host>:<port>[,<host>:<port>...]=<file>`, such as 192.0.2.7:7443=/etc/sluice/ca.pem: a PEM file of the roots the certificates of those destinations must chain to in place of the host's, read again at each new connection; a destination is one name or IP address, as a request names it, with its port; while the file cannot be read or holds no certificate, those destinations are refused; give the flag once for each file (sluice ADR 0038)", func(s string) error {
+		return addDestinationCA(destinationCAs, s)
 	})
 	createKey := flag.Bool("create-key", false, "make an X25519 key where --key-store keeps it, PKCS#8 PEM, when none is held there, as a gateway run on its own on a PC needs: in the --keys directory, mode 0600, or in the OS keychain's item")
 	keyStore := flag.String("key-store", keys.StoreFile, "where the private keys are kept: \"file\", the --keys directory, or \"keychain\", one key in the OS keychain's item "+keys.KeychainService+"/--keychain-account (the Secret Service on Linux, the login keychain on macOS), or the --keys directory, with a warning, when there is no keychain")
@@ -238,9 +243,11 @@ func run() error {
 		Keys:           src.Load,
 		Ledger:         core.NewLedger(epoch, sink),
 		Dialer:         dialer,
-		Tokens:         provider.NewTokens(gateway.TokenClient(dialer, nil)),
-		LLMClient:      gateway.LLMClient(dialer, nil),
-		Broker:         tokenBrokerPort})
+		// A file that cannot be used refuses its destinations, not the start.
+		DestinationRoots: destinationRoots(destinationCAs, log),
+		Tokens:           provider.NewTokens(gateway.TokenClient(dialer, nil)),
+		LLMClient:        gateway.LLMClient(dialer, nil),
+		Broker:           tokenBrokerPort})
 	srv := &http.Server{Handler: g.ControlHandler(), ReadHeaderTimeout: 5 * time.Second}
 	errs := make(chan error, 1)
 	go func() { errs <- srv.Serve(l) }()
@@ -399,4 +406,46 @@ func metricsHandler() (metric.Meter, http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.Handle("GET /metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 	return sdkmetric.NewMeterProvider(sdkmetric.WithReader(exporter)).Meter("github.com/garamsh/sluice"), mux, nil
+}
+
+// addDestinationCA adds to into the file of each destination of s, a --destination-ca-file's value,
+// by gateway.DestinationKey. It refuses a destination that is not one name or address with its port,
+// and one that was added before.
+func addDestinationCA(into map[string]string, s string) error {
+	list, file, ok := strings.Cut(s, "=")
+	if !ok || file == "" {
+		return errors.New("it is not <host>:<port>[,<host>:<port>...]=<file>")
+	}
+	for one := range strings.SplitSeq(list, ",") {
+		d, err := egressapi.ParseHost(one)
+		if err != nil {
+			return err
+		}
+		if d.Wildcard() || !strings.Contains(one, ":") {
+			return fmt.Errorf("%q is not one name or address with its port", one)
+		}
+		host := d.Name()
+		if d.Addr().IsValid() {
+			host = d.Addr().String()
+		}
+		key := gateway.DestinationKey(host, d.Port())
+		if _, ok := into[key]; ok {
+			return fmt.Errorf("%q is given a file twice", one)
+		}
+		into[key] = file
+	}
+	return nil
+}
+
+// destinationRoots follows the file of each destination of files, one roots.File for each file.
+func destinationRoots(files map[string]string, log *slog.Logger) map[string]*roots.File {
+	read := map[string]*roots.File{}
+	out := map[string]*roots.File{}
+	for destination, file := range files {
+		if read[file] == nil {
+			read[file] = roots.Follow(file, log)
+		}
+		out[destination] = read[file]
+	}
+	return out
 }

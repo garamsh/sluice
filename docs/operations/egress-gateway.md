@@ -20,6 +20,8 @@ Checked by reading garamsh/mvmd at commit 11342c2d6d5e33e6627001ea1cb349ca23b7ac
 - Set the addresses of an internal name
 - Read what the gateway did
 - Take ports 80 and 443 without the proxy
+- Reach a service on the gateway's own host
+- Trust a CA for some destinations alone
 - Reach a database or a device with no proxy
 - Give a workspace the internet
 - Show the token broker the cluster's SVID
@@ -30,7 +32,7 @@ Checked by reading garamsh/mvmd at commit 11342c2d6d5e33e6627001ea1cb349ca23b7ac
 - **`--machine-gateway`** in `MVM_HOSTD_ARGS`, set to mvmd's `network.ipv4_gateway` ([install.md](https://github.com/garamsh/mvmd/blob/dev/docs/operations/install.md), step 5). The gateway listens there, on port 3128. Without the flag hostd refuses a Machine's create with 501 and names the flag. `mvmctl setup single-host` sets it from the template ([naru/set-up-a-single-host.md](https://github.com/garamsh/mvmd/blob/dev/docs/operations/naru/set-up-a-single-host.md)).
 - **`--management-prefix`** on a host that serves other people's Machines. With it, hostd's table `inet naru` admits a Machine's own address at the gateway's port and drops everything else there, host processes included. Without it, which is single-host mode, the port is open to the host's processes and to the LAN wherever it routes to the gateway's address. The gateway still forwards nothing for them, since no workspace has their source address ([naru/host.md](https://github.com/garamsh/mvmd/blob/dev/docs/architecture/naru/host.md) §The egress gateway).
 - **`--forbidden-prefix`** for each prefix of the host's LAN on such a host ([install.md](https://github.com/garamsh/mvmd/blob/dev/docs/operations/install.md) §Keep Machines off the host's LAN). The gateway refuses a name that resolves into one of them, or into a Machine prefix, the management prefix or orch's mesh, and every private address whether or not a prefix names it ([egress.md](../architecture/egress.md) §The address check).
-- **The destinations' CAs in the host's trust store.** The gateway verifies a destination's certificate against the host's trust store before it puts a secret in, and answers 502 when it does not verify. hostd copies the host's roots into each Machine's CA bundle when it creates the Machine. A destination with a private CA needs that CA installed on the host before the Machine is created. On Debian, put it in `/usr/local/share/ca-certificates/<name>.crt` and run `update-ca-certificates`. Then run `systemctl restart sluice`, because Go's `crypto/x509` reads the system roots once per process (`systemRootsPool` in `src/crypto/x509/root.go`, Go 1.27.4).
+- **The destinations' CAs in the host's trust store.** The gateway verifies a destination's certificate against the host's trust store before it puts a secret in, and answers 502 when it does not verify. hostd copies the host's roots into each Machine's CA bundle when it creates the Machine. A destination with a private CA needs that CA installed on the host before the Machine is created. On Debian, put it in `/usr/local/share/ca-certificates/<name>.crt` and run `update-ca-certificates`. Then run `systemctl restart sluice`, because Go's `crypto/x509` reads the system roots once per process (`systemRootsPool` in `src/crypto/x509/root.go`, Go 1.27.4). A CA that is to be trusted for some destinations alone is given to the gateway instead ([below](#trust-a-ca-for-some-destinations-alone)).
 
 ## The gateway key
 
@@ -250,7 +252,7 @@ What such a program, a desktop app or a node agent, changes when it takes the re
 1. **Give `workspacePrefixes`** when any workspace has a `source`: every prefix a workspace's address may be in, on this host and on the others. Take those prefixes out of `forbidden`. A table whose workspaces all have sockets leaves the field out.
 2. **Keep in `forbidden` the other ranges** of the network the gateway stands in, such as a cluster's Service, Pod and node ranges. A public range there needs an entry; a private one is refused with or without it. The networks the host's interfaces are in are refused with nothing listed. List the public addresses that lead to the host and are on none of its interfaces: the one a one-to-one NAT gives it, as a cloud's virtual machine has, and the outer address of the router it is behind. Leave out an address that a `--limited-name` leads to: `forbidden` closes every port of an address, the ones the flag lists too ([below](#give-a-workspace-the-internet)).
 3. **List each private service a workspace reaches** in that workspace's `internal`, as `<name>:<port>`, or `<address>:<port>` for one that has no name, with the port written, 443 too, and no `*.`. Name the same destination in its `hosts`: `internal` alone opens nothing, and neither does a wildcard in `hosts`. There is no list for the whole table. Where you know a service's addresses, set them ([below](#set-the-addresses-of-an-internal-name)).
-4. **Expect no way to loopback, link-local, a cloud's metadata service, the host's own addresses or another workspace** through `internal`. A service on the gateway's own host that a workspace needs moves to another address.
+4. **Expect no way to loopback, link-local, a cloud's metadata service, the host's own addresses or another workspace** through `internal`. A service on the gateway's own host that a workspace needs is listed in the table's `hostServices` as well ([below](#reach-a-service-on-the-gateways-own-host)).
 5. **Give a token provider a public address.** A GitHub App's `api` and an OAuth `tokenUrl` at a private address are refused. An `llm` secret's host may be private with nothing listed, and the workspace reaches it at the LLM listener alone.
 6. **Expect a table to end connections.** One whose workspace the new table no longer holds, or whose destination it no longer lets the workspace reach, is closed as the table is taken, a transfer under way among them. A request that waits on an open connection gets no secret the new table does not bind, or binds otherwise, and is answered 403. A table set again, or changed elsewhere, ends none ([ADR 0022](../architecture/adr/0022-a-workspace-holds-at-most-1024-connections-and-a-new-table-ends-those-it-gives-no-right-to.md)).
 7. **Expect a workspace to hold at most 1024 connections**, and a silent one to be ended after 2 hours and 4 minutes. The gateway holds at most 128 MiB of its requests' bodies, and a request to the LLM listener, or one whose body a secret is put in, above that is answered 429. `--max-connections`, `--idle-timeout` and `--max-llm-bodies-mib` change them. An `egress refused` line with `outcome=limited` and a `count` says how many were above a limit in a minute. `egress holds fewer connections than it is asked to` in the log means that the process's file limit is low: raise `LimitNOFILE` in the unit, or `ulimit -n`.
@@ -308,6 +310,41 @@ With the gateway stopped, a Machine reaches nothing but its direct exceptions. O
 A program that ignores `HTTPS_PROXY` leaves through the gateway when the host's firewall sends the workspace's TCP 80 and 443 to it (garamsh/mvmd#1146 does this on an mvmd host). Start the gateway with `--transparent-http-port 8080 --transparent-tls-port 8443` (any ports above 1024 the firewall sends to), and it takes them at the table's listen address: port 80 by the request's `Host`, port 443 by the TLS server name, each only to the workspace's hosts. A host a bound secret goes to is intercepted on 443 as through the proxy, so the workspace trusts its CA there as before.
 
 A program that asks a resolver of its own gets an answer from the gateway when the firewall also sends the workspace's UDP and TCP 53 to it. Add `--transparent-dns-port 5353` (any port above 1024), and the gateway answers there only the names the workspace's hosts permit, with the addresses it would connect to itself; any other name is answered `REFUSED` and never looked up ([ADR 0007](../architecture/adr/0007-the-gateway-answers-a-workspaces-dns-only-for-the-names-its-hosts-permit-with-the-addresses-the-address-check-admits.md)). From the workspace, `dig example.com` answers the addresses of a permitted `example.com`, and `dig example.org` answers `status: REFUSED` when the workspace's hosts do not name it.
+
+## Reach a service on the gateway's own host
+
+A workspace may reach a node's own service at a fixed address ([ADR 0037](../architecture/adr/0037-a-secrets-host-may-be-an-address-with-its-port-and-a-table-may-name-the-addresses-of-the-gateways-host-that-a-workspace-may-reach-amending-adr-0019-and-adr-0029.md)). Write the address with its port in three places, and in the secret's `hosts` when the gateway puts a secret in:
+
+```
+{"hostServices":["192.168.1.10:8443"],
+ "workspaces":[{"id":"tools","source":"10.88.0.5",
+   "hosts":["192.168.1.10:8443"],"internal":["192.168.1.10:8443"],...}],
+ "secrets":[{"hosts":["192.168.1.10:8443"],...}]}
+```
+
+- **Use the address, not a name,** in the request too. A name that resolves to the address is refused.
+- **Give the service a certificate that names the IP address** as a subject alternative name, when a secret is put in.
+- **Do not list loopback, link-local, a metadata service or the table's listen address.** The gateway refuses the whole table.
+- **Upgrade the gateway first.** One of an earlier release refuses a table with `hostServices`.
+
+To go back to an earlier release:
+
+1. **On the release that runs,** set a table without `hostServices` and without every workspace that was given a secret for an address. That removes their CAs.
+2. **Install the earlier release,** and give it only tables with no `hostServices` and no address in a secret's `hosts`.
+
+## Trust a CA for some destinations alone
+
+Give the gateway the CA's PEM file and the destinations it signs for, once for each file ([ADR 0038](../architecture/adr/0038-a-flag-gives-a-destination-a-ca-file-of-its-own-which-stands-for-the-hosts-trust-store-there-and-nowhere-else.md)):
+
+```
+--destination-ca-file 192.168.1.10:8443,tools.internal.example:443=/etc/sluice/tools-ca.pem
+```
+
+- **Write each destination as the request names it,** a name or an IP address, with its port. One for a name does not cover its address.
+- **The host's roots no longer count there.** A destination a public CA signs is refused while it is listed.
+- **Replace the file to change the CA.** The next connection reads it; the gateway is not restarted.
+- **Until a certificate is first read, its destinations are refused** with 502.
+- **Deleting or emptying the file does not withdraw the CA.** The gateway keeps trusting the one it last read. To stop trusting it, put another CA in the file, or restart the gateway.
 
 ## Reach a database or a device with no proxy
 

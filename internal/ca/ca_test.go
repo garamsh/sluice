@@ -2,10 +2,15 @@ package ca_test
 
 import (
 	"crypto"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"net"
+	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -189,4 +194,79 @@ func TestCA_IssuesTheLeafAsTheInsideNamesIt(t *testing.T) {
 
 	_, err = c.Issue("other.example.com", 443, now)
 	assert.ErrorIs(t, err, ca.ErrNotCovered)
+}
+
+func TestCA_IssuesALeafForAnAddressThatVerifiesForItAloneAndComesBackFromItsFile(t *testing.T) {
+	at := netip.MustParseAddr("192.0.2.7")
+	state := t.TempDir()
+	hosts := []core.Destination{core.NewAddressDestination(at, 7443)}
+	first := ca.NewStore(state)
+	c, err := ca.New("ws", hosts, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, first.Save("ws", c))
+
+	all, err := ca.NewStore(state).LoadAll()
+	require.NoError(t, err)
+	again := all["ws"]
+	require.NotNil(t, again)
+	assert.Equal(t, c.CertificatePEM(), again.CertificatePEM())
+	assert.True(t, again.Covers(at.String(), 7443))
+	assert.False(t, again.Covers(at.String(), 443))
+	leaf, err := again.Issue(at.String(), 7443, time.Now())
+	require.NoError(t, err)
+	parsed, err := x509.ParseCertificate(leaf.Chain[0])
+	require.NoError(t, err)
+	assert.Empty(t, parsed.DNSNames)
+	assert.Empty(t, parsed.Subject.CommonName, "no common name holds the address")
+	_, err = parsed.Verify(x509.VerifyOptions{Roots: roots(t, c), DNSName: at.String()})
+	require.NoError(t, err)
+	_, err = parsed.Verify(x509.VerifyOptions{Roots: roots(t, c), DNSName: "192.0.2.8"})
+	assert.Error(t, err)
+	_, err = again.Issue("192.0.2.8", 7443, time.Now())
+	assert.Error(t, err)
+}
+
+// verifyWithOpenSSL connects Python's ssl module, which is OpenSSL's, to addr, and has it verify the
+// server's certificate against the root in CA_PEM for SERVER_NAME.
+const verifyWithOpenSSL = `
+import os, socket, ssl, sys
+context = ssl.create_default_context(cadata=os.environ["CA_PEM"])
+with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=10) as raw:
+    with context.wrap_socket(raw, server_hostname=os.environ["SERVER_NAME"]) as s:
+        s.recv(1)
+`
+
+// OpenSSL reads a leaf otherwise than crypto/x509 does, and only in a handshake: a common name that
+// looks like a DNS name is held to the CA's name constraints when no DNS name stands beside it.
+func TestCA_LeafIsTakenByAnOpenSSLHandshake(t *testing.T) {
+	for _, host := range []string{"api.example.com", "192.0.2.7", "2001:db8::7"} {
+		t.Run(host, func(t *testing.T) {
+			d, err := egressapi.ParseHost(net.JoinHostPort(host, "7443"))
+			require.NoError(t, err)
+			dest := core.NewDestination(d.Name(), false, d.Port())
+			if d.Addr().IsValid() {
+				dest = core.NewAddressDestination(d.Addr(), d.Port())
+			}
+			c, err := ca.New("ws", []core.Destination{dest}, time.Now())
+			require.NoError(t, err)
+			leaf, err := c.Leaf(host, 7443, time.Now())
+			require.NoError(t, err)
+			l, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS12})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = l.Close() })
+			go func() {
+				conn, err := l.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_, _ = conn.Write([]byte("."))
+			}()
+
+			cmd := exec.Command("python3", "-I", "-c", verifyWithOpenSSL, strconv.Itoa(l.Addr().(*net.TCPAddr).Port))
+			cmd.Env = append(os.Environ(), "CA_PEM="+string(c.CertificatePEM()), "SERVER_NAME="+host)
+			out, err := cmd.CombinedOutput()
+			assert.NoError(t, err, string(out))
+		})
+	}
 }

@@ -204,3 +204,56 @@ func TestWorkspace_ReachesInsideOnlyWhereItsInternalAndItsHostsNameTheSameDestin
 	}
 	assert.Equal(t, core.ReachPublic, w.Reach("tools.example", 80))
 }
+
+// A host service is the one address of the host's own that an internal destination may be at.
+func TestCheckAddress_AdmitsTheHostsOwnAddressOnlyAsTheServiceOfAnInternalDestination(t *testing.T) {
+	own := netip.MustParseAddr("93.184.215.7")
+	n := networks
+	n.Service = own
+	assert.NoError(t, core.CheckAddress(own, n, core.ReachInternal))
+	assert.NoError(t, core.CheckAddress(netip.MustParseAddr("::ffff:93.184.215.7"), n, core.ReachInternal))
+	assert.Error(t, core.CheckAddress(own, n, core.ReachPublic))
+	assert.Error(t, core.CheckAddress(netip.MustParseAddr("10.20.0.7"), n, core.ReachInternal), "another of the host's own")
+	assert.Error(t, core.CheckAddress(own, networks, core.ReachInternal), "no service")
+	for _, a := range []string{"127.0.0.1", "::1", "169.254.169.254", "fe80::1", "0.0.0.0", "224.0.0.1", "168.63.129.16"} {
+		n := networks
+		n.Service = netip.MustParseAddr(a)
+		n.Own = []netip.Addr{n.Service}
+		assert.Error(t, core.CheckAddress(n.Service, n, core.ReachInternal), a)
+	}
+	n = networks
+	n.Service = netip.MustParseAddr("10.88.0.5")
+	assert.Error(t, core.CheckAddress(n.Service, n, core.ReachInternal), "a workspace's address")
+}
+
+func TestCheckHostService_RefusesAnAddressNoDestinationMayBeAtAndTheListenAddress(t *testing.T) {
+	listen := netip.MustParseAddr("10.88.0.1")
+	for a, ok := range map[string]bool{
+		"93.184.215.7": true, "10.20.0.7": true, "fd12::7": true,
+		"127.0.0.1": false, "::1": false, "0.0.0.0": false, "169.254.169.254": false, "fe80::1": false, "224.0.0.1": false,
+		"168.63.129.16": false, "192.0.2.1": false, "198.18.0.1": false, "10.88.0.1": false, "::ffff:10.88.0.1": false,
+	} {
+		assert.Equal(t, ok, core.CheckHostService(netip.MustParseAddr(a), listen) == nil, a)
+	}
+}
+
+func TestRules_HostServiceIsTheAddressItselfThatHostsAndInternalBothName(t *testing.T) {
+	at := netip.MustParseAddrPort("93.184.215.7:7443")
+	dest := core.NewAddressDestination(at.Addr(), at.Port())
+	named := core.NewDestination("node.example.com", false, at.Port())
+	listen := netip.MustParseAddr("10.88.0.1")
+	rules := core.NewRules(listen, nil, nil).WithHostServices([]netip.AddrPort{at, netip.AddrPortFrom(listen, 7443)})
+	both := core.Workspace{Destinations: []core.Destination{dest, named}, Internal: []core.Destination{dest, named}}
+
+	assert.Equal(t, at.Addr(), rules.HostService(both, at.Addr().String(), at.Port()))
+	for name, got := range map[string]netip.Addr{
+		"a name":                rules.HostService(both, "node.example.com", at.Port()),
+		"another port":          rules.HostService(both, at.Addr().String(), at.Port()+1),
+		"hosts alone":           rules.HostService(core.Workspace{Destinations: []core.Destination{dest}}, at.Addr().String(), at.Port()),
+		"on the internet alone": rules.HostService(core.Workspace{Internet: true}, at.Addr().String(), at.Port()),
+		"the listen address":    rules.HostService(core.Workspace{Destinations: []core.Destination{core.NewAddressDestination(listen, 7443)}, Internal: []core.Destination{core.NewAddressDestination(listen, 7443)}}, listen.String(), 7443),
+		"rules that list none":  core.NewRules(listen, nil, nil).HostService(both, at.Addr().String(), at.Port()),
+	} {
+		assert.False(t, got.IsValid(), name)
+	}
+}

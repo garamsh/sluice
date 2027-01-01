@@ -340,9 +340,13 @@ func answerOf(r *tokenv1.IssueTokenResponse) (core.Issued, time.Time, bool, erro
 	}
 	hosts := make([]core.Destination, 0, len(r.GetHosts()))
 	for _, s := range r.GetHosts() {
-		d, err := egressapi.ParseDestination(s)
+		d, err := egressapi.ParseHost(s)
 		if err != nil {
 			return core.Issued{}, time.Time{}, false, &Error{"the token broker's answer names a host that is not a destination"}
+		}
+		if a := d.Addr(); a.IsValid() {
+			hosts = append(hosts, core.NewAddressDestination(a, d.Port()))
+			continue
 		}
 		hosts = append(hosts, core.NewDestination(d.Name(), d.Wildcard(), d.Port()))
 	}

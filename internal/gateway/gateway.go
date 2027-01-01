@@ -27,6 +27,7 @@ import (
 
 	"github.com/garamsh/sluice/egressapi"
 	"github.com/garamsh/sluice/internal/core"
+	"github.com/garamsh/sluice/internal/roots"
 	"github.com/garamsh/sluice/sealed"
 )
 
@@ -121,6 +122,11 @@ type Config struct {
 	// Ledger holds the records the host reads, and hands the LLM ones to the events sink (sluice
 	// ADR 0006): a ledger of a new epoch with no sink when nil.
 	Ledger *core.Ledger
+	// DestinationRoots are the CA files of the destinations that have one, each by DestinationKey: the
+	// gateway verifies such a destination's certificate against its file's roots alone, as it is
+	// named by a workspace's request (sluice ADR 0038). The token providers' and the broker's
+	// certificates are not among them.
+	DestinationRoots map[string]*roots.File
 	// Dialer, when set, is bound to the gateway, so the clients made with it dial through the
 	// gateway's address check against the table the gateway holds.
 	Dialer *Dialer
@@ -383,7 +389,7 @@ func (g *Gateway) dialChecked(addr string, to provider) (*dialed, error) {
 	if !ok {
 		return nil, &core.AddressRefusal{Reason: "no workspace binds the secret any more"}
 	}
-	up, r, refused := g.dial(host, port, &st.Rules, way{to.reach, set, true, toward{}})
+	up, r, refused := g.dial(host, port, &st.Rules, way{reach: to.reach, set: set, listed: true})
 	if up == nil {
 		return nil, &core.AddressRefusal{Reason: r.reason, NotSet: refused}
 	}
@@ -429,6 +435,11 @@ func (g *Gateway) SetTable(t egressapi.Table) error {
 	checked, err := t.Check()
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalid, err)
+	}
+	for i, s := range checked.HostServices() {
+		if err := core.CheckHostService(s.Addr(), t.Listen); err != nil {
+			return fmt.Errorf("%w: hostServices[%d]: %v", ErrInvalid, i, err)
+		}
 	}
 	rules := rulesOf(t, checked.Open(open(g.keys())))
 	lacked := map[core.SecretRef]bool{}

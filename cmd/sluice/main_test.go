@@ -178,3 +178,29 @@ func selfSigned(t *testing.T) []byte {
 	require.NoError(t, err)
 	return der
 }
+
+func TestAddDestinationCA_TakesOneOrMoreDestinationsAndOneFile(t *testing.T) {
+	got := map[string]string{}
+	require.NoError(t, addDestinationCA(got, "192.0.2.7:7443=/etc/ca/one.pem"))
+	require.NoError(t, addDestinationCA(got, "api.example.com:443,[2001:db8::7]:7443=/etc/ca/two.pem"))
+	assert.Equal(t, map[string]string{
+		"192.0.2.7:7443":      "/etc/ca/one.pem",
+		"api.example.com:443": "/etc/ca/two.pem",
+		"[2001:db8::7]:7443":  "/etc/ca/two.pem",
+	}, got)
+
+	for name, value := range map[string]string{
+		"no file":                  "192.0.2.7:443",
+		"an empty file":            "192.0.2.7:443=",
+		"no destination":           "=/etc/ca.pem",
+		"a name with no port":      "api.example.com=/etc/ca.pem",
+		"an address with no port":  "192.0.2.7=/etc/ca.pem",
+		"a wildcard":               "*.example.com:443=/etc/ca.pem",
+		"a range":                  "192.0.2.0/24:443=/etc/ca.pem",
+		"an empty one of the list": "a.example.com:443,=/etc/ca.pem",
+		"one given before":         "192.0.2.7:7443=/etc/ca/three.pem",
+		"one given twice":          "b.example.com:443,b.example.com:443=/etc/ca.pem",
+	} {
+		assert.Error(t, addDestinationCA(got, value), name)
+	}
+}

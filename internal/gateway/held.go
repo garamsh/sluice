@@ -426,8 +426,15 @@ func (g *Gateway) admits(st *state, a reached, reach core.Reach, set core.Addres
 	if a.needs == core.ReachInternal && (reach != core.ReachInternal || !set.Admit(addr) && !g.conf.FakeIP.Contains(addr.Unmap())) {
 		return false
 	}
+	// A host service the table no longer lists is let go of whether or not the host's addresses are known.
+	if a.service && !st.ListsHostService(a.addr) {
+		return false
+	}
 	n := st.Networks(g.hostAddrs())
 	n.FakeIP, n.Set = g.conf.FakeIP, set
+	if a.service {
+		n.Service = addr.Unmap()
+	}
 	return g.checkAddress(addr, n, reach) == nil && g.limitedAt(addr, port, reach, true) == refusal{}
 }
 

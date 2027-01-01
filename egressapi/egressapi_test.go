@@ -647,6 +647,67 @@ func TestTable_CheckTakesAnAddressWithItsPortInHostsAndInternalAlone(t *testing.
 		assert.False(t, w.Permits(at.Addr().String(), at.Port()+1), host)
 		assert.False(t, w.Permits(at.Addr().Next().String(), at.Port()), host)
 		_, err = egressapi.ParseDestination(host)
-		assert.Error(t, err, "a secret's host is a name")
+		assert.Error(t, err, "ParseDestination takes names alone")
 	}
+}
+
+func TestTable_CheckTakesAnAddressWithItsPortAsASecretsHost(t *testing.T) {
+	for host, ok := range map[string]bool{
+		"192.0.2.7:7443": true, "[2001:db8::7]:7443": true, "192.0.2.7:443": true,
+		"192.0.2.7": false, "192.0.2.7:0": false, "192.0.2.0/24:443": false, "*.192.0.2.7:443": false,
+		"2001:db8::7": false, "[2001:db8:0::7]:443": false, "[::ffff:192.0.2.7]:443": false, "[fe80::1%eth0]:443": false,
+	} {
+		tb := validTable()
+		tb.Secrets[0].Hosts = []string{host}
+		_, err := tb.Check()
+		assert.Equal(t, ok, err == nil, "%s: %v", host, err)
+	}
+}
+
+// A secret goes where the workspace's hosts and its own both name: the same address and port, never
+// an address for a name, a name for an address, or another address.
+func TestTable_CheckInterceptsAnAddressBothNameAndNoOther(t *testing.T) {
+	for name, tt := range map[string]struct {
+		hosts, secret string
+		want          bool
+	}{
+		"the same":              {"192.0.2.7:7443", "192.0.2.7:7443", true},
+		"another port":          {"192.0.2.7:7443", "192.0.2.7:8443", false},
+		"another address":       {"192.0.2.7:7443", "192.0.2.8:7443", false},
+		"a name and an address": {"node.example.com:7443", "192.0.2.7:7443", false},
+		"an address and a name": {"192.0.2.7:7443", "node.example.com:7443", false},
+	} {
+		tb := validTable()
+		tb.Workspaces[0].Hosts, tb.Secrets[0].Hosts = []string{tt.hosts}, []string{tt.secret}
+		r, err := tb.Check()
+		require.NoError(t, err, name)
+		w, _ := r.Lookup(tb.Workspaces[0].Source)
+		assert.Equal(t, tt.want, len(w.Intercepted) == 1, "%s: %v", name, w.Intercepted)
+	}
+}
+
+func TestTable_CheckTakesHostServicesAsAddressesWithTheirPorts(t *testing.T) {
+	for service, ok := range map[string]bool{
+		"192.0.2.7:7443": true, "[2001:db8::7]:7443": true,
+		"192.0.2.7": false, "192.0.2.7:0": false, "192.0.2.0/24:443": false, "node.example.com:7443": false,
+		"*.example.com:443": false, "[2001:db8:0::7]:443": false, "[::ffff:192.0.2.7]:443": false, "[fe80::1%eth0]:443": false, "": false,
+	} {
+		tb := validTable()
+		tb.HostServices = []string{service}
+		r, err := tb.Check()
+		require.Equal(t, ok, err == nil, "%q: %v", service, err)
+		if ok {
+			assert.Equal(t, []netip.AddrPort{netip.MustParseAddrPort(service)}, r.HostServices())
+		}
+	}
+	tb := validTable()
+	tb.HostServices = make([]string, egressapi.MaxHosts+1)
+	for i := range tb.HostServices {
+		tb.HostServices[i] = "192.0.2.7:7443"
+	}
+	_, err := tb.Check()
+	assert.Error(t, err, "more than MaxHosts")
+	b, err := json.Marshal(validTable())
+	require.NoError(t, err)
+	assert.NotContains(t, string(b), "hostServices", "an earlier release takes a table that states none")
 }

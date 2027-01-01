@@ -56,7 +56,7 @@ type SecretRef struct {
 }
 
 // Secret is a secret the table's workspaces bind: its name, with its caller, the destination hosts
-// it may be put in for, each as ParseDestination takes it, its value sealed to the gateway key
+// it may be put in for, each as ParseHost takes it, its value sealed to the gateway key
 // KeyID names (mvmd ADR 0104), and whether it may also be put in a request's body and in its URL query,
 // both off by default since an allowed host that echoes what it is sent would hand the workspace
 // the value (mvmd ADR 0083 item 5). PathPrefix narrows where it is put in from its hosts to the
@@ -539,7 +539,7 @@ func checkSecret(s Secret) (Bound, error) {
 	}
 	ds := make([]Destination, 0, len(s.Hosts))
 	for j, h := range s.Hosts {
-		d, err := ParseDestination(h)
+		d, err := ParseHost(h)
 		if err != nil {
 			return Bound{}, fmt.Errorf("hosts[%d]: %w", j, err)
 		}

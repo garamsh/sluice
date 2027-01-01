@@ -6,11 +6,14 @@ import (
 	"crypto/x509"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/garamsh/sluice/internal/core"
+	"github.com/garamsh/sluice/internal/roots"
 )
 
 // Dialer is the gateway's address check as a dialer, for the clients the composition site makes
@@ -83,6 +86,9 @@ func TokenClient(d *Dialer, roots *x509.CertPool) *http.Client {
 	return &http.Client{Timeout: requestTimeout, CheckRedirect: noRedirect, Transport: transport(d.DialContext, roots)}
 }
 
+// modelAPIHeaders is how long a model API has to begin its answer.
+const modelAPIHeaders = 5 * time.Minute
+
 // forSecret is the context's key of the core.SecretRef a request to a model API is sent for.
 type forSecret struct{}
 
@@ -102,7 +108,7 @@ func (m *modelAPIs) of(secret core.SecretRef) *http.Transport {
 	t := m.each[secret]
 	if t == nil {
 		t = transport(m.dialer.dialModelAPI(secret), m.roots)
-		t.ResponseHeaderTimeout = 5 * time.Minute
+		t.ResponseHeaderTimeout = modelAPIHeaders
 		m.each[secret] = t
 	}
 	return t
@@ -110,7 +116,28 @@ func (m *modelAPIs) of(secret core.SecretRef) *http.Transport {
 
 func (m *modelAPIs) RoundTrip(r *http.Request) (*http.Response, error) {
 	secret, _ := r.Context().Value(forSecret{}).(core.SecretRef)
+	if f := m.destinationRoots(r.URL); f != nil {
+		// A connection of its own, so that each request is verified against what the file holds now.
+		t := transport(m.dialer.dialModelAPI(secret), nil)
+		t.TLSClientConfig = f.ClientConfig(r.URL.Hostname())
+		t.ResponseHeaderTimeout = modelAPIHeaders
+		t.DisableKeepAlives = true
+		return t.RoundTrip(r)
+	}
 	return m.of(secret).RoundTrip(r)
+}
+
+// destinationRoots returns the CA file of the destination u names, nil when it has none.
+func (m *modelAPIs) destinationRoots(u *url.URL) *roots.File {
+	g := m.dialer.gw.Load()
+	if g == nil {
+		return nil
+	}
+	port := uint16(443)
+	if p, err := strconv.ParseUint(u.Port(), 10, 16); err == nil {
+		port = uint16(p)
+	}
+	return g.destinationRoots(u.Hostname(), port)
 }
 
 // CloseIdleConnections closes the connections no request is on, and drops every secret's transport, of

@@ -44,13 +44,26 @@ func Load(path string, log *slog.Logger) (*File, error) {
 	return &File{path: path, log: log, pem: b, pool: pool}, nil
 }
 
+// ErrNone is the error of a handshake that verifies with a File no roots were read from yet.
+var ErrNone = errors.New("no roots were read from the file")
+
+// Follow returns the roots at path as Load does, but takes a file that cannot be read or holds no
+// PEM certificate: until a read finds one, Pool returns nil and ClientConfig's handshakes fail with
+// ErrNone.
+func Follow(path string, log *slog.Logger) *File {
+	f := &File{path: path, log: log}
+	f.Pool()
+	return f
+}
+
 // Pool returns the roots the file holds now: it reads the file again, and keeps the roots it last
-// read when the read fails or what it holds has no PEM certificate.
+// read when the read fails or what it holds has no PEM certificate. It returns nil when it has read
+// none.
 func (f *File) Pool() *x509.CertPool {
 	b, err := os.ReadFile(f.path)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if err == nil && bytes.Equal(b, f.pem) {
+	if err == nil && f.pool != nil && bytes.Equal(b, f.pem) {
 		f.warned = ""
 		return f.pool
 	}
@@ -65,7 +78,11 @@ func (f *File) Pool() *x509.CertPool {
 	}
 	if msg := err.Error(); msg != f.warned {
 		f.warned = msg
-		f.log.Warn("kept the roots last read: the roots file cannot be used", "file", f.path, "err", err)
+		if f.pool == nil {
+			f.log.Warn("no roots are read: the roots file cannot be used", "file", f.path, "err", err)
+		} else {
+			f.log.Warn("kept the roots last read: the roots file cannot be used", "file", f.path, "err", err)
+		}
 	}
 	return f.pool
 }
@@ -89,12 +106,19 @@ func (f *File) ClientConfig(serverName string) *tls.Config {
 			if len(cs.PeerCertificates) == 0 {
 				return errors.New("the server sent no certificate")
 			}
-			opts := x509.VerifyOptions{DNSName: serverName, Roots: f.Pool(), Intermediates: x509.NewCertPool()}
+			// x509 takes nil Roots as the host's, which a File never stands for.
+			pool := f.Pool()
+			if pool == nil {
+				return ErrNone
+			}
+			opts := x509.VerifyOptions{DNSName: serverName, Roots: pool, Intermediates: x509.NewCertPool()}
 			for _, c := range cs.PeerCertificates[1:] {
 				opts.Intermediates.AddCert(c)
 			}
-			_, err := cs.PeerCertificates[0].Verify(opts)
-			return err
+			if _, err := cs.PeerCertificates[0].Verify(opts); err != nil {
+				return &tls.CertificateVerificationError{UnverifiedCertificates: cs.PeerCertificates, Err: err}
+			}
+			return nil
 		},
 	}
 }

@@ -141,9 +141,13 @@ func (s *Store) load(id string) (*CA, error) {
 		return nil, errors.New("the certificate is not a name-constrained CA")
 	}
 	for _, h := range f.Hosts {
-		d, err := egressapi.ParseDestination(h)
+		d, err := egressapi.ParseHost(h)
 		if err != nil {
 			return nil, err
+		}
+		if a := d.Addr(); a.IsValid() {
+			c.hosts = append(c.hosts, core.NewAddressDestination(a, d.Port()))
+			continue
 		}
 		c.hosts = append(c.hosts, core.NewDestination(d.Name(), d.Wildcard(), d.Port()))
 	}

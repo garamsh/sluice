@@ -190,7 +190,7 @@ func (g *Gateway) dialTLS(c *held, host string, port uint16, st *state, ws core.
 	if up == nil {
 		return nil, r
 	}
-	t, r := g.upstreamTLS(up, host)
+	t, r := g.upstreamTLS(up, host, port)
 	if t == nil {
 		_ = up.Close()
 		return nil, r

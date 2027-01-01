@@ -94,8 +94,8 @@ type Table struct {
 //
 // Container is told in Sandbox's place for a workspace that is one container of a Pod, which has no
 // principal: a workspace names one of the two at most (sluice ADR 0035). A gateway of a release
-// before it refuses the whole table, so a caller names it only to a gateway whose Health.Version is
-// of a release that has it.
+// before v0.1.0-dev.16 refuses the whole table, so a caller names it only to a gateway whose
+// Health.Version is v0.1.0-dev.16 or a later release.
 type Workspace struct {
 	ID        string     `json:"id"`
 	Source    netip.Addr `json:"source,omitzero"`

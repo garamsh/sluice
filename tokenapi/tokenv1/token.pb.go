@@ -108,10 +108,9 @@ func (x *IssueTokenRequest) GetProofJwk() string {
 // Workspace is the workspace a token is asked for. It names a Sandbox or a container, never both,
 // or neither (sluice ADR 0035).
 //
-// Compatibility: container is new in the release of sluice that brought ADR 0035. A broker built
-// from an earlier tokenapi does not see it: it gets a request for a container with no Sandbox,
-// which it refuses where it requires one. A gateway from before it never sends it, and its table
-// refuses one.
+// Compatibility: container is new in sluice v0.1.0-dev.16. A broker built from an earlier tokenapi
+// does not see it: it gets a request for a container with no Sandbox, which it refuses where it
+// requires one. A gateway from before that release never sends it, and its table refuses one.
 type Workspace struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The Sandbox that owns the workspace on a cluster, absent on a PC and for a container.

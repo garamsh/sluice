@@ -185,6 +185,7 @@ func TestInfo_EachBoundFieldChangesIt(t *testing.T) {
 		"pathPrefix": func(f *sealed.Fields) { f.PathPrefix = "/v1" },
 		"body":       func(f *sealed.Fields) { f.Body = true },
 		"query":      func(f *sealed.Fields) { f.Query = true },
+		"header":     func(f *sealed.Fields) { f.Header = &sealed.Header{Name: "Authorization"} },
 		"provider":   func(f *sealed.Fields) { f.Provider = "" },
 		"tokenUrl":   func(f *sealed.Fields) { f.OAuthRefresh.TokenURL = "https://evil.example/token" },
 		"clientId":   func(f *sealed.Fields) { f.OAuthRefresh.ClientID = "d" },
@@ -302,4 +303,33 @@ func infoOf(t *testing.T, f sealed.Fields, label string) []byte {
 	info, err := f.Info(label)
 	require.NoError(t, err)
 	return info
+}
+
+func TestInfo_BindsAHeaderOnlyWhenTheSecretNamesOne(t *testing.T) {
+	f := sealed.Fields{Caller: "garam", Name: "k", Hosts: []string{"x.example"}}
+	const without = `{"body":false,"caller":"garam","hosts":["x.example"],"name":"k","provider":"fixed","query":false}`
+	assert.Equal(t, sealed.ValueLabel+"\x00"+without, string(infoOf(t, f, sealed.ValueLabel)),
+		"a secret with no header has the info it had before the member was added (sluice ADR 0036)")
+
+	f.Header = &sealed.Header{Name: "Authorization", Scheme: "Bearer"}
+	want := sealed.ValueLabel + "\x00" + `{"body":false,"caller":"garam","header":{"name":"authorization","scheme":"Bearer"},"hosts":["x.example"],"name":"k","provider":"fixed","query":false}`
+	assert.Equal(t, want, string(infoOf(t, f, sealed.ValueLabel)))
+	f.Header = &sealed.Header{Name: "AUTHORIZATION", Scheme: "Bearer"}
+	assert.Equal(t, want, string(infoOf(t, f, sealed.ValueLabel)), "the letter case of the name is not bound")
+
+	for what, h := range map[string]*sealed.Header{
+		"another name":            {Name: "X-Api-Key", Scheme: "Bearer"},
+		"another scheme":          {Name: "Authorization", Scheme: "token"},
+		"the scheme's other case": {Name: "Authorization", Scheme: "bearer"},
+		"no scheme":               {Name: "Authorization"},
+	} {
+		f.Header = h
+		assert.NotEqual(t, want, string(infoOf(t, f, sealed.ValueLabel)), what)
+	}
+	f.Header = &sealed.Header{Name: "X-Api-Key"}
+	assert.Contains(t, string(infoOf(t, f, sealed.ValueLabel)), `"header":{"name":"x-api-key"}`, "no scheme is no member")
+
+	f.Header = &sealed.Header{Name: "X-\xff"}
+	_, err := f.Info(sealed.ValueLabel)
+	assert.Error(t, err, "a name that is not UTF-8 is refused as every other string is")
 }

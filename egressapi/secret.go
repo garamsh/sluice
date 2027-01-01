@@ -28,6 +28,9 @@ const (
 	MaxValue = 8 << 10
 	// MaxPathPrefix is the longest a secret's path prefix may be.
 	MaxPathPrefix = 1024
+	// MaxHeaderName and MaxScheme are the longest a secret's header name and scheme may be.
+	MaxHeaderName = 128
+	MaxScheme     = 64
 )
 
 // Value is a secret's value. It prints as <set>, never as itself, so a value that reaches a log
@@ -72,6 +75,13 @@ type SecretRef struct {
 // no value and names an app connection, Connection, whose short-lived access token the gateway asks
 // its caller's token broker for (sluice ADR 0008, mvmd ADR 0174).
 //
+// Header names the one header the secret is put in, and the scheme before it: the gateway puts the
+// value in only where that header's whole value is the scheme, a space and the placeholder, and
+// refuses a request that carries the placeholder anywhere else (sluice ADR 0036). Anywhere says
+// the sealer chose no header. Seal asks for one of the two of a ProviderFixed, ProviderGitHubApp or
+// ProviderOAuthRefresh secret; one sealed before they existed has neither, and is put in as with
+// Anywhere. A ProviderLLM or ProviderBroker secret has neither.
+//
 // Addresses are the addresses the host of a ProviderLLM secret may be at of those that are not public,
 // each an address or a prefix: any when nil, and none when empty, which JSON keeps apart as no field,
 // or null, and []. No seal binds them, so they change while the value stays (sluice ADR 0028).
@@ -79,6 +89,8 @@ type Secret struct {
 	SecretRef
 	Hosts      []string   `json:"hosts"`
 	PathPrefix string     `json:"pathPrefix,omitempty"`
+	Header     *Header    `json:"header,omitempty"`
+	Anywhere   bool       `json:"anywhere,omitempty"`
 	Sealed     string     `json:"sealed,omitempty"`
 	KeyID      string     `json:"keyId,omitempty"`
 	Body       bool       `json:"body,omitempty"`
@@ -95,6 +107,123 @@ type Secret struct {
 	Connection string `json:"connection,omitempty"`
 
 	Addresses []string `json:"addresses,omitzero"`
+}
+
+// Header is the header a secret is put in, as the token broker's answer names one: the name,
+// whose letter case says nothing, and the scheme that goes before the value with one space, empty
+// for the value alone.
+type Header struct {
+	Name   string `json:"name"`
+	Scheme string `json:"scheme,omitempty"`
+}
+
+// ownHeaders are the headers a secret may not name, each of which the gateway or the connection
+// writes, changes or drops itself: those that frame the request or concern one connection, DPoP,
+// which holds the proof of a broker's token, and User-Agent, which a broker's comment is appended
+// to. So is every header that begins "Proxy-".
+var ownHeaders = []string{"Host", "Content-Length", "Transfer-Encoding", "Trailer", "Connection", "Keep-Alive", "TE", "Upgrade", "Expect", "DPoP", "User-Agent"}
+
+// check refuses a name that is not an HTTP field name of at most MaxHeaderName bytes or is one of
+// the gateway's own, and a scheme that is not at most MaxScheme visible ASCII characters.
+func (h Header) check() error {
+	name := strings.ToLower(h.Name)
+	switch {
+	case h.Name == "" || len(h.Name) > MaxHeaderName || strings.ContainsFunc(h.Name, func(c rune) bool {
+		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", c))
+	}):
+		return fmt.Errorf("the header's name is not an HTTP token of at most %d bytes", MaxHeaderName)
+	case strings.HasPrefix(name, "proxy-") || slices.ContainsFunc(ownHeaders, func(o string) bool { return strings.EqualFold(o, name) }):
+		return errors.New("the header is one the gateway or the connection handles itself")
+	case len(h.Scheme) > MaxScheme || strings.ContainsFunc(h.Scheme, func(c rune) bool { return c <= ' ' || c > '~' }):
+		return fmt.Errorf("the header's scheme is not at most %d visible ASCII characters", MaxScheme)
+	}
+	return nil
+}
+
+// checkPlace refuses a header check refuses, a header or anywhere of a ProviderLLM or
+// ProviderBroker secret, both of them together, and the body or query opt-in beside a header.
+func checkPlace(s Secret) error {
+	switch {
+	case s.Header == nil && !s.Anywhere:
+		return nil
+	case s.Provider == ProviderLLM || s.Provider == ProviderBroker:
+		return fmt.Errorf("a %s secret names a header or anywhere", s.Provider)
+	case s.Header != nil && s.Anywhere:
+		return errors.New("names both a header and anywhere")
+	case s.Header == nil:
+		return nil
+	case s.Body || s.Query:
+		return errors.New("a secret with a header is put in a body or a query")
+	}
+	return s.Header.check()
+}
+
+// Seal returns s with value, and an oauthRefresh secret's client secret, sealed to the gateway
+// key pub, its 32 bytes, and with that key's ID. It is how a new secret is sealed: it refuses a
+// fixed, githubApp or oauthRefresh secret that names neither a header nor anywhere, a ProviderBroker
+// secret, which has no value, and whatever the gateway would refuse of the secret in a table or
+// not open: so a secret it returns is one the gateway takes. clientSecret is empty but for a client
+// that authenticates by one. No error holds value or clientSecret. s is not changed, and the
+// secret returned shares no Header, Hosts, GitHubApp, LLM or OAuth with it, so that a change to s
+// afterwards leaves what was sealed as it was.
+func (s Secret) Seal(pub []byte, value, clientSecret Value) (Secret, error) {
+	switch {
+	case s.Provider == ProviderBroker:
+		return Secret{}, fmt.Errorf("a %s secret has no value to seal", ProviderBroker)
+	case s.Provider != ProviderLLM && s.Header == nil && !s.Anywhere:
+		return Secret{}, errors.New("a new secret names a header or anywhere, and this one names neither")
+	}
+	if err := CheckValue(s.Provider, []byte(value)); err != nil {
+		return Secret{}, err
+	}
+	bySecret := s.OAuth != nil && (s.OAuth.ClientAuth == ClientAuthBasic || s.OAuth.ClientAuth == ClientAuthPost)
+	if bySecret {
+		if err := CheckClientSecret([]byte(clientSecret)); err != nil {
+			return Secret{}, err
+		}
+	} else if clientSecret != "" {
+		return Secret{}, errors.New("a client secret is given for a secret whose client does not authenticate by one")
+	}
+	s.Hosts = slices.Clone(s.Hosts)
+	if s.Header != nil {
+		h := *s.Header
+		s.Header = &h
+	}
+	if s.GitHubApp != nil {
+		a := *s.GitHubApp
+		s.GitHubApp = &a
+	}
+	if s.LLM != nil {
+		l := *s.LLM
+		l.AllowedModels = slices.Clone(l.AllowedModels)
+		s.LLM = &l
+	}
+	s.KeyID = sealed.KeyID(pub)
+	seal := func(label string, v Value) (string, error) {
+		info, err := s.Fields().Info(label)
+		if err != nil {
+			return "", err
+		}
+		return sealed.Seal(pub, info, []byte(v))
+	}
+	var err error
+	if s.Sealed, err = seal(sealed.ValueLabel, value); err != nil {
+		return Secret{}, err
+	}
+	if s.OAuth != nil {
+		o := *s.OAuth
+		o.ClientSecret, o.SealedClientSecret = "", ""
+		if bySecret {
+			if o.SealedClientSecret, err = seal(sealed.ClientSecretLabel, clientSecret); err != nil {
+				return Secret{}, err
+			}
+		}
+		s.OAuth = &o
+	}
+	if _, err := checkSecret(s); err != nil {
+		return Secret{}, err
+	}
+	return s, nil
 }
 
 // The providers of a secret.
@@ -226,10 +355,12 @@ type Bound struct {
 	Hosts  []Destination
 	// PathPrefix is the secret's path prefix, and empty for every path.
 	PathPrefix string
-	Value      Value
-	Lacks      string
-	Body       bool
-	Query      bool
+	// Header is the one header the secret is put in, and nil for a secret that names none.
+	Header *Header
+	Value  Value
+	Lacks  string
+	Body   bool
+	Query  bool
 	// GitHubApp is the App a ProviderGitHubApp secret obtains its tokens for, its API given, and
 	// nil for a fixed secret.
 	GitHubApp *GitHubApp
@@ -355,61 +486,79 @@ type Pause struct {
 	Until  time.Time `json:"until,omitzero"`
 }
 
-// checkSecrets returns each secret by its name, as a Bound without its placeholder and its value,
-// or refuses a secret whose caller or name is not a DNS label, one named twice, one whose hosts are
-// not 1 to MaxHosts destinations, one whose path prefix IsPathPrefix refuses, one whose sealed value or key ID is not of their form, and one
-// whose provider checkProvider refuses, and addresses parseAddresses refuses or of a secret that is no
-// ProviderLLM one.
+// checkSecrets returns each secret by its name, as checkSecret returns it, or refuses one
+// checkSecret refuses and one named twice.
 func checkSecrets(secrets []Secret) (map[SecretRef]Bound, error) {
 	byRef := make(map[SecretRef]Bound, len(secrets))
 	for i, s := range secrets {
-		_, named := byRef[s.SecretRef]
-		switch {
-		case !label.MatchString(s.Caller), !label.MatchString(s.Name):
-			return nil, fmt.Errorf("secrets[%d]: the caller %q or the name %q is not a DNS label", i, s.Caller, s.Name)
-		case named:
+		if _, named := byRef[s.SecretRef]; named {
 			return nil, fmt.Errorf("secrets[%d]: %s/%s is named twice", i, s.Caller, s.Name)
-		case len(s.Hosts) == 0 || len(s.Hosts) > MaxHosts:
-			return nil, fmt.Errorf("secrets[%d]: names no host or more than %d", i, MaxHosts)
-		case s.PathPrefix != "" && !IsPathPrefix(s.PathPrefix):
-			return nil, fmt.Errorf("secrets[%d]: the pathPrefix is not 1 to %d visible ASCII characters beginning with \"/\", in clean form, with no %%, ?, # or \\", i, MaxPathPrefix)
-		case s.Sealed != "" && sealed.CheckForm(s.Sealed, MaxValue) != nil:
-			return nil, fmt.Errorf("secrets[%d]: the sealed value is not the base64 of a seal of 1 to %d bytes", i, MaxValue)
-		case s.Sealed != "" && !sealed.IsKeyID(s.KeyID):
-			return nil, fmt.Errorf("secrets[%d]: the keyId is not a key's ID", i)
 		}
-		app, oauth, err := checkProvider(s)
+		b, err := checkSecret(s)
 		if err != nil {
 			return nil, fmt.Errorf("secrets[%d]: %w", i, err)
 		}
-		llm, err := checkLLM(s)
-		if err != nil {
-			return nil, fmt.Errorf("secrets[%d]: %w", i, err)
-		}
-		ds := make([]Destination, 0, len(s.Hosts))
-		for j, h := range s.Hosts {
-			d, err := ParseDestination(h)
-			if err != nil {
-				return nil, fmt.Errorf("secrets[%d].hosts[%d]: %w", i, j, err)
-			}
-			ds = append(ds, d)
-		}
-		var addresses []netip.Prefix
-		if s.Addresses != nil {
-			if s.Provider != ProviderLLM {
-				return nil, fmt.Errorf("secrets[%d]: addresses are for an %s secret alone", i, ProviderLLM)
-			}
-			if addresses, err = parseAddresses(s.Addresses); err != nil {
-				return nil, fmt.Errorf("secrets[%d].addresses: %w", i, err)
-			}
-		}
-		lacks := ""
-		if s.Sealed == "" && s.Provider != ProviderBroker {
-			lacks = "the table holds no value of it"
-		}
-		byRef[s.SecretRef] = Bound{Secret: s.SecretRef, Hosts: ds, PathPrefix: s.PathPrefix, Lacks: lacks, Body: s.Body, Query: s.Query, GitHubApp: app, OAuth: oauth, LLM: llm, Connection: s.Connection, Addresses: addresses}
+		byRef[s.SecretRef] = b
 	}
 	return byRef, nil
+}
+
+// checkSecret returns s as a Bound without its placeholder and its value, or refuses a secret whose
+// caller or name is not a DNS label, one whose hosts are not 1 to MaxHosts destinations, one whose
+// path prefix IsPathPrefix refuses, one whose sealed value or key ID is not of their form, one
+// whose provider checkProvider or whose header or anywhere checkPlace refuses, and addresses
+// parseAddresses refuses or of a secret that is no ProviderLLM one.
+func checkSecret(s Secret) (Bound, error) {
+	switch {
+	case !label.MatchString(s.Caller), !label.MatchString(s.Name):
+		return Bound{}, fmt.Errorf("the caller %q or the name %q is not a DNS label", s.Caller, s.Name)
+	case len(s.Hosts) == 0 || len(s.Hosts) > MaxHosts:
+		return Bound{}, fmt.Errorf("names no host or more than %d", MaxHosts)
+	case s.PathPrefix != "" && !IsPathPrefix(s.PathPrefix):
+		return Bound{}, fmt.Errorf("the pathPrefix is not 1 to %d visible ASCII characters beginning with \"/\", in clean form, with no %%, ?, # or \\", MaxPathPrefix)
+	case s.Sealed != "" && sealed.CheckForm(s.Sealed, MaxValue) != nil:
+		return Bound{}, fmt.Errorf("the sealed value is not the base64 of a seal of 1 to %d bytes", MaxValue)
+	case s.Sealed != "" && !sealed.IsKeyID(s.KeyID):
+		return Bound{}, errors.New("the keyId is not a key's ID")
+	}
+	app, oauth, err := checkProvider(s)
+	if err != nil {
+		return Bound{}, err
+	}
+	llm, err := checkLLM(s)
+	if err != nil {
+		return Bound{}, err
+	}
+	if err := checkPlace(s); err != nil {
+		return Bound{}, err
+	}
+	var header *Header
+	if s.Header != nil {
+		h := *s.Header
+		header = &h
+	}
+	ds := make([]Destination, 0, len(s.Hosts))
+	for j, h := range s.Hosts {
+		d, err := ParseDestination(h)
+		if err != nil {
+			return Bound{}, fmt.Errorf("hosts[%d]: %w", j, err)
+		}
+		ds = append(ds, d)
+	}
+	var addresses []netip.Prefix
+	if s.Addresses != nil {
+		if s.Provider != ProviderLLM {
+			return Bound{}, fmt.Errorf("addresses are for an %s secret alone", ProviderLLM)
+		}
+		if addresses, err = parseAddresses(s.Addresses); err != nil {
+			return Bound{}, fmt.Errorf("addresses: %w", err)
+		}
+	}
+	lacks := ""
+	if s.Sealed == "" && s.Provider != ProviderBroker {
+		lacks = "the table holds no value of it"
+	}
+	return Bound{Secret: s.SecretRef, Hosts: ds, PathPrefix: s.PathPrefix, Header: header, Lacks: lacks, Body: s.Body, Query: s.Query, GitHubApp: app, OAuth: oauth, LLM: llm, Connection: s.Connection, Addresses: addresses}, nil
 }
 
 // checkProvider returns the GitHubApp of a ProviderGitHubApp secret, its API given, the OAuthRefresh
@@ -622,6 +771,9 @@ func checkPause(p Pause, s Bound) error {
 // SecretRequest.Fields gives them for the same secret.
 func (s Secret) Fields() sealed.Fields {
 	f := sealed.Fields{Caller: s.Caller, Name: s.Name, Hosts: slices.Clone(s.Hosts), PathPrefix: s.PathPrefix, Body: s.Body, Query: s.Query, Provider: s.Provider}
+	if h := s.Header; h != nil {
+		f.Header = &sealed.Header{Name: h.Name, Scheme: h.Scheme}
+	}
 	if a := s.GitHubApp; a != nil {
 		f.GitHubApp = &sealed.GitHubApp{AppID: a.AppID, InstallationID: a.InstallationID, API: a.API}
 	}

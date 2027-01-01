@@ -27,18 +27,27 @@ const MaxJSONInteger = 1<<53 - 1
 // Fields are the fields of a secret that a seal binds: every one but the value (mvmd ADR 0104 item 5).
 // Provider is the provider as the secret states it, "" for fixed; GitHubApp, OAuthRefresh and LLM
 // are bound only for the provider that takes them. PathPrefix is the path prefix the secret is
-// narrowed to, "" for none (sluice ADR 0002).
+// narrowed to, "" for none (sluice ADR 0002). Header is the one header the secret is put in, nil
+// for none (sluice ADR 0036).
 type Fields struct {
 	Caller       string
 	Name         string
 	Hosts        []string
 	PathPrefix   string
+	Header       *Header
 	Body         bool
 	Query        bool
 	Provider     string
 	GitHubApp    *GitHubApp
 	OAuthRefresh *OAuthRefresh
 	LLM          *LLM
+}
+
+// Header is the header a secret is put in, and the scheme before its value, "" for none, as the
+// seal binds them: the name without its letter case, the scheme as it is (sluice ADR 0036).
+type Header struct {
+	Name   string
+	Scheme string
 }
 
 // GitHubApp is a githubApp secret's App, as the seal binds it.
@@ -71,10 +80,11 @@ type LLM struct {
 // Info is the HPKE info of a value sealed under label for the secret f: the label, a zero byte,
 // and the RFC 8785 encoding of the object
 //
-//	{"body", "caller", "githubApp", "hosts", "llm", "name", "oauthRefresh", "pathPrefix", "provider", "query"}
+//	{"body", "caller", "githubApp", "header", "hosts", "llm", "name", "oauthRefresh", "pathPrefix", "provider", "query"}
 //
 // whose hosts are sorted, whose pathPrefix is present only when f states one, so that every secret
-// with none has the info it had before the member was added (sluice ADR 0002), whose provider is "fixed" when f states none, whose githubApp
+// with none has the info it had before the member was added (sluice ADR 0002), whose header ({"name", "scheme"}, the name's ASCII letters in lower case and an
+// empty scheme absent) is present only when f states one, as pathPrefix is (sluice ADR 0036), whose provider is "fixed" when f states none, whose githubApp
 // ({"api", "appId", "installationId"}) is present only for a githubApp secret, whose
 // oauthRefresh ({"clientAuth", "clientId", "scope", "tokenUrl"}) only for an oauthRefresh one,
 // and whose llm ({"allowedModels", "basePath", "keyHeader", "limits": {"requestsPerMinute",
@@ -100,6 +110,13 @@ func (f Fields) Info(label string) ([]byte, error) {
 	}
 	if f.PathPrefix != "" {
 		o["pathPrefix"] = f.PathPrefix
+	}
+	if f.Header != nil {
+		h := object{"name": lowerASCII(f.Header.Name)}
+		if f.Header.Scheme != "" {
+			h["scheme"] = f.Header.Scheme
+		}
+		o["header"] = h
 	}
 	if provider == "githubApp" && f.GitHubApp != nil {
 		a := object{"appId": f.GitHubApp.AppID, "installationId": f.GitHubApp.InstallationID}
@@ -139,6 +156,18 @@ func (f Fields) Info(label string) ([]byte, error) {
 		return nil, err
 	}
 	return []byte(b.String()), nil
+}
+
+// lowerASCII returns s with its ASCII letters in lower case and every other byte as it is, so
+// that canonical still refuses what is not UTF-8.
+func lowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
 }
 
 // ErrNotUTF8 is the error of Info for a field that is not well-formed UTF-8.

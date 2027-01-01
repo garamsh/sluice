@@ -33,7 +33,7 @@ func (v Value) String() string {
 func (v Value) GoString() string { return v.String() }
 
 // Binding is one placeholder a workspace binds, with what the gateway puts in for it: the secret's
-// name, its destinations and path prefix, its value and its two opt-ins. Value is empty, with
+// name, its destinations, path prefix and header, its value and its two opt-ins. Value is empty, with
 // Lacks saying why, for a value the gateway cannot open or that does not check, and for a secret
 // whose provider issues what is put in.
 type Binding struct {
@@ -44,10 +44,12 @@ type Binding struct {
 	Hosts  []Destination
 	// PathPrefix is the secret's path prefix, and empty for every path.
 	PathPrefix string
-	Value      Value
-	Lacks      string
-	Body       bool
-	Query      bool
+	// Header is the one header the secret is put in, and nil for a secret that names none.
+	Header *Header
+	Value  Value
+	Lacks  string
+	Body   bool
+	Query  bool
 	// GitHubApp is the App a GitHub App secret obtains its tokens for, its API given, and nil for
 	// any other.
 	GitHubApp *GitHubApp
@@ -58,6 +60,12 @@ type Binding struct {
 	// Connection is the app connection of a broker secret, and empty for any other: the gateway
 	// asks the token broker for its token, and Value stays empty.
 	Connection string
+}
+
+// Header is the header a secret is put in and the scheme before its value, empty for none.
+type Header struct {
+	Name   string
+	Scheme string
 }
 
 // Pause is why a binding's key is not to be used, and until when: always, for a zero Until.

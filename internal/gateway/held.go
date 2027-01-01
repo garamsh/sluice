@@ -406,14 +406,14 @@ func (g *Gateway) stands(st *state, h *held) bool {
 }
 
 // binds reports whether the table the gateway holds still binds each of bs, as it is, to h's
-// workspace, which was was and has its Sandbox and principal still. It is asked right before a value goes in a request, however long ago the request came.
+// workspace, which was was and has its Sandbox, container and principal still. It is asked right before a value goes in a request, however long ago the request came.
 func (g *Gateway) binds(h *held, was core.Workspace, bs ...core.Binding) bool {
 	st := g.state.Load()
 	if st.idOf(h) != h.workspace {
 		return false
 	}
 	ws, _, ok := st.workspaceOf(h.source, h.tag)
-	return ok && ws.Sandbox == was.Sandbox && ws.Principal == was.Principal && !slices.ContainsFunc(bs, func(b core.Binding) bool { return !ws.Binds(b) })
+	return ok && ws.Sandbox == was.Sandbox && ws.Container == was.Container && ws.Principal == was.Principal && !slices.ContainsFunc(bs, func(b core.Binding) bool { return !ws.Binds(b) })
 }
 
 // admits reports whether st's own ranges, the limited names and, where the gateway follows them, the

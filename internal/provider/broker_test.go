@@ -79,6 +79,28 @@ func TestBroker_AsksForATokenAndReusesItForFiveMinutesAtMost(t *testing.T) {
 	}
 }
 
+func TestBroker_NamesAContainerAndNoSandbox(t *testing.T) {
+	s := &brokertest.Server{}
+	for name, b := range brokers(t, s, "") {
+		t.Run(name, func(t *testing.T) {
+			before := len(s.Requests())
+			key := core.BrokerKey{Workspace: "c-1", Connection: "github",
+				Container: core.Container{PodUID: "pod-uid-1", Name: "brain", Namespace: "team-a", Pod: "body-1"}}
+			_, err := b.Token(t.Context(), key, time.Now())
+			require.NoError(t, err)
+			w := s.Requests()[before].GetWorkspace()
+			assert.Equal(t, "c-1", w.GetId())
+			c := w.GetContainer()
+			assert.Equal(t, []string{"pod-uid-1", "brain", "team-a", "body-1"}, []string{c.GetPodUid(), c.GetName(), c.GetNamespace(), c.GetPod()})
+			assert.Nil(t, w.GetSandbox())
+
+			_, err = b.Token(t.Context(), clusterKey, time.Now())
+			require.NoError(t, err)
+			assert.Nil(t, s.Requests()[before+1].GetWorkspace().GetContainer(), "a Sandbox's request names no container")
+		})
+	}
+}
+
 func TestBroker_AsksAgainOnceATokenExpiresBeforeFiveMinutes(t *testing.T) {
 	now := time.Now()
 	s := &brokertest.Server{Answer: func(n int, _ *tokenv1.IssueTokenRequest) (*tokenv1.IssueTokenResponse, error) {

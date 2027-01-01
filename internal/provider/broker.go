@@ -237,6 +237,9 @@ func (b *Broker) tokenIn(ctx context.Context, s *brokerSlot, key core.BrokerKey,
 	if key.Sandbox != (core.Sandbox{}) {
 		req.Workspace.Sandbox = &tokenv1.Sandbox{Namespace: key.Sandbox.Namespace, Name: key.Sandbox.Name, Uid: key.Sandbox.UID}
 	}
+	if c := key.Container; c != (core.Container{}) {
+		req.Workspace.Container = &tokenv1.Container{PodUid: c.PodUID, Name: c.Name, Namespace: c.Namespace, Pod: c.Pod}
+	}
 	resp, err := b.client.IssueToken(ctx, req)
 	if err != nil {
 		return core.Issued{}, &Error{refusalOf(err)}
@@ -274,7 +277,7 @@ func (b *Broker) authorize(ctx context.Context) (context.Context, error) {
 }
 
 // Forget drops the tokens, and the proof keys made for them, of every key keep does not hold, so a
-// workspace, a Sandbox or a connection a table no longer names leaves no token and no key behind.
+// workspace, a Sandbox, a container or a connection a table no longer names leaves no token and no key behind.
 func (b *Broker) Forget(keep func(core.BrokerKey) bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

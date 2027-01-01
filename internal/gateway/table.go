@@ -34,6 +34,7 @@ func coreWorkspace(a egressapi.Allowed) core.Workspace {
 		Socket:       a.Socket,
 		LLMSocket:    a.LLMSocket,
 		Sandbox:      core.Sandbox{Namespace: a.Sandbox.Namespace, Name: a.Sandbox.Name, UID: a.Sandbox.UID},
+		Container:    core.Container{PodUID: a.Container.PodUID, Name: a.Container.Name, Namespace: a.Container.Namespace, Pod: a.Container.Pod},
 		Principal:    a.Principal,
 		Destinations: destinationsOf(a.Destinations),
 		Internal:     destinationsOf(a.Internal),

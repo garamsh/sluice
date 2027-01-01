@@ -1,6 +1,7 @@
 package egressapi_test
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -84,4 +85,60 @@ func TestTable_CheckRefusesABrokerSecretOrAWorkspaceIdentityThatIsNotOfItsForm(t
 			assert.Error(t, err)
 		})
 	}
+}
+
+// containerTable is brokerTable whose first workspace is a container of a Pod and no Sandbox.
+func containerTable() egressapi.Table {
+	t := brokerTable()
+	t.Workspaces[0].Sandbox, t.Workspaces[0].Principal = nil, ""
+	t.Workspaces[0].Container = &egressapi.Container{PodUID: "9a0b-7", Name: "brain", Namespace: "team-a", Pod: "body.1"}
+	return t
+}
+
+func TestTable_CheckTakesAWorkspacesContainer(t *testing.T) {
+	r, err := containerTable().Check()
+	require.NoError(t, err)
+	a, ok := r.Lookup(validTable().Workspaces[0].Source)
+	require.True(t, ok)
+	assert.Equal(t, egressapi.Container{PodUID: "9a0b-7", Name: "brain", Namespace: "team-a", Pod: "body.1"}, a.Container)
+	assert.Zero(t, a.Sandbox)
+}
+
+func TestTable_CheckRefusesAContainerThatIsNotOfItsForm(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*egressapi.Workspace)
+	}{
+		{"a sandbox beside it", func(w *egressapi.Workspace) {
+			w.Sandbox = &egressapi.Sandbox{Namespace: "team-a", Name: "bot-1", UID: "6f1c-42"}
+		}},
+		{"a principal", func(w *egressapi.Workspace) { w.Principal = "bot:alice/1" }},
+		{"no podUID", func(w *egressapi.Workspace) { w.Container.PodUID = "" }},
+		{"a podUID with a space", func(w *egressapi.Workspace) { w.Container.PodUID = "9a0b 7" }},
+		{"a podUID above MaxUID", func(w *egressapi.Workspace) { w.Container.PodUID = strings.Repeat("u", egressapi.MaxUID+1) }},
+		{"no name", func(w *egressapi.Workspace) { w.Container.Name = "" }},
+		{"a name that is no label", func(w *egressapi.Workspace) { w.Container.Name = "brain.1" }},
+		{"no namespace", func(w *egressapi.Workspace) { w.Container.Namespace = "" }},
+		{"no pod", func(w *egressapi.Workspace) { w.Container.Pod = "" }},
+		{"a pod that is no subdomain", func(w *egressapi.Workspace) { w.Container.Pod = "body..1" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := containerTable().Check()
+			require.NoError(t, err, "control: the table before the change checks")
+			tbl := containerTable()
+			tt.change(&tbl.Workspaces[0])
+			_, err = tbl.Check()
+			assert.Error(t, err)
+		})
+	}
+}
+
+func TestTable_AWorkspaceWithNoContainerIsWrittenWithoutOne(t *testing.T) {
+	vm, err := json.Marshal(brokerTable())
+	require.NoError(t, err)
+	assert.NotContains(t, string(vm), `"container"`)
+	pod, err := json.Marshal(containerTable())
+	require.NoError(t, err)
+	assert.Contains(t, string(pod), `"container":{"podUID":"9a0b-7","name":"brain","namespace":"team-a","pod":"body.1"}`)
 }

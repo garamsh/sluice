@@ -127,7 +127,7 @@ func (r Rules) Lookup(src netip.Addr) (Workspace, bool) {
 // only the LLM listener puts in and whose hosts are not intercepted (mvmd ADR 0111).
 //
 // Socket and LLMSocket are the paths of the workspace's sockets, empty for a workspace known by its
-// source address. Sandbox and Principal are the workspace's, the zero Sandbox and "" when it names
+// source address. Sandbox, Container and Principal are the workspace's, each zero when it names
 // none. Internal are the destinations that may be at an internal address, each only when
 // Destinations names it exactly (sluice ADR 0019), and InternalAddresses the addresses set for one of
 // them, with nothing for one that may be at any. Internet is whether it reaches every public address
@@ -137,6 +137,7 @@ type Workspace struct {
 	Socket       string
 	LLMSocket    string
 	Sandbox      Sandbox
+	Container    Container
 	Principal    string
 	Destinations []Destination
 	Internal     []Destination
@@ -155,6 +156,15 @@ type Sandbox struct {
 	Namespace string
 	Name      string
 	UID       string
+}
+
+// Container is the container of a Pod a workspace is, as the token broker is told it: the Pod's uid
+// and the container's name, and the Pod's namespace and name.
+type Container struct {
+	PodUID    string
+	Name      string
+	Namespace string
+	Pod       string
 }
 
 // LLMBinding returns the binding of w's to the LLM secret of its caller named name, and false when

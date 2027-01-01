@@ -30,19 +30,20 @@ type Refusal interface {
 	Refused() string
 }
 
-// BrokerKey is whom the token broker issues a token for: the workspace, by its id and the Sandbox
-// and principal the table gives it, and the app connection. A token is kept per key, so a table
-// that gives a workspace another Sandbox or principal never reuses the other's token.
+// BrokerKey is whom the token broker issues a token for: the workspace, by its id and the Sandbox,
+// container and principal the table gives it, and the app connection. A token is kept per key, so a
+// table that gives a workspace another of these never reuses the other's token.
 type BrokerKey struct {
 	Workspace  string
 	Sandbox    Sandbox
+	Container  Container
 	Principal  string
 	Connection string
 }
 
 // KeyOf returns whom b's token is for in w.
 func KeyOf(w Workspace, b Binding) BrokerKey {
-	return BrokerKey{Workspace: w.ID, Sandbox: w.Sandbox, Principal: w.Principal, Connection: b.Connection}
+	return BrokerKey{Workspace: w.ID, Sandbox: w.Sandbox, Container: w.Container, Principal: w.Principal, Connection: b.Connection}
 }
 
 // Issued is what the token broker answered: the token, the destinations it may go to, the header
@@ -175,7 +176,7 @@ func reasonOf(err error, unknown string) string {
 }
 
 // Forget drops the tokens the issuers and the broker hold for every secret, workspace, Sandbox,
-// principal and connection rules no longer bind (sluice ADR 0008).
+// container, principal and connection rules no longer bind (sluice ADR 0008).
 func (s *Secrets) Forget(rules Rules) {
 	if s.broker != nil {
 		s.broker.Forget(func(key BrokerKey) bool {

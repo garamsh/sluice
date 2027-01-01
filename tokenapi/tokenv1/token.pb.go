@@ -31,10 +31,11 @@ type IssueTokenRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The name of the app connection, as the gateway's broker secret names it.
 	Connection string `protobuf:"bytes,1,opt,name=connection,proto3" json:"connection,omitempty"`
-	// The workspace the token is for: its ID on a cluster and on a PC, and its Sandbox on a cluster.
+	// The workspace the token is for: its ID on a cluster and on a PC, and on a cluster its Sandbox
+	// or its container.
 	Workspace *Workspace `protobuf:"bytes,2,opt,name=workspace,proto3" json:"workspace,omitempty"`
 	// The principal the workspace's Sandbox carries, an opaque string its caller set, on a cluster
-	// alone; empty on a PC, where the broker fills it in itself.
+	// alone; empty on a PC, where the broker fills it in itself, and for a container, which has none.
 	Principal string `protobuf:"bytes,3,opt,name=principal,proto3" json:"principal,omitempty"`
 	// The public half of the proof key the gateway made for this token, as a JSON Web Key (RFC 7517):
 	// an EC key on P-256 with the members crv, kty, x and y alone. The gateway makes a key for each
@@ -104,15 +105,25 @@ func (x *IssueTokenRequest) GetProofJwk() string {
 	return ""
 }
 
-// Workspace is the workspace a token is asked for.
+// Workspace is the workspace a token is asked for. It names a Sandbox or a container, never both,
+// or neither (sluice ADR 0035).
+//
+// Compatibility: container is new in the release of sluice that brought ADR 0035. A broker built
+// from an earlier tokenapi does not see it: it gets a request for a container with no Sandbox,
+// which it refuses where it requires one. A gateway from before it never sends it, and its table
+// refuses one.
 type Workspace struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The Sandbox that owns the workspace on a cluster, absent on a PC.
+	// The Sandbox that owns the workspace on a cluster, absent on a PC and for a container.
 	Sandbox *Sandbox `protobuf:"bytes,1,opt,name=sandbox,proto3" json:"sandbox,omitempty"`
 	// The workspace's ID in the gateway's table. The gateway takes it from the workspace the
 	// request's source address or socket belongs to, never from what the request says; on a PC each
 	// bot has a socket pair of its own, so the ID tells one bot from another (sluice ADR 0012).
-	Id            string `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
+	Id string `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
+	// The container the workspace is, of a Pod that is not a Sandbox's virtual machine; absent
+	// otherwise. The gateway takes it from its table for the workspace of id, never from what the
+	// request says.
+	Container     *Container `protobuf:"bytes,3,opt,name=container,proto3" json:"container,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -161,6 +172,86 @@ func (x *Workspace) GetId() string {
 	return ""
 }
 
+func (x *Workspace) GetContainer() *Container {
+	if x != nil {
+		return x.Container
+	}
+	return nil
+}
+
+// Container is one container of one Pod. Which box it is, is pod_uid and name: a broker decides by
+// its own record of the Pod under them, and refuses a box it has no record of. A Pod made again
+// under the same name has another uid, and is another box.
+type Container struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	PodUid string                 `protobuf:"bytes,1,opt,name=pod_uid,json=podUid,proto3" json:"pod_uid,omitempty"`
+	// The container's name in the Pod.
+	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	// The Pod's namespace and name, which help to find the record and decide nothing.
+	Namespace     string `protobuf:"bytes,3,opt,name=namespace,proto3" json:"namespace,omitempty"`
+	Pod           string `protobuf:"bytes,4,opt,name=pod,proto3" json:"pod,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Container) Reset() {
+	*x = Container{}
+	mi := &file_sluice_token_v1_token_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Container) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Container) ProtoMessage() {}
+
+func (x *Container) ProtoReflect() protoreflect.Message {
+	mi := &file_sluice_token_v1_token_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Container.ProtoReflect.Descriptor instead.
+func (*Container) Descriptor() ([]byte, []int) {
+	return file_sluice_token_v1_token_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *Container) GetPodUid() string {
+	if x != nil {
+		return x.PodUid
+	}
+	return ""
+}
+
+func (x *Container) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *Container) GetNamespace() string {
+	if x != nil {
+		return x.Namespace
+	}
+	return ""
+}
+
+func (x *Container) GetPod() string {
+	if x != nil {
+		return x.Pod
+	}
+	return ""
+}
+
 // Sandbox is a Kubernetes agent-sandbox Sandbox, by its namespace, name and uid.
 type Sandbox struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -173,7 +264,7 @@ type Sandbox struct {
 
 func (x *Sandbox) Reset() {
 	*x = Sandbox{}
-	mi := &file_sluice_token_v1_token_proto_msgTypes[2]
+	mi := &file_sluice_token_v1_token_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -185,7 +276,7 @@ func (x *Sandbox) String() string {
 func (*Sandbox) ProtoMessage() {}
 
 func (x *Sandbox) ProtoReflect() protoreflect.Message {
-	mi := &file_sluice_token_v1_token_proto_msgTypes[2]
+	mi := &file_sluice_token_v1_token_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -198,7 +289,7 @@ func (x *Sandbox) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Sandbox.ProtoReflect.Descriptor instead.
 func (*Sandbox) Descriptor() ([]byte, []int) {
-	return file_sluice_token_v1_token_proto_rawDescGZIP(), []int{2}
+	return file_sluice_token_v1_token_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *Sandbox) GetNamespace() string {
@@ -253,7 +344,7 @@ type IssueTokenResponse struct {
 
 func (x *IssueTokenResponse) Reset() {
 	*x = IssueTokenResponse{}
-	mi := &file_sluice_token_v1_token_proto_msgTypes[3]
+	mi := &file_sluice_token_v1_token_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -265,7 +356,7 @@ func (x *IssueTokenResponse) String() string {
 func (*IssueTokenResponse) ProtoMessage() {}
 
 func (x *IssueTokenResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sluice_token_v1_token_proto_msgTypes[3]
+	mi := &file_sluice_token_v1_token_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -278,7 +369,7 @@ func (x *IssueTokenResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IssueTokenResponse.ProtoReflect.Descriptor instead.
 func (*IssueTokenResponse) Descriptor() ([]byte, []int) {
-	return file_sluice_token_v1_token_proto_rawDescGZIP(), []int{3}
+	return file_sluice_token_v1_token_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *IssueTokenResponse) GetAccessToken() string {
@@ -335,7 +426,7 @@ type Header struct {
 
 func (x *Header) Reset() {
 	*x = Header{}
-	mi := &file_sluice_token_v1_token_proto_msgTypes[4]
+	mi := &file_sluice_token_v1_token_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -347,7 +438,7 @@ func (x *Header) String() string {
 func (*Header) ProtoMessage() {}
 
 func (x *Header) ProtoReflect() protoreflect.Message {
-	mi := &file_sluice_token_v1_token_proto_msgTypes[4]
+	mi := &file_sluice_token_v1_token_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -360,7 +451,7 @@ func (x *Header) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Header.ProtoReflect.Descriptor instead.
 func (*Header) Descriptor() ([]byte, []int) {
-	return file_sluice_token_v1_token_proto_rawDescGZIP(), []int{4}
+	return file_sluice_token_v1_token_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Header) GetName() string {
@@ -389,7 +480,8 @@ type DiscardTokensResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// A number the broker picks, which the answer repeats.
 	Number uint64 `protobuf:"varint,1,opt,name=number,proto3" json:"number,omitempty"`
-	// The workspace, as IssueToken names it. Its id alone picks the tokens: the sandbox is not read.
+	// The workspace, as IssueToken names it. Its id alone picks the tokens: the sandbox and the
+	// container are not read.
 	// A workspace the gateway does not know, or holds nothing for, is answered like any other.
 	Workspace     *Workspace `protobuf:"bytes,2,opt,name=workspace,proto3" json:"workspace,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -398,7 +490,7 @@ type DiscardTokensResponse struct {
 
 func (x *DiscardTokensResponse) Reset() {
 	*x = DiscardTokensResponse{}
-	mi := &file_sluice_token_v1_token_proto_msgTypes[5]
+	mi := &file_sluice_token_v1_token_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -410,7 +502,7 @@ func (x *DiscardTokensResponse) String() string {
 func (*DiscardTokensResponse) ProtoMessage() {}
 
 func (x *DiscardTokensResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_sluice_token_v1_token_proto_msgTypes[5]
+	mi := &file_sluice_token_v1_token_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -423,7 +515,7 @@ func (x *DiscardTokensResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiscardTokensResponse.ProtoReflect.Descriptor instead.
 func (*DiscardTokensResponse) Descriptor() ([]byte, []int) {
-	return file_sluice_token_v1_token_proto_rawDescGZIP(), []int{5}
+	return file_sluice_token_v1_token_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *DiscardTokensResponse) GetNumber() uint64 {
@@ -451,7 +543,7 @@ type DiscardTokensRequest struct {
 
 func (x *DiscardTokensRequest) Reset() {
 	*x = DiscardTokensRequest{}
-	mi := &file_sluice_token_v1_token_proto_msgTypes[6]
+	mi := &file_sluice_token_v1_token_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -463,7 +555,7 @@ func (x *DiscardTokensRequest) String() string {
 func (*DiscardTokensRequest) ProtoMessage() {}
 
 func (x *DiscardTokensRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_sluice_token_v1_token_proto_msgTypes[6]
+	mi := &file_sluice_token_v1_token_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -476,7 +568,7 @@ func (x *DiscardTokensRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DiscardTokensRequest.ProtoReflect.Descriptor instead.
 func (*DiscardTokensRequest) Descriptor() ([]byte, []int) {
-	return file_sluice_token_v1_token_proto_rawDescGZIP(), []int{6}
+	return file_sluice_token_v1_token_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *DiscardTokensRequest) GetNumber() uint64 {
@@ -497,10 +589,16 @@ const file_sluice_token_v1_token_proto_rawDesc = "" +
 	"connection\x128\n" +
 	"\tworkspace\x18\x02 \x01(\v2\x1a.sluice.token.v1.WorkspaceR\tworkspace\x12\x1c\n" +
 	"\tprincipal\x18\x03 \x01(\tR\tprincipal\x12\x1b\n" +
-	"\tproof_jwk\x18\x04 \x01(\tR\bproofJwk\"O\n" +
+	"\tproof_jwk\x18\x04 \x01(\tR\bproofJwk\"\x89\x01\n" +
 	"\tWorkspace\x122\n" +
 	"\asandbox\x18\x01 \x01(\v2\x18.sluice.token.v1.SandboxR\asandbox\x12\x0e\n" +
-	"\x02id\x18\x02 \x01(\tR\x02id\"M\n" +
+	"\x02id\x18\x02 \x01(\tR\x02id\x128\n" +
+	"\tcontainer\x18\x03 \x01(\v2\x1a.sluice.token.v1.ContainerR\tcontainer\"h\n" +
+	"\tContainer\x12\x17\n" +
+	"\apod_uid\x18\x01 \x01(\tR\x06podUid\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1c\n" +
+	"\tnamespace\x18\x03 \x01(\tR\tnamespace\x12\x10\n" +
+	"\x03pod\x18\x04 \x01(\tR\x03pod\"M\n" +
 	"\aSandbox\x12\x1c\n" +
 	"\tnamespace\x18\x01 \x01(\tR\tnamespace\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x10\n" +
@@ -539,32 +637,34 @@ func file_sluice_token_v1_token_proto_rawDescGZIP() []byte {
 	return file_sluice_token_v1_token_proto_rawDescData
 }
 
-var file_sluice_token_v1_token_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_sluice_token_v1_token_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_sluice_token_v1_token_proto_goTypes = []any{
 	(*IssueTokenRequest)(nil),     // 0: sluice.token.v1.IssueTokenRequest
 	(*Workspace)(nil),             // 1: sluice.token.v1.Workspace
-	(*Sandbox)(nil),               // 2: sluice.token.v1.Sandbox
-	(*IssueTokenResponse)(nil),    // 3: sluice.token.v1.IssueTokenResponse
-	(*Header)(nil),                // 4: sluice.token.v1.Header
-	(*DiscardTokensResponse)(nil), // 5: sluice.token.v1.DiscardTokensResponse
-	(*DiscardTokensRequest)(nil),  // 6: sluice.token.v1.DiscardTokensRequest
-	(*timestamppb.Timestamp)(nil), // 7: google.protobuf.Timestamp
+	(*Container)(nil),             // 2: sluice.token.v1.Container
+	(*Sandbox)(nil),               // 3: sluice.token.v1.Sandbox
+	(*IssueTokenResponse)(nil),    // 4: sluice.token.v1.IssueTokenResponse
+	(*Header)(nil),                // 5: sluice.token.v1.Header
+	(*DiscardTokensResponse)(nil), // 6: sluice.token.v1.DiscardTokensResponse
+	(*DiscardTokensRequest)(nil),  // 7: sluice.token.v1.DiscardTokensRequest
+	(*timestamppb.Timestamp)(nil), // 8: google.protobuf.Timestamp
 }
 var file_sluice_token_v1_token_proto_depIdxs = []int32{
 	1, // 0: sluice.token.v1.IssueTokenRequest.workspace:type_name -> sluice.token.v1.Workspace
-	2, // 1: sluice.token.v1.Workspace.sandbox:type_name -> sluice.token.v1.Sandbox
-	7, // 2: sluice.token.v1.IssueTokenResponse.expires_at:type_name -> google.protobuf.Timestamp
-	4, // 3: sluice.token.v1.IssueTokenResponse.header:type_name -> sluice.token.v1.Header
-	1, // 4: sluice.token.v1.DiscardTokensResponse.workspace:type_name -> sluice.token.v1.Workspace
-	0, // 5: sluice.token.v1.TokenBroker.IssueToken:input_type -> sluice.token.v1.IssueTokenRequest
-	6, // 6: sluice.token.v1.TokenBroker.DiscardTokens:input_type -> sluice.token.v1.DiscardTokensRequest
-	3, // 7: sluice.token.v1.TokenBroker.IssueToken:output_type -> sluice.token.v1.IssueTokenResponse
-	5, // 8: sluice.token.v1.TokenBroker.DiscardTokens:output_type -> sluice.token.v1.DiscardTokensResponse
-	7, // [7:9] is the sub-list for method output_type
-	5, // [5:7] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	3, // 1: sluice.token.v1.Workspace.sandbox:type_name -> sluice.token.v1.Sandbox
+	2, // 2: sluice.token.v1.Workspace.container:type_name -> sluice.token.v1.Container
+	8, // 3: sluice.token.v1.IssueTokenResponse.expires_at:type_name -> google.protobuf.Timestamp
+	5, // 4: sluice.token.v1.IssueTokenResponse.header:type_name -> sluice.token.v1.Header
+	1, // 5: sluice.token.v1.DiscardTokensResponse.workspace:type_name -> sluice.token.v1.Workspace
+	0, // 6: sluice.token.v1.TokenBroker.IssueToken:input_type -> sluice.token.v1.IssueTokenRequest
+	7, // 7: sluice.token.v1.TokenBroker.DiscardTokens:input_type -> sluice.token.v1.DiscardTokensRequest
+	4, // 8: sluice.token.v1.TokenBroker.IssueToken:output_type -> sluice.token.v1.IssueTokenResponse
+	6, // 9: sluice.token.v1.TokenBroker.DiscardTokens:output_type -> sluice.token.v1.DiscardTokensResponse
+	8, // [8:10] is the sub-list for method output_type
+	6, // [6:8] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_sluice_token_v1_token_proto_init() }
@@ -578,7 +678,7 @@ func file_sluice_token_v1_token_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_sluice_token_v1_token_proto_rawDesc), len(file_sluice_token_v1_token_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   7,
+			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

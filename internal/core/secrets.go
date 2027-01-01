@@ -73,15 +73,19 @@ func (i Issued) Allows(host string, port uint16) bool {
 
 // HeaderValue returns the value of the header the token goes in: the scheme, a space and the
 // token, or the token alone.
-func (i Issued) HeaderValue() string {
-	if i.Scheme == "" {
-		return i.Token
+func (i Issued) HeaderValue() string { return schemed(i.Scheme, i.Token) }
+
+// schemed returns scheme, a space and value, or value alone with no scheme.
+func schemed(scheme, value string) string {
+	if scheme == "" {
+		return value
 	}
-	return i.Scheme + " " + i.Token
+	return scheme + " " + value
 }
 
 // PutIn is what is put in for a binding: Value in place of each occurrence of its placeholder, or,
-// when Header is set, Value as the whole of that header, which must hold the placeholder. Proof,
+// when Header is set, Value as the whole of that header, which must hold the placeholder, and for a
+// binding that names a header must be nothing but its scheme and the placeholder. Proof,
 // when set, signs the proof the request carries beside a token bound to a key, and UserAgent, when
 // set, is the comment appended to the request's User-Agent.
 type PutIn struct {
@@ -129,8 +133,8 @@ func NewSecrets(tokens Tokens, broker Broker, tokenNow func() time.Time) *Secret
 }
 
 // PutIn returns what is put in for b, which w binds, in a request to host and port at now: its
-// value for a fixed secret, a token obtained with it for a secret whose provider issues one, and
-// for a broker secret the token the token broker issues, in the header it names, only when both
+// value for a fixed secret, a token obtained with it for a secret whose provider issues one, either
+// as the value of the header b names when it names one (sluice ADR 0036), and for a broker secret the token the token broker issues, in the header it names, only when both
 // the broker's answer and w's destinations allow host and port (sluice ADR 0008, mvmd ADR 0174
 // items 3 to 5).
 func (s *Secrets) PutIn(ctx context.Context, w Workspace, b Binding, host string, port uint16, now time.Time) (PutIn, *NotPutIn) {
@@ -140,14 +144,18 @@ func (s *Secrets) PutIn(ctx context.Context, w Workspace, b Binding, host string
 	if b.Value == "" {
 		return PutIn{}, &NotPutIn{Lacked, "the gateway lacks the value of the secret " + b.Secret.String() + ", which the request needs: " + b.Lacks}
 	}
-	if b.GitHubApp == nil && b.OAuth == nil {
-		return PutIn{Value: string(b.Value)}, nil
+	value := string(b.Value)
+	if b.GitHubApp != nil || b.OAuth != nil {
+		token, err := s.tokens.Token(ctx, b, s.tokenNow())
+		if err != nil {
+			return PutIn{}, &NotPutIn{Unobtained, "the gateway could not obtain a token for " + b.Secret.String() + ": " + reasonOf(err, "the provider failed")}
+		}
+		value = token
 	}
-	token, err := s.tokens.Token(ctx, b, s.tokenNow())
-	if err != nil {
-		return PutIn{}, &NotPutIn{Unobtained, "the gateway could not obtain a token for " + b.Secret.String() + ": " + reasonOf(err, "the provider failed")}
+	if h := b.Header; h != nil {
+		return PutIn{Value: schemed(h.Scheme, value), Header: h.Name}, nil
 	}
-	return PutIn{Value: token}, nil
+	return PutIn{Value: value}, nil
 }
 
 // brokerToken returns the token the token broker issues for b's connection and w, as the value of

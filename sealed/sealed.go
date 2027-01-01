@@ -86,7 +86,8 @@ func ParsePrivateKey(b []byte) (*ecdh.PrivateKey, error) {
 }
 
 // Seal seals plaintext to the X25519 public key pub, its 32 bytes, under info, and returns the
-// encapsulated key followed by the ciphertext, in standard base64.
+// encapsulated key followed by the ciphertext, in standard base64. A new secret is sealed with
+// egressapi's Secret.Seal, which also checks what the gateway checks.
 func Seal(pub, info, plaintext []byte) (string, error) {
 	pk, err := kem.NewPublicKey(pub)
 	if err != nil {

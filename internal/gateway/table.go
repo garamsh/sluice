@@ -82,6 +82,9 @@ func bindingOf(b egressapi.Bound) core.Binding {
 		Query:       b.Query,
 		Connection:  b.Connection,
 	}
+	if h := b.Header; h != nil {
+		out.Header = &core.Header{Name: h.Name, Scheme: h.Scheme}
+	}
 	if p := b.Paused; p != nil {
 		out.Paused = &core.Pause{Reason: p.Reason, Until: p.Until}
 	}

@@ -158,3 +158,20 @@ func TestSecrets_ForgetWhatTheRulesNoLongerBind(t *testing.T) {
 	assert.Equal(t, []core.SecretRef{gh}, tk.kept, "a secret no workspace binds is forgotten")
 	assert.Equal(t, []core.BrokerKey{bound}, br.kept, "a key whose Sandbox or principal the rules no longer give is forgotten")
 }
+
+func TestSecrets_PutInASecretWithAHeaderAfterItsScheme(t *testing.T) {
+	s := secrets(&tokens{token: "t0ken"}, nil)
+	bearer := &core.Header{Name: "Authorization", Scheme: "Bearer"}
+	for what, b := range map[string]core.Binding{
+		"a fixed value":    {Secret: gh, Value: "t0ken", Header: bearer},
+		"an obtained one":  {Secret: gh, Value: "key", Header: bearer, GitHubApp: &core.GitHubApp{AppID: 1, InstallationID: 2}},
+		"of an OAuth kind": {Secret: gh, Value: "refresh", Header: bearer, OAuth: &core.OAuthRefresh{}},
+	} {
+		p, no := s.PutIn(context.Background(), ws, b, "api.github.com", 443, gateTime)
+		require.Nil(t, no, what)
+		assert.Equal(t, core.PutIn{Value: "Bearer t0ken", Header: "Authorization"}, p, what)
+	}
+	p, no := s.PutIn(context.Background(), ws, core.Binding{Secret: gh, Value: "v1", Header: &core.Header{Name: "X-Api-Key"}}, "api.github.com", 443, gateTime)
+	require.Nil(t, no)
+	assert.Equal(t, core.PutIn{Value: "v1", Header: "X-Api-Key"}, p, "with no scheme the value alone")
+}

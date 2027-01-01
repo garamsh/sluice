@@ -43,7 +43,7 @@ type destination struct {
 // connection was made.
 var unbound = refusal{http.StatusForbidden, "the workspace no longer binds a secret the request carries the placeholder of, or binds it otherwise"}
 
-// full refuses a request the gateway puts a secret in the body of when its workspace may not have
+// full refuses a request whose body the gateway reads for a secret when its workspace may not have
 // that body held.
 var full = refusal{http.StatusTooManyRequests, "the workspace's requests hold as many bytes of bodies as they may"}
 
@@ -141,10 +141,14 @@ func (a *answerWriter) Write(p []byte) (int, error) {
 
 // prepare puts in req each secret of bs it may, and returns the secrets it put in, by name, or the
 // refusal of req. It searches req's header names and values, its path and its query, and its body
-// when it reads it, which it does only when a secret that may be put in the body applies to to.
+// when it reads it, which it does only when a secret that may be put in the body, or that names a
+// header, applies to to.
 // A placeholder found anywhere whose secret is not allowed for to, or for req's path (sluice ADR
 // 0002), or with no verified TLS to it, refuses req, so none of its secrets is put in. One whose secret applies is put in the header values, and in the query and the body
-// only for a secret that turned them on; the path is never changed. value gives what is put in
+// only for a secret that turned them on; the path is never changed. A secret that names a header is
+// put in that header alone: a request that carries its placeholder anywhere else, its body and
+// trailers among the places, or whose header is not the scheme and the placeholder alone, or is
+// sent twice, is refused (sluice ADR 0036). value gives what is put in
 // for a secret, or the refusal when it cannot be had, and bound reports, once the body is read and
 // every value is had, whether the workspace still binds the secrets it puts in. A broker secret's token goes in the header
 // its token broker names, whose whole value it replaces, and nowhere else: a request whose
@@ -180,7 +184,7 @@ func prepare(req *http.Request, bs []core.Binding, to destination, read func() (
 	var body []byte
 	readBody := false
 	for _, b := range bs {
-		readBody = readBody || b.Body && applies(b)
+		readBody = readBody || (b.Body || b.Header != nil) && applies(b)
 	}
 	if readBody && req.Body != nil && req.Body != http.NoBody {
 		if enc := req.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
@@ -208,6 +212,8 @@ func prepare(req *http.Request, bs []core.Binding, to destination, read func() (
 		inHeader := headerHolds(req.Header, b.Placeholder)
 		inQuery := strings.Contains(req.URL.RawQuery, b.Placeholder)
 		found := inHeader || inQuery || strings.Contains(path, b.Placeholder) || bytes.Contains(body, []byte(b.Placeholder))
+		// An undeclared trailer shows only once the body is read.
+		found = found || b.Header != nil && headerHolds(req.Trailer, b.Placeholder)
 		switch {
 		case !found:
 			continue
@@ -217,6 +223,9 @@ func prepare(req *http.Request, bs []core.Binding, to destination, read func() (
 			return nil, nil, refusal{http.StatusForbidden, "the request carries a placeholder whose secret is not allowed for its path"}
 		case !to.verified:
 			return nil, nil, refusal{http.StatusForbidden, "the request carries a placeholder with no verified TLS to its host"}
+		}
+		if b.Header != nil && !inHeaderAlone(req, path, body, b) {
+			return nil, nil, refusal{http.StatusForbidden, "the request carries the placeholder of " + b.Secret.String() + " other than as the whole value of the header " + b.Header.Name + ", sent once" + afterScheme(b.Header.Scheme)}
 		}
 		needs := inHeader || b.Query && inQuery || b.Body && bytes.Contains(body, []byte(b.Placeholder))
 		if !needs {
@@ -231,7 +240,8 @@ func prepare(req *http.Request, bs []core.Binding, to destination, read func() (
 			put = append(put, b.Secret.String())
 		}
 		if in.header != "" {
-			if !slices.ContainsFunc(req.Header.Values(in.header), func(v string) bool { return strings.Contains(v, b.Placeholder) }) {
+			// A secret's own header holds the placeholder, as inHeaderAlone found.
+			if b.Header == nil && !slices.ContainsFunc(req.Header.Values(in.header), func(v string) bool { return strings.Contains(v, b.Placeholder) }) {
 				return nil, nil, refusal{http.StatusForbidden, "the request carries the placeholder of " + b.Secret.String() + " outside the header " + in.header + ", the one its token broker puts the token in"}
 			}
 			set = append(set, in.header, in.value)
@@ -293,6 +303,33 @@ func prepare(req *http.Request, bs []core.Binding, to destination, read func() (
 	}
 	uri, origin := targetURI(to, path)
 	return put, &proofPlan{prover: prover, uri: uri, origin: origin, bound: func() bool { return bound(used) }}, refusal{}
+}
+
+// inHeaderAlone reports whether req carries the placeholder of b, which names a header, nowhere but
+// as the whole of that header: one value of it, b's scheme, a space and the placeholder, or the
+// placeholder alone with no scheme. path and body are req's.
+func inHeaderAlone(req *http.Request, path string, body []byte, b core.Binding) bool {
+	p := b.Placeholder
+	want := p
+	if b.Header.Scheme != "" {
+		want = b.Header.Scheme + " " + p
+	}
+	vs := req.Header.Values(b.Header.Name)
+	if len(vs) != 1 || vs[0] != want {
+		return false
+	}
+	others := req.Header.Clone()
+	others.Del(b.Header.Name)
+	return !headerHolds(others, p) && !headerHolds(req.Trailer, p) && !strings.Contains(path, p) &&
+		!strings.Contains(req.URL.RawQuery, p) && !bytes.Contains(body, []byte(p))
+}
+
+// afterScheme says, in a refusal, what precedes the placeholder in a header of scheme.
+func afterScheme(scheme string) string {
+	if scheme == "" {
+		return ""
+	}
+	return ", after " + scheme + " and one space"
 }
 
 // headerHolds reports whether a header name or value of h holds p.

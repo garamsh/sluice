@@ -289,6 +289,80 @@ func TestGateway_StillNamesAClusterWorkspacesSandboxAndPrincipalWithItsID(t *tes
 	assert.Equal(t, []string{"team-a", "bot-1", "uid-1"}, []string{sb.GetNamespace(), sb.GetName(), sb.GetUid()})
 }
 
+// containerTable is brokerTable whose workspace is a container of a Pod and no Sandbox.
+func containerTable() egressapi.Table {
+	t := brokerTable([]string{"api.github.com"}, "api.github.com")
+	t.Workspaces[0].Sandbox, t.Workspaces[0].Principal = nil, ""
+	t.Workspaces[0].Container = &egressapi.Container{PodUID: "pod-uid-1", Name: "brain", Namespace: "team-a", Pod: "body-1"}
+	return t
+}
+
+func TestGateway_NamesTheTablesContainerWhateverTheRequestSays(t *testing.T) {
+	s := &brokertest.Server{}
+	f, _ := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	require.NoError(t, f.gw.SetTable(containerTable()))
+	req := newRequest(t, http.MethodGet, "https://api.github.com/x?podUID=other&container=hands", "", "Authorization", "GH_TOKEN",
+		"X-Pod-Uid", "other", "X-Container", "hands", "X-Sluice-Container", "hands")
+	status, _, answer := do(t, f.client(), req)
+	require.Equal(t, http.StatusOK, status, answer)
+	reqs := s.Requests()
+	require.Len(t, reqs, 1)
+	c := reqs[0].GetWorkspace().GetContainer()
+	assert.Equal(t, []string{"pod-uid-1", "brain", "team-a", "body-1"}, []string{c.GetPodUid(), c.GetName(), c.GetNamespace(), c.GetPod()})
+	assert.Equal(t, workspaceID, reqs[0].GetWorkspace().GetId())
+	assert.Nil(t, reqs[0].GetWorkspace().GetSandbox())
+	assert.Empty(t, reqs[0].GetPrincipal())
+}
+
+func TestGateway_AsksAgainForAContainerOfAnotherPod(t *testing.T) {
+	s := &brokertest.Server{}
+	f, _ := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	tbl := containerTable()
+	for i, uid := range []string{"pod-uid-1", "pod-uid-1", "pod-uid-2"} {
+		tbl.Workspaces[0].Container.PodUID = uid
+		require.NoError(t, f.gw.SetTable(tbl))
+		status, _, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+		require.Equal(t, http.StatusOK, status, "request %d: %s", i, answer)
+	}
+	reqs := s.Requests()
+	require.Len(t, reqs, 2, "the same table keeps the token, and another Pod's uid does not")
+	assert.Equal(t, "pod-uid-2", reqs[1].GetWorkspace().GetContainer().GetPodUid())
+}
+
+func TestGateway_RefusesATableWhoseWorkspaceIsASandboxAndAContainer(t *testing.T) {
+	s := &brokertest.Server{}
+	f, _ := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	tbl := containerTable()
+	tbl.Workspaces[0].Sandbox = &egressapi.Sandbox{Namespace: "team-a", Name: "bot-1", UID: "uid-1"}
+	require.ErrorIs(t, f.gw.SetTable(tbl), gateway.ErrInvalid)
+
+	status, _, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+	require.Equal(t, http.StatusOK, status, answer)
+	assert.Nil(t, s.Requests()[0].GetWorkspace().GetContainer(), "the table before stays")
+
+	tbl.Workspaces[0].Sandbox = nil
+	require.NoError(t, f.gw.SetTable(tbl), "control: the same table without the Sandbox")
+}
+
+// A broker from before the container field reads no more of a request than its Sandbox.
+func TestGateway_RefusesAContainersRequestThatABrokerThatNeedsASandboxRefuses(t *testing.T) {
+	s := &brokertest.Server{Answer: func(n int, req *tokenv1.IssueTokenRequest) (*tokenv1.IssueTokenResponse, error) {
+		if req.GetWorkspace().GetSandbox() == nil {
+			return nil, status.Error(codes.PermissionDenied, "no sandbox")
+		}
+		return brokertest.Default(n), nil
+	}}
+	f, hits := brokerFixture(t, s, false, []string{"api.github.com"}, "api.github.com")
+	request := func() int {
+		code, _, _ := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "GH_TOKEN"))
+		return code
+	}
+	require.Equal(t, http.StatusOK, request(), "control: a Sandbox's request is served")
+	require.NoError(t, f.gw.SetTable(containerTable()))
+	assert.Equal(t, http.StatusBadGateway, request())
+	assert.EqualValues(t, 1, hits.Load(), "the refused request is not sent")
+}
+
 // userAgentTable is brokerTable for api.github.com whose workspace also binds OTHER to a fixed
 // secret for the same host.
 func userAgentTable() egressapi.Table {

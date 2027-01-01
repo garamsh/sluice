@@ -418,8 +418,8 @@ func (g *Gateway) dialChecked(addr string, to provider) (*dialed, error) {
 // 0104), and the opened values are held in memory alone, in the rules: a table that no longer
 // binds a secret drops its value with the rules it replaces. A secret the gateway cannot open is
 // one it lacks, and each is logged once a table by name and reason, never by value. The tokens the
-// token broker issued are dropped for every workspace, Sandbox, principal and connection the table
-// no longer binds (sluice ADR 0008).
+// token broker issued are dropped for every workspace, Sandbox, container, principal and connection
+// the table no longer binds (sluice ADR 0008).
 //
 // A table that names the revision it replaces is taken at that one alone (sluice ADR 0033).
 func (g *Gateway) SetTable(t egressapi.Table) error {

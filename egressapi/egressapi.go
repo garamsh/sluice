@@ -91,6 +91,11 @@ type Table struct {
 // for a ProviderBroker secret's token (sluice ADR 0008, mvmd ADR 0174 item 2): on a cluster, the
 // Sandbox that owns the workspace and the principal its caller set on it; on a PC, neither, since
 // the broker knows the workspace by the socket its request comes in on.
+//
+// Container is told in Sandbox's place for a workspace that is one container of a Pod, which has no
+// principal: a workspace names one of the two at most (sluice ADR 0035). A gateway of a release
+// before it refuses the whole table, so a caller names it only to a gateway whose Health.Version is
+// of a release that has it.
 type Workspace struct {
 	ID        string     `json:"id"`
 	Source    netip.Addr `json:"source,omitzero"`
@@ -105,6 +110,17 @@ type Workspace struct {
 	Bindings  []Binding `json:"bindings,omitempty"`
 	Sandbox   *Sandbox  `json:"sandbox,omitempty"`
 	Principal string    `json:"principal,omitempty"`
+
+	Container *Container `json:"container,omitempty"`
+}
+
+// Container is one container of one Pod: the Pod's uid and the container's name, which are the box,
+// and the Pod's namespace and name, which help the token broker find it and decide nothing.
+type Container struct {
+	PodUID    string `json:"podUID"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace"`
+	Pod       string `json:"pod"`
 }
 
 // Sandbox is a Kubernetes agent-sandbox Sandbox: its namespace, a DNS label; its name, a DNS
@@ -115,11 +131,11 @@ type Sandbox struct {
 	UID       string `json:"uid"`
 }
 
-// The bounds of a workspace's Sandbox and principal.
+// The bounds of a workspace's Sandbox, container and principal.
 const (
 	// MaxSandboxName is the longest a Sandbox's name may be, a DNS subdomain's.
 	MaxSandboxName = 253
-	// MaxUID is the longest a Sandbox's uid may be.
+	// MaxUID is the longest a Sandbox's uid, or a container's Pod's, may be.
 	MaxUID = 128
 	// MaxPrincipal is the longest a workspace's principal may be, in bytes.
 	MaxPrincipal = 1024
@@ -188,13 +204,14 @@ type Rules struct {
 // one that may be at any.
 //
 // Socket and LLMSocket are the paths of the workspace's sockets, empty for a workspace known by its
-// source address. Sandbox and Principal are the workspace's, the zero Sandbox and "" when it names
+// source address. Sandbox, Container and Principal are the workspace's, each zero when it names
 // none.
 type Allowed struct {
 	ID           string
 	Socket       string
 	LLMSocket    string
 	Sandbox      Sandbox
+	Container    Container
 	Principal    string
 	Destinations []Destination
 	Internal     []Destination
@@ -226,8 +243,8 @@ func (a Allowed) LLMBinding(name string) (Bound, bool) {
 // parseAddresses refuses; a workspace whose id is not a DNS label, that names
 // neither a source address nor a proxy socket, or a source and a socket, whose source address is
 // not IPv4 or IPv6 in its own form or is unspecified or multicast, whose socket checkSocket
-// refuses, whose hosts are more than MaxHosts or one of them not a destination, or whose Sandbox or
-// principal checkIdentity refuses; two workspaces
+// refuses, whose hosts are more than MaxHosts or one of them not a destination, or whose Sandbox,
+// container or principal checkIdentity refuses; two workspaces
 // of one id or one source address, and two sockets of one path; and a secret or a binding
 // checkSecrets or checkBindings refuses.
 func (t Table) Check() (Rules, error) {
@@ -290,6 +307,9 @@ func (t Table) Check() (Rules, error) {
 		a := Allowed{ID: w.ID, Socket: w.Socket, LLMSocket: w.LLMSocket, Internet: w.Internet, Principal: w.Principal, Destinations: make([]Destination, 0, len(w.Hosts))}
 		if w.Sandbox != nil {
 			a.Sandbox = *w.Sandbox
+		}
+		if w.Container != nil {
+			a.Container = *w.Container
 		}
 		for j, h := range w.Hosts {
 			d, err := parseHost(h)
@@ -384,18 +404,34 @@ func (w Workspace) checkKnownBy(paths map[string]bool) error {
 	return nil
 }
 
-// checkIdentity refuses a Sandbox whose namespace is not a DNS label, whose name is not a DNS
+// checkIdentity refuses both a Sandbox and a container, a container whose Pod's uid is not 1 to
+// MaxUID visible ASCII characters, whose name or namespace is not a DNS label or whose Pod's name is
+// not a DNS subdomain of at most MaxSandboxName characters, a Sandbox whose namespace is not a DNS label, whose name is not a DNS
 // subdomain of at most MaxSandboxName characters, or whose uid is not 1 to MaxUID visible ASCII
 // characters, and a principal without a Sandbox, or one that is longer than MaxPrincipal bytes, not
 // UTF-8 or holds a control character.
 func (w Workspace) checkIdentity() error {
+	if c := w.Container; c != nil {
+		switch {
+		case w.Sandbox != nil:
+			return errors.New("names both a sandbox and a container")
+		case !isUID(c.PodUID):
+			return fmt.Errorf("the container's podUID is not 1 to %d visible ASCII characters", MaxUID)
+		case !label.MatchString(c.Name):
+			return fmt.Errorf("the container's name %q is not a DNS label", c.Name)
+		case !label.MatchString(c.Namespace):
+			return fmt.Errorf("the container's namespace %q is not a DNS label", c.Namespace)
+		case len(c.Pod) > MaxSandboxName || !isName(c.Pod):
+			return fmt.Errorf("the container's pod %q is not a DNS subdomain", c.Pod)
+		}
+	}
 	if sb := w.Sandbox; sb != nil {
 		switch {
 		case !label.MatchString(sb.Namespace):
 			return fmt.Errorf("the sandbox's namespace %q is not a DNS label", sb.Namespace)
 		case len(sb.Name) > MaxSandboxName || !isName(sb.Name):
 			return fmt.Errorf("the sandbox's name %q is not a DNS subdomain", sb.Name)
-		case sb.UID == "" || len(sb.UID) > MaxUID || strings.ContainsFunc(sb.UID, func(c rune) bool { return c <= ' ' || c > '~' }):
+		case !isUID(sb.UID):
 			return fmt.Errorf("the sandbox's uid is not 1 to %d visible ASCII characters", MaxUID)
 		}
 	}
@@ -409,6 +445,11 @@ func (w Workspace) checkIdentity() error {
 		return fmt.Errorf("the principal is longer than %d bytes, not UTF-8 or holds a control character", MaxPrincipal)
 	}
 	return nil
+}
+
+// isUID reports whether s is 1 to MaxUID visible ASCII characters.
+func isUID(s string) bool {
+	return s != "" && len(s) <= MaxUID && !strings.ContainsFunc(s, func(c rune) bool { return c <= ' ' || c > '~' })
 }
 
 // checkSocket refuses a socket path that is not absolute and clean, as filepath.Clean leaves it,

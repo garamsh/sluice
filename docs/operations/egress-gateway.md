@@ -325,7 +325,7 @@ A workspace may reach a node's own service at a fixed address ([ADR 0037](../arc
 - **Use the address, not a name,** in the request too. A name that resolves to the address is refused.
 - **Give the service a certificate that names the IP address** as a subject alternative name, when a secret is put in.
 - **Do not list loopback, link-local, a metadata service or the table's listen address.** The gateway refuses the whole table.
-- **Upgrade the gateway first.** One of an earlier release refuses a table with `hostServices`.
+- **Upgrade the gateway to v0.1.0-dev.18 or a later release first.** An earlier one refuses a table with `hostServices`.
 
 To go back to an earlier release:
 

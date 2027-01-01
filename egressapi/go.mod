@@ -8,6 +8,6 @@ require go.yaml.in/yaml/v3 v3.0.6 // indirect
 
 // A module that requires egressapi gets sealed at the version below, which is released with
 // egressapi's own tag (docs/architecture/adr/0001); here it is the directory beside this one.
-require github.com/garamsh/sluice/sealed v0.1.0-dev.17
+require github.com/garamsh/sluice/sealed v0.1.0-dev.18
 
 replace github.com/garamsh/sluice/sealed => ../sealed

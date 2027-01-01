@@ -117,9 +117,11 @@ type Header struct {
 	Scheme string `json:"scheme,omitempty"`
 }
 
-// ownHeaders are the headers a secret may not name: those that frame the request or concern one
-// connection, which the gateway writes or drops itself. So is every header that begins "Proxy-".
-var ownHeaders = []string{"Host", "Content-Length", "Transfer-Encoding", "Trailer", "Connection", "Keep-Alive", "TE", "Upgrade", "Expect"}
+// ownHeaders are the headers a secret may not name, each of which the gateway or the connection
+// writes, changes or drops itself: those that frame the request or concern one connection, DPoP,
+// which holds the proof of a broker's token, and User-Agent, which a broker's comment is appended
+// to. So is every header that begins "Proxy-".
+var ownHeaders = []string{"Host", "Content-Length", "Transfer-Encoding", "Trailer", "Connection", "Keep-Alive", "TE", "Upgrade", "Expect", "DPoP", "User-Agent"}
 
 // check refuses a name that is not an HTTP field name of at most MaxHeaderName bytes or is one of
 // the gateway's own, and a scheme that is not at most MaxScheme visible ASCII characters.
@@ -161,7 +163,9 @@ func checkPlace(s Secret) error {
 // fixed, githubApp or oauthRefresh secret that names neither a header nor anywhere, a ProviderBroker
 // secret, which has no value, and whatever the gateway would refuse of the secret in a table or
 // not open: so a secret it returns is one the gateway takes. clientSecret is empty but for a client
-// that authenticates by one. No error holds value or clientSecret. s is not changed.
+// that authenticates by one. No error holds value or clientSecret. s is not changed, and the
+// secret returned shares no Header, Hosts, GitHubApp, LLM or OAuth with it, so that a change to s
+// afterwards leaves what was sealed as it was.
 func (s Secret) Seal(pub []byte, value, clientSecret Value) (Secret, error) {
 	switch {
 	case s.Provider == ProviderBroker:
@@ -179,6 +183,20 @@ func (s Secret) Seal(pub []byte, value, clientSecret Value) (Secret, error) {
 		}
 	} else if clientSecret != "" {
 		return Secret{}, errors.New("a client secret is given for a secret whose client does not authenticate by one")
+	}
+	s.Hosts = slices.Clone(s.Hosts)
+	if s.Header != nil {
+		h := *s.Header
+		s.Header = &h
+	}
+	if s.GitHubApp != nil {
+		a := *s.GitHubApp
+		s.GitHubApp = &a
+	}
+	if s.LLM != nil {
+		l := *s.LLM
+		l.AllowedModels = slices.Clone(l.AllowedModels)
+		s.LLM = &l
 	}
 	s.KeyID = sealed.KeyID(pub)
 	seal := func(label string, v Value) (string, error) {

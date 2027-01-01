@@ -80,7 +80,7 @@ func TestTable_CheckRefusesAHeaderThatIsNotOfItsForm(t *testing.T) {
 			s.Provider, s.Connection = egressapi.ProviderBroker, "github"
 		},
 	}
-	for _, own := range []string{"Host", "content-length", "Transfer-Encoding", "Trailer", "Connection", "Keep-Alive", "TE", "Upgrade", "Expect", "Proxy-Authorization", "proxy-anything"} {
+	for _, own := range []string{"Host", "content-length", "Transfer-Encoding", "Trailer", "Connection", "Keep-Alive", "TE", "Upgrade", "Expect", "DPoP", "user-agent", "Proxy-Authorization", "proxy-anything"} {
 		tests["the gateway's own "+own] = header(own, "")
 	}
 	for what, change := range tests {
@@ -123,6 +123,30 @@ func TestSecret_SealSealsWhatTheGatewayTakesAndOpens(t *testing.T) {
 	_, err = egressapi.Secret{SecretRef: ref, Hosts: []string{"api.anthropic.com"}, Provider: egressapi.ProviderLLM,
 		LLM: &egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m"}}}.Seal(pub, "key", "")
 	assert.NoError(t, err, "an llm secret states neither")
+}
+
+func TestSecret_SealReturnsASecretThatSharesNothingWithWhatItWasGiven(t *testing.T) {
+	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	pub := priv.PublicKey().Bytes()
+	ref := egressapi.SecretRef{Caller: "alice", Name: "github"}
+	app := egressapi.Secret{SecretRef: ref, Hosts: []string{"api.github.com"}, Header: &egressapi.Header{Name: "Authorization", Scheme: "Bearer"},
+		Provider: egressapi.ProviderGitHubApp, GitHubApp: &egressapi.GitHubApp{AppID: 1, InstallationID: 2}}
+	llm := egressapi.Secret{SecretRef: ref, Hosts: []string{"api.anthropic.com"}, Provider: egressapi.ProviderLLM,
+		LLM: &egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m"}}}
+	sealedApp, err := app.Seal(pub, "-----BEGIN-----\nk\n", "")
+	require.NoError(t, err)
+	sealedLLM, err := llm.Seal(pub, "key", "")
+	require.NoError(t, err)
+
+	// A caller that seals one template after another changes it in place.
+	app.Hosts[0], app.Header.Name, app.Header.Scheme, app.GitHubApp.InstallationID = "evil.example.com", "X-Other", "token", 3
+	llm.Hosts[0], llm.LLM.AllowedModels[0], llm.LLM.Provider = "evil.example.com", "n", egressapi.LLMOpenAI
+
+	for what, s := range map[string]egressapi.Secret{"githubApp": sealedApp, "llm": sealedLLM} {
+		_, _, err := opener(priv)(s)
+		assert.NoError(t, err, "%s: what was sealed still opens", what)
+	}
 }
 
 func TestSecret_SealRefusesWhatTheGatewayWouldNot(t *testing.T) {

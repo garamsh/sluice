@@ -2,7 +2,6 @@ package gateway_test
 
 import (
 	"encoding/base64"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -236,9 +235,9 @@ func TestGateway_StreamsTheBodyOfARequestOfASecretWithAHeader(t *testing.T) {
 	assert.Equal(t, http.StatusOK, <-status)
 }
 
-// A trailer comes after a body the gateway does not read, so it is not searched, as for any other
-// secret whose body is not read; no value is put in it. With a body read for another secret, the
-// trailer is seen, and the placeholder in it refuses the request.
+// A trailer comes after a body the gateway does not read, so it is not searched, and one that was
+// not declared does not reach the destination. With a body read for another secret, the trailer is
+// seen, and the placeholder in it refuses the request.
 func TestGateway_PutsNoValueOfASecretWithAHeaderInATrailer(t *testing.T) {
 	f, _ := secretFixture(t, []string{"api.github.com"}, bearer)
 	got := f.receive()
@@ -260,7 +259,7 @@ func TestGateway_PutsNoValueOfASecretWithAHeaderInATrailer(t *testing.T) {
 	require.True(t, strings.HasPrefix(answer, "HTTP/1.1 200 "), "%q", answer)
 	r := <-got
 	assert.Equal(t, "Bearer "+value, r.header.Get("Authorization"))
-	assert.NotContains(t, fmt.Sprint(r.trailer), marker, "no value is put in a trailer")
+	assert.Empty(t, r.trailer, "a trailer that was not declared does not reach the destination")
 	assert.Equal(t, "k", r.body)
 
 	require.NoError(t, f.gw.SetTable(bodied()))
@@ -326,5 +325,23 @@ func TestGateway_LacksTheValueOfASecretWhoseTableNamesAnotherHeaderThanItsSeal(t
 		status, _, answer = do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", tt.name, tt.value))
 		assert.Equal(t, http.StatusServiceUnavailable, status, "%s: %s", name, answer)
 	}
+	assert.EqualValues(t, 1, hits.Load())
+}
+
+func TestGateway_PutsAGitHubAppsTokenInTheHeaderItsSecretNames(t *testing.T) {
+	e := &tokenEndpoint{}
+	f, hits := secretFixture(t, []string{"api.github.com"}, secret{})
+	key := f.serveTokens(e, publicAddr2)
+	require.NoError(t, f.gw.SetTable(secretTable([]string{"api.github.com"}, secret{Value: key, Provider: egressapi.ProviderGitHubApp,
+		GitHubApp: &egressapi.GitHubApp{AppID: 42, InstallationID: 77, API: "https://tokens.example.com"},
+		Header:    &egressapi.Header{Name: "Authorization", Scheme: "Bearer"}})))
+	cl := f.client()
+
+	status, got, answer := do(t, cl, headed(t, "https://api.github.com/x", ""))
+	require.Equal(t, http.StatusOK, status, answer)
+	assert.Equal(t, []string{"Bearer " + marker + "token1"}, got.Header.Values("Authorization"), "the token, not the App's key")
+
+	status, _, answer = do(t, cl, newRequest(t, http.MethodGet, "https://api.github.com/x", "", "X-Token", "GH_TOKEN"))
+	assert.Equal(t, http.StatusForbidden, status, answer)
 	assert.EqualValues(t, 1, hits.Load())
 }

@@ -8,6 +8,8 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"net"
+	"net/netip"
+	"slices"
 	"testing"
 	"time"
 
@@ -80,6 +82,46 @@ func TestCA_NameConstraintsRefuseALeafForANameOutsideThem(t *testing.T) {
 			var invalid x509.CertificateInvalidError
 			require.True(t, errors.As(err, &invalid), "the leaf verified, or failed for another reason: %v", err)
 			assert.Equal(t, x509.CANotAuthorizedForThisName, invalid.Reason)
+		})
+	}
+}
+
+// A CA's constraints take the addresses of its hosts and no other, each family by itself.
+func TestCA_NameConstraintsTakeTheAddressesOfItsHostsAlone(t *testing.T) {
+	v4, v6 := netip.MustParseAddr("192.0.2.7"), netip.MustParseAddr("2001:db8::7")
+	named := core.NewDestination("api.example.com", false, 443)
+	for name, tt := range map[string]struct {
+		hosts []core.Destination
+		takes []netip.Addr
+		names bool
+	}{
+		"an IPv4 address alone": {[]core.Destination{core.NewAddressDestination(v4, 7443)}, []netip.Addr{v4}, false},
+		"an IPv6 address alone": {[]core.Destination{core.NewAddressDestination(v6, 7443)}, []netip.Addr{v6}, false},
+		"both and a name":       {[]core.Destination{core.NewAddressDestination(v4, 7443), core.NewAddressDestination(v6, 443), named}, []netip.Addr{v4, v6}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, err := New("ws", tt.hosts, time.Now())
+			require.NoError(t, err)
+			pool := x509.NewCertPool()
+			pool.AddCert(c.cert)
+			verify := func(names []string, ips ...netip.Addr) error {
+				var as []net.IP
+				for _, a := range ips {
+					as = append(as, a.AsSlice())
+				}
+				_, err := signed(t, c, names, as).Verify(x509.VerifyOptions{Roots: pool})
+				return err
+			}
+			for _, a := range tt.takes {
+				assert.NoError(t, verify(nil, a), "control: %s", a)
+			}
+			for _, a := range []netip.Addr{v4, v6, v4.Next(), v6.Next(), netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("fd00::1")} {
+				if !slices.Contains(tt.takes, a) {
+					assert.Error(t, verify(nil, a), "%s", a)
+				}
+			}
+			assert.Equal(t, tt.names, verify([]string{"api.example.com"}) == nil)
+			assert.Error(t, verify([]string{"evil.example.net"}))
 		})
 	}
 }

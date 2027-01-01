@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
@@ -82,7 +83,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	to := b.Hosts[0]
-	rec.host = to.Name()
+	rec.host = to.Host()
 	// The path as the host gets it: a prefix and a base path are judged on it.
 	path = b.LLM.BasePath + "/" + path
 	if !b.LLM.HoldsPath(path) {
@@ -129,9 +130,9 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		g.refuseLLM(w, rec, no)
 		return
 	}
-	authority := to.Name()
-	if to.Port() != 443 {
-		authority += ":" + strconv.Itoa(int(to.Port()))
+	authority := net.JoinHostPort(to.Host(), strconv.Itoa(int(to.Port())))
+	if to.Port() == 443 {
+		authority = strings.TrimSuffix(authority, ":443")
 	}
 	target := "https://" + authority + path
 	if r.URL.RawQuery != "" {
@@ -172,7 +173,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 		g.refuseLLM(w, rec, unbound)
 		return
 	}
-	if !c.to(to.Name(), to.Port(), nil, bound) {
+	if !c.to(to.Host(), to.Port(), nil, bound) {
 		g.refuseLLM(w, rec, refusal{http.StatusForbidden, "the workspace no longer binds the secret"})
 		return
 	}
@@ -191,7 +192,7 @@ func (g *Gateway) serveLLM(w http.ResponseWriter, r *http.Request) {
 	held.freeSent()
 	if err != nil {
 		if d, ok := errors.AsType[*core.AddressRefusal](err); ok {
-			g.ledger.Refuse(core.RefusedAddress{Workspace: ws.ID, Secret: b.Secret, Host: to.Name(), Port: to.Port()}, d.NotSet, g.conf.Now())
+			g.ledger.Refuse(core.RefusedAddress{Workspace: ws.ID, Secret: b.Secret, Host: to.Host(), Port: to.Port()}, d.NotSet, g.conf.Now())
 		}
 		var attrs []any
 		if runs {

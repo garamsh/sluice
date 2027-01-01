@@ -19,6 +19,7 @@ import (
 // prefixes the workspaces' own addresses are in and the caller's other ranges.
 type Rules struct {
 	listen     netip.Addr
+	services   []netip.AddrPort
 	workspaces []netip.Prefix
 	forbidden  []netip.Prefix
 	bySource   map[netip.Addr]Workspace
@@ -28,6 +29,31 @@ type Rules struct {
 	llmSockets map[string]string
 	// models are the model APIs of the LLM secrets the workspaces bind.
 	models map[SecretRef]ModelAPI
+}
+
+// WithHostServices returns r with services, the addresses of the gateway's own host that a workspace
+// may be let reach (sluice ADR 0037).
+func (r Rules) WithHostServices(services []netip.AddrPort) Rules {
+	r.services = services
+	return r
+}
+
+// ListsHostService reports whether at is one of the host services of r, and not at the address r
+// listens at.
+func (r Rules) ListsHostService(at netip.AddrPort) bool {
+	at = netip.AddrPortFrom(plain(at.Addr()), at.Port())
+	return at.Addr() != r.listen && slices.Contains(r.services, at)
+}
+
+// HostService returns the address of the gateway's host that w may reach for host and port, and the
+// zero Addr when there is none: host is that address itself, never a name, r lists it with port, and
+// w's destinations and internal destinations both name it (sluice ADR 0037).
+func (r Rules) HostService(w Workspace, host string, port uint16) netip.Addr {
+	a, err := netip.ParseAddr(host)
+	if err != nil || w.Reach(host, port) != ReachInternal || !r.ListsHostService(netip.AddrPortFrom(a, port)) {
+		return netip.Addr{}
+	}
+	return plain(a)
 }
 
 // ModelAPI is where an LLM secret's model API is: its host, and the addresses set for it.
@@ -313,6 +339,17 @@ func (d Destination) Matches(host string, port uint16) bool {
 
 // Name returns d's name, without the "*." of a wildcard, and "" when d is an address.
 func (d Destination) Name() string { return d.name }
+
+// Host returns what a request to d names: its address, or its name.
+func (d Destination) Host() string {
+	if d.addr.IsValid() {
+		return d.addr.String()
+	}
+	return d.name
+}
+
+// Addr returns the address d is, and the zero Addr when d is a name.
+func (d Destination) Addr() netip.Addr { return d.addr }
 
 // Wildcard reports whether d matches the names below its name rather than its name.
 func (d Destination) Wildcard() bool { return d.wildcard }

@@ -23,6 +23,8 @@ const (
 // addresses are in, on this host and others; and Forbidden, the caller's other ranges. FakeIP is the
 // part of FakeIPs the check admits, which the caller sets only for a destination named in a table
 // (sluice ADR 0024). Set are the addresses set for the destination, of those ReachInternal alone admits.
+// Service is the one address of Own that ReachInternal admits, the zero Addr for none: a host service
+// the connection is for (sluice ADR 0037).
 type Networks struct {
 	Own        []netip.Addr
 	Neighbours []netip.Prefix
@@ -30,6 +32,7 @@ type Networks struct {
 	Forbidden  []netip.Prefix
 	FakeIP     netip.Prefix
 	Set        Addresses
+	Service    netip.Addr
 }
 
 // Addresses are the addresses that are set for a destination: nil admits every one, and an empty one
@@ -171,6 +174,19 @@ func CheckAddress(a netip.Addr, n Networks, reach Reach) error {
 	return nil
 }
 
+// CheckHostService refuses an address that no host service may be: one no destination may be at,
+// whatever lists it, as a loopback, link-local or metadata address, and listen, the address the gateway
+// listens at (sluice ADR 0037).
+func CheckHostService(a, listen netip.Addr) error {
+	if err := CheckAddress(a, Networks{}, ReachInternal); err != nil {
+		return err
+	}
+	if plain(a) == listen {
+		return fmt.Errorf("%v is the gateway's listen address", a)
+	}
+	return nil
+}
+
 // check is CheckAddress of one form of an address, which is plain.
 func (n Networks) check(a netip.Addr, reach Reach) error {
 	inside := func(p netip.Prefix) bool { return p.Contains(a) }
@@ -187,7 +203,7 @@ func (n Networks) check(a netip.Addr, reach Reach) error {
 		}
 	}
 	for _, o := range n.Own {
-		if plain(o) == a {
+		if plain(o) == a && (reach != ReachInternal || a != n.Service) {
 			return fmt.Errorf("%v is the host's own", a)
 		}
 	}

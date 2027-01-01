@@ -212,7 +212,7 @@ func (g *Gateway) send(c *held, req *http.Request, limited *io.LimitedReader, st
 	stopUp := context.AfterFunc(g.ctx, func() { _ = up.Close() })
 	defer stopUp()
 	if to.verified {
-		upTLS, r := g.upstreamTLS(up, to.host)
+		upTLS, r := g.upstreamTLS(up, to.host, to.port)
 		if upTLS == nil {
 			g.refuse(c, rec, r)
 			return
@@ -247,7 +247,7 @@ const established = "HTTP/1.1 200 Connection established\r\n\r\n"
 // connect connects c's workspace ws, which may ask for host and port, to them as dial does, by to,
 // and c ends when a table no longer lets it go there.
 func (g *Gateway) connect(c *held, host string, port uint16, to toward, st *state, ws core.Workspace) (net.Conn, refusal) {
-	up, r, refused := g.dial(host, port, &st.Rules, way{ws.Reach(host, port), ws.AddressesOf(host, port), ws.Names(host, port), to})
+	up, r, refused := g.dial(host, port, &st.Rules, way{ws.Reach(host, port), ws.AddressesOf(host, port), ws.Names(host, port), to, st.HostService(ws, host, port)})
 	if up == nil {
 		g.ledger.Refuse(core.RefusedAddress{Workspace: ws.ID, Host: host, Port: port}, refused, g.conf.Now())
 		if named(host) && !ws.NamesHost(host) {
@@ -275,19 +275,23 @@ type toward struct {
 	alone bool
 }
 
-// way is how far a destination may lead, the addresses set for it, whether a table names it, and the
-// address of it the connection was going to.
+// way is how far a destination may lead, the addresses set for it, whether a table names it, the
+// address of it the connection was going to, and the host service it is, the zero Addr for none.
 type way struct {
 	reach  core.Reach
 	set    core.Addresses
 	listed bool
 	to     toward
+
+	service netip.Addr
 }
 
-// reached is an address the gateway connected to, and the least reach that admits it.
+// reached is an address the gateway connected to, the least reach that admits it, and whether it was
+// connected to as a host service.
 type reached struct {
-	addr  netip.AddrPort
-	needs core.Reach
+	addr    netip.AddrPort
+	needs   core.Reach
+	service bool
 }
 
 // connected is a connection dial made.
@@ -325,7 +329,7 @@ func (g *Gateway) dial(host string, port uint16, rules *core.Rules, w way) (*con
 	if err != nil {
 		return nil, hostUnknown, nil
 	}
-	networks.Set = w.set
+	networks.Set, networks.Service = w.set, w.service
 	if w.listed && named(host) {
 		networks.FakeIP = g.conf.FakeIP
 	}
@@ -356,7 +360,7 @@ func (g *Gateway) dial(host string, port uint16, rules *core.Rules, w way) (*con
 			if g.checkAddress(a, networks, core.ReachPublic) != nil {
 				needs = core.ReachInternal
 			}
-			return &connected{up, reached{netip.AddrPortFrom(a, port), needs}}, refusal{}, nil
+			return &connected{up, reached{netip.AddrPortFrom(a, port), needs, w.service.IsValid() && a.Unmap() == w.service}}, refusal{}, nil
 		}
 		r = refusal{http.StatusBadGateway, "the destination did not answer"}
 	}

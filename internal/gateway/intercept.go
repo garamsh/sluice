@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/garamsh/sluice/internal/core"
+	"github.com/garamsh/sluice/internal/roots"
 )
 
 // alpn is the one application protocol the gateway offers on either side of a connection it opens
@@ -44,7 +45,7 @@ func (g *Gateway) intercept(c net.Conn, h *held, up net.Conn, st *state, ws core
 		}
 		g.refuse(c, rec, r)
 	}
-	upTLS, r := g.upstreamTLS(up, rec.host)
+	upTLS, r := g.upstreamTLS(up, rec.host, rec.port)
 	if upTLS == nil {
 		refuse(r)
 		return
@@ -90,13 +91,22 @@ func (g *Gateway) intercept(c net.Conn, h *held, up net.Conn, st *state, ws core
 	_ = in.CloseWrite()
 }
 
-// upstreamTLS opens TLS over up to host, verifying its certificate for host against the gateway's
-// roots, and offering HTTP/1.1 alone. It returns nil and the refusal when that fails.
-func (g *Gateway) upstreamTLS(up net.Conn, host string) (*tls.Conn, refusal) {
+// upstreamTLS opens TLS over up to host and port, verifying its certificate for host against the
+// gateway's roots, or those of the destination's CA file alone, and offering HTTP/1.1 alone. It
+// returns nil and the refusal when that fails.
+func (g *Gateway) upstreamTLS(up net.Conn, host string, port uint16) (*tls.Conn, refusal) {
 	ctx, cancel := context.WithTimeout(g.ctx, requestTimeout)
 	defer cancel()
-	t := tls.Client(up, &tls.Config{ServerName: host, RootCAs: g.conf.Roots, NextProtos: alpn, MinVersion: tls.VersionTLS12})
+	conf := &tls.Config{ServerName: host, RootCAs: g.conf.Roots, MinVersion: tls.VersionTLS12}
+	if f := g.destinationRoots(host, port); f != nil {
+		conf = f.ClientConfig(host)
+	}
+	conf.NextProtos = alpn
+	t := tls.Client(up, conf)
 	if err := t.HandshakeContext(ctx); err != nil {
+		if errors.Is(err, roots.ErrNone) {
+			return nil, refusal{http.StatusBadGateway, noRoots}
+		}
 		if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
 			return nil, refusal{http.StatusBadGateway, "the destination's certificate did not verify for its host"}
 		}

@@ -146,7 +146,7 @@ func (g *Gateway) serveHTTP(c *held) {
 			return
 		}
 		req.URL.Scheme, req.URL.Host = "http", rec.host
-		g.send(c, req, limited, st, ws, rec, destination{rec.host, rec.port, false})
+		g.send(c, req, limited, st, ws, rec, destination{rec.host, rec.port, ws.Intercepts(rec.host, rec.port)})
 		return
 	}
 	if !ok || port != 80 {

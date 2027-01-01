@@ -47,6 +47,13 @@ func AuthorityPath(id string) string { return "/v1/workspaces/" + id + "/ca" }
 // gateway run on its own on a PC holds (mvmd ADR 0124 item 5), needs no listen address, and the gateway
 // then listens on no TCP address.
 //
+// HostServices are the addresses of the gateway's own host, each "<address>:<port>" as ParseHost
+// takes an address, that a workspace may be let reach: one opens only to a workspace whose Hosts and
+// Internal both name that address and port, by a connection or a request to the address itself and
+// never to a name that resolves to it (sluice ADR 0037). The gateway refuses a table that lists a
+// loopback, link-local or metadata address, or its Listen address. A gateway of a release before this
+// field refuses the whole table.
+//
 // Instance, when it is not empty, is the Health.Instance of the one process that may take the table:
 // any other answers 409 and keeps the table it holds (sluice ADR 0027).
 //
@@ -59,6 +66,7 @@ type Table struct {
 	Listen            netip.Addr     `json:"listen,omitzero"`
 	WorkspacePrefixes []netip.Prefix `json:"workspacePrefixes,omitempty"`
 	Forbidden         []netip.Prefix `json:"forbidden"`
+	HostServices      []string       `json:"hostServices,omitempty"`
 	Workspaces        []Workspace    `json:"workspaces"`
 	Secrets           []Secret       `json:"secrets,omitempty"`
 }
@@ -75,8 +83,8 @@ type Table struct {
 // at a private address, on a network an interface of the gateway's host is in, or in one of the
 // table's forbidden prefixes. One opens such an address only to
 // this workspace, and only when Hosts names the same name or address and port exactly; it opens no loopback,
-// link-local, metadata, unspecified or multicast address, none of the gateway's host's own and none
-// in the table's workspacePrefixes (sluice ADR 0019).
+// link-local, metadata, unspecified or multicast address, none of the gateway's host's own but one of the
+// table's HostServices, and none in the table's workspacePrefixes (sluice ADR 0019, 0037).
 //
 // InternalAddresses are, by an entry of Internal as it is written there, the addresses that
 // destination may be at of those Internal opens to it, each an address or a prefix: any for an entry
@@ -185,6 +193,7 @@ type ErrorAnswer struct {
 // Rules is a table that checked, in the form the gateway answers connections from.
 type Rules struct {
 	listen     netip.Addr
+	services   []netip.AddrPort
 	workspaces []netip.Prefix
 	forbidden  []netip.Prefix
 	bySource   map[netip.Addr]Allowed
@@ -265,11 +274,22 @@ func (t Table) Check() (Rules, error) {
 	if err := checkPrefixes("forbidden", t.Forbidden); err != nil {
 		return Rules{}, err
 	}
+	if len(t.HostServices) > MaxHosts {
+		return Rules{}, fmt.Errorf("the table names more than %d hostServices", MaxHosts)
+	}
+	var services []netip.AddrPort
+	for i, s := range t.HostServices {
+		at, err := parseAddrPort(s)
+		if err != nil {
+			return Rules{}, fmt.Errorf("hostServices[%d]: %w", i, err)
+		}
+		services = append(services, at)
+	}
 	secrets, err := checkSecrets(t.Secrets)
 	if err != nil {
 		return Rules{}, err
 	}
-	r := Rules{listen: t.Listen, workspaces: t.WorkspacePrefixes, forbidden: t.Forbidden, bySource: make(map[netip.Addr]Allowed, len(t.Workspaces)),
+	r := Rules{listen: t.Listen, services: services, workspaces: t.WorkspacePrefixes, forbidden: t.Forbidden, bySource: make(map[netip.Addr]Allowed, len(t.Workspaces)),
 		bySocket: map[string]Allowed{}, llmSockets: map[string]string{}, secrets: make(map[SecretRef]Secret, len(t.Secrets))}
 	for _, s := range t.Secrets {
 		r.secrets[s.SecretRef] = s
@@ -312,7 +332,7 @@ func (t Table) Check() (Rules, error) {
 			a.Container = *w.Container
 		}
 		for j, h := range w.Hosts {
-			d, err := parseHost(h)
+			d, err := ParseHost(h)
 			if err != nil {
 				return Rules{}, fmt.Errorf("workspaces[%d].hosts[%d]: %w", i, j, err)
 			}
@@ -360,6 +380,9 @@ func (t Table) Check() (Rules, error) {
 	}
 	return r, nil
 }
+
+// HostServices returns the table's HostServices, parsed.
+func (r Rules) HostServices() []netip.AddrPort { return slices.Clone(r.services) }
 
 // checkPrefixes refuses a prefix of ps, the table's field name, that is not in its masked form or
 // that is of IPv4 addresses mapped into IPv6, which would hold no address: each is checked as IPv4.

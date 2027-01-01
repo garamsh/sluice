@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"net/netip"
 	"slices"
 	"sync"
 	"time"
@@ -51,8 +52,9 @@ type CA struct {
 	leaves map[string]*tls.Certificate
 }
 
-// New makes a CA for the workspace id that permits the names of hosts and no other: a host's name
-// for an exact destination, and the names below it for a wildcard. hosts must not be empty, since
+// New makes a CA for the workspace id that permits the names and addresses of hosts and no other: a
+// host's name for an exact destination, the names below it for a wildcard, and an address for itself
+// alone (sluice ADR 0037). hosts must not be empty, since
 // a CA with no permitted name would be constrained by nothing.
 func New(id string, hosts []core.Destination, now time.Time) (*CA, error) {
 	if len(hosts) == 0 {
@@ -66,6 +68,12 @@ func New(id string, hosts []core.Destination, now time.Time) (*CA, error) {
 	if err != nil {
 		return nil, err
 	}
+	names, addresses := permitted(hosts)
+	// A CA with no permitted name of one kind would be constrained in none of that kind: with no name,
+	// one that no destination is, and with no address of a family, the whole family excluded.
+	if len(names) == 0 {
+		names = []string{noName}
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber:                serial,
 		Subject:                     pkix.Name{CommonName: "sluice workspace " + id},
@@ -77,12 +85,9 @@ func New(id string, hosts []core.Destination, now time.Time) (*CA, error) {
 		IsCA:                        true,
 		MaxPathLenZero:              true,
 		PermittedDNSDomainsCritical: true,
-		PermittedDNSDomains:         permitted(hosts),
-		// Every address is excluded, so the CA vouches for no IP address a leaf could name.
-		ExcludedIPRanges: []*net.IPNet{
-			{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)},
-			{IP: net.IPv6zero, Mask: net.CIDRMask(0, 128)},
-		},
+		PermittedDNSDomains:         names,
+		PermittedIPRanges:           addresses,
+		ExcludedIPRanges:            excluded(addresses),
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -95,17 +100,42 @@ func New(id string, hosts []core.Destination, now time.Time) (*CA, error) {
 	return &CA{hosts: slices.Clone(hosts), cert: cert, key: key, leaves: map[string]*tls.Certificate{}}, nil
 }
 
+// noName is the name a CA made for addresses alone permits: one under .invalid, which is no
+// destination's (RFC 2606).
+const noName = "sluice.invalid"
+
 // permitted returns the name constraints of hosts: a name, which X.509 reads as the name and every
-// name below it, for an exact destination, and ".name", the names below it alone, for a wildcard.
-func permitted(hosts []core.Destination) []string {
-	var out []string
+// name below it, for an exact destination, ".name", the names below it alone, for a wildcard, and the
+// range of itself alone for an address.
+func permitted(hosts []core.Destination) (names []string, addresses []*net.IPNet) {
 	for _, h := range hosts {
+		if a := h.Addr(); a.IsValid() {
+			n := &net.IPNet{IP: a.AsSlice(), Mask: net.CIDRMask(a.BitLen(), a.BitLen())}
+			if !slices.ContainsFunc(addresses, func(o *net.IPNet) bool { return o.IP.Equal(n.IP) }) {
+				addresses = append(addresses, n)
+			}
+			continue
+		}
 		c := h.Name()
 		if h.Wildcard() {
 			c = "." + c
 		}
-		if !slices.Contains(out, c) {
-			out = append(out, c)
+		if !slices.Contains(names, c) {
+			names = append(names, c)
+		}
+	}
+	return names, addresses
+}
+
+// excluded returns every address of each family that addresses holds none of.
+func excluded(addresses []*net.IPNet) []*net.IPNet {
+	var out []*net.IPNet
+	for _, family := range []*net.IPNet{
+		{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)},
+		{IP: net.IPv6zero, Mask: net.CIDRMask(0, 128)},
+	} {
+		if !slices.ContainsFunc(addresses, func(a *net.IPNet) bool { return len(a.IP) == len(family.IP) }) {
+			out = append(out, family)
 		}
 	}
 	return out
@@ -171,10 +201,18 @@ func (c *CA) issue(host string, now time.Time) (*tls.Certificate, error) {
 	if c.cert.NotAfter.Before(end) {
 		end = c.cert.NotAfter
 	}
+	var names []string
+	var addresses []net.IP
+	if a, err := netip.ParseAddr(host); err == nil {
+		addresses = []net.IP{a.Unmap().AsSlice()}
+	} else {
+		names = []string{host}
+	}
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: host},
-		DNSNames:     []string{host},
+		DNSNames:     names,
+		IPAddresses:  addresses,
 		NotBefore:    now.Add(-skew),
 		NotAfter:     end,
 		KeyUsage:     x509.KeyUsageDigitalSignature,

@@ -54,24 +54,33 @@ func ParseDestination(s string) (Destination, error) {
 	return d, nil
 }
 
-// parseHost takes a destination of a workspace's Hosts: one ParseDestination takes, or an IP address
-// with its port, "192.0.2.7:5432" or "[2001:db8::7]:5432", in the form netip writes, with no zone and
-// not an IPv4 one mapped into IPv6 (sluice ADR 0029).
-func parseHost(s string) (Destination, error) {
-	at, err := netip.ParseAddrPort(s)
-	if err != nil {
+// ParseHost takes a destination of a workspace's or a secret's Hosts: one ParseDestination takes, or
+// an IP address with its port, "192.0.2.7:5432" or "[2001:db8::7]:5432", in the form netip writes, with
+// no zone and not an IPv4 one mapped into IPv6 (sluice ADR 0029, 0037).
+func ParseHost(s string) (Destination, error) {
+	if _, err := netip.ParseAddrPort(s); err != nil {
 		return ParseDestination(s)
 	}
-	if at.Port() == 0 || at.Addr().Zone() != "" || at.Addr().Is4In6() || at.String() != s {
-		return Destination{}, fmt.Errorf("%q is not an IP address in its shortest form, with no zone, and a port of 1 to 65535", s)
+	at, err := parseAddrPort(s)
+	if err != nil {
+		return Destination{}, err
 	}
 	return Destination{addr: at.Addr(), port: at.Port()}, nil
 }
 
-// parseInternal takes a destination of a workspace's Internal: one parseHost takes that names its port
+// parseAddrPort takes an IP address with its port, as ParseHost has it.
+func parseAddrPort(s string) (netip.AddrPort, error) {
+	at, err := netip.ParseAddrPort(s)
+	if err != nil || at.Port() == 0 || at.Addr().Zone() != "" || at.Addr().Is4In6() || at.String() != s {
+		return netip.AddrPort{}, fmt.Errorf("%q is not an IP address in its shortest form, with no zone, and a port of 1 to 65535", s)
+	}
+	return at, nil
+}
+
+// parseInternal takes a destination of a workspace's Internal: one ParseHost takes that names its port
 // and has no "*.".
 func parseInternal(s string) (Destination, error) {
-	d, err := parseHost(s)
+	d, err := ParseHost(s)
 	switch {
 	case err != nil:
 		return Destination{}, err
@@ -156,11 +165,11 @@ func below(a, b string) bool {
 	return ok && under != ""
 }
 
-// overlap returns what d and o both match, which is one of them since a destination is one name or
-// every name below one, and false when they match nothing in common.
+// overlap returns what d and o both match, which is one of them since a destination is one address,
+// one name or every name below one, and false when they match nothing in common.
 func (d Destination) overlap(o Destination) (Destination, bool) {
 	switch {
-	case d.port != o.port:
+	case d.port != o.port || d.addr != o.addr:
 		return Destination{}, false
 	case d.wildcard == o.wildcard && d.name == o.name:
 		return d, true

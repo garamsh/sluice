@@ -142,3 +142,19 @@ func TestFile_RefusesAServerOfAnotherNameOrWithNoName(t *testing.T) {
 	assert.ErrorContains(t, handshake(t, f.ClientConfig("other.garam.svc"), a), "other.garam.svc")
 	assert.ErrorContains(t, handshake(t, f.ClientConfig(""), a), "no server name")
 }
+
+func TestFollow_TakesAFileThatHoldsNoCertificateAndVerifiesNothingUntilItDoes(t *testing.T) {
+	a := newAuthority(t)
+	path := filepath.Join(t.TempDir(), "ca.pem")
+	f := roots.Follow(path, slog.New(slog.DiscardHandler))
+	assert.Nil(t, f.Pool(), "no file")
+	assert.ErrorIs(t, handshake(t, f.ClientConfig("127.0.0.1"), a), roots.ErrNone)
+
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+	assert.Nil(t, f.Pool(), "an empty file")
+	require.NoError(t, os.WriteFile(path, []byte("no certificate"), 0o600))
+	assert.Nil(t, f.Pool())
+
+	require.NoError(t, os.WriteFile(path, a.root, 0o600))
+	assert.NoError(t, handshake(t, f.ClientConfig("127.0.0.1"), a))
+}

@@ -4,6 +4,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"encoding/pem"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
@@ -189,4 +190,33 @@ func TestCA_IssuesTheLeafAsTheInsideNamesIt(t *testing.T) {
 
 	_, err = c.Issue("other.example.com", 443, now)
 	assert.ErrorIs(t, err, ca.ErrNotCovered)
+}
+
+func TestCA_IssuesALeafForAnAddressThatVerifiesForItAloneAndComesBackFromItsFile(t *testing.T) {
+	at := netip.MustParseAddr("192.0.2.7")
+	state := t.TempDir()
+	hosts := []core.Destination{core.NewAddressDestination(at, 7443)}
+	first := ca.NewStore(state)
+	c, err := ca.New("ws", hosts, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, first.Save("ws", c))
+
+	all, err := ca.NewStore(state).LoadAll()
+	require.NoError(t, err)
+	again := all["ws"]
+	require.NotNil(t, again)
+	assert.Equal(t, c.CertificatePEM(), again.CertificatePEM())
+	assert.True(t, again.Covers(at.String(), 7443))
+	assert.False(t, again.Covers(at.String(), 443))
+	leaf, err := again.Issue(at.String(), 7443, time.Now())
+	require.NoError(t, err)
+	parsed, err := x509.ParseCertificate(leaf.Chain[0])
+	require.NoError(t, err)
+	assert.Empty(t, parsed.DNSNames)
+	_, err = parsed.Verify(x509.VerifyOptions{Roots: roots(t, c), DNSName: at.String()})
+	require.NoError(t, err)
+	_, err = parsed.Verify(x509.VerifyOptions{Roots: roots(t, c), DNSName: "192.0.2.8"})
+	assert.Error(t, err)
+	_, err = again.Issue("192.0.2.8", 7443, time.Now())
+	assert.Error(t, err)
 }

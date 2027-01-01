@@ -145,22 +145,24 @@ func TestGateway_RefusesThePlaceholderOfASecretWithAHeaderAnywhereElse(t *testin
 func TestGateway_RefusesThePlaceholderOfASecretWithAHeaderInATrailer(t *testing.T) {
 	f, hits := secretFixture(t, []string{"api.github.com"}, bearer)
 	// send writes a chunked request with an undeclared trailer, which no http.Client sends.
-	send := func(trailer string) string {
+	send := func(header, trailer string) string {
 		c, err := net.Dial("tcp", f.gatewayAddr())
 		require.NoError(t, err)
 		defer func() { _ = c.Close() }()
 		require.NoError(t, c.SetDeadline(time.Now().Add(10*time.Second)))
 		_, err = io.WriteString(c, "POST http://api.github.com/x HTTP/1.1\r\nHost: api.github.com\r\n"+
-			"Authorization: Bearer GH_TOKEN\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nk\r\n0\r\nX-After: "+trailer+"\r\n\r\n")
+			"Authorization: "+header+"\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nk\r\n0\r\nX-After: "+trailer+"\r\n\r\n")
 		require.NoError(t, err)
 		b, err := io.ReadAll(c)
 		require.NoError(t, err)
 		return string(b)
 	}
 
-	require.True(t, strings.HasPrefix(send("plain"), "HTTP/1.1 200 "), "control: a trailer without the placeholder")
-	answer := send("GH_TOKEN")
-	assert.True(t, strings.HasPrefix(answer, "HTTP/1.1 403 "), "%q", answer)
+	require.True(t, strings.HasPrefix(send("Bearer GH_TOKEN", "plain"), "HTTP/1.1 200 "), "control: a trailer without the placeholder")
+	for what, header := range map[string]string{"beside the header": "Bearer GH_TOKEN", "alone": "Bearer other"} {
+		answer := send(header, "GH_TOKEN")
+		assert.True(t, strings.HasPrefix(answer, "HTTP/1.1 403 "), "%s: %q", what, answer)
+	}
 	assert.EqualValues(t, 1, hits.Load())
 }
 

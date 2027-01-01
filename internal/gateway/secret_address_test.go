@@ -1,6 +1,7 @@
 package gateway_test
 
 import (
+	"bufio"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -362,4 +363,128 @@ func TestGateway_PutsAnLLMKeyInARequestToAnAddress(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 	assert.EqualValues(t, 1, hits.Load())
 	assert.Equal(t, []netip.AddrPort{at}, f.dials())
+}
+
+func TestGateway_OpensTLSAtAnAddressTakenOnPort80(t *testing.T) {
+	at := netip.AddrPortFrom(publicAddr, 443)
+	plain := netip.AddrPortFrom(publicAddr, 80)
+	for name, tt := range map[string]struct {
+		internet bool
+		hosts    []string
+	}{
+		"on the internet":                {true, []string{at.String()}},
+		"off it":                         {false, []string{at.String()}},
+		"with port 80 in hosts, as well": {false, []string{at.String(), plain.String()}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tr := redirected(t, plain)
+			is := newIssuer(t)
+			tr.roots.AddCert(is.cert)
+			tr.serveNamed(is, nil, publicAddr)
+			tb := addressTable(at)
+			tb.Workspaces[0].Hosts, tb.Workspaces[0].Internet = tt.hosts, tt.internet
+			require.NoError(t, tr.gw.SetTable(tb))
+			url := "http://" + publicAddr.String() + "/x"
+			sendsTheSecret(t, tr.fixture, tr.client(nil), url, at)
+
+			hits := tr.serveNamed(is, nil, publicAddr2) // a certificate for another address
+			status, _, answer := do(t, tr.client(nil), newRequest(t, http.MethodGet, url, "", "Authorization", "Bearer GH_TOKEN"))
+			assert.Equal(t, http.StatusBadGateway, status)
+			assert.Contains(t, answer, "did not verify")
+			assert.Zero(t, hits.Load())
+		})
+	}
+}
+
+// Where the gateway would open TLS for a request on port 80, its Host is the address the connection
+// was going to, or the request is refused.
+func TestGateway_RefusesAHostThatIsNotTheAddressTheConnectionWasGoingTo(t *testing.T) {
+	secretAt, other := netip.AddrPortFrom(publicAddr, 443), netip.AddrPortFrom(publicAddr2, 443)
+	for name, tt := range map[string]struct {
+		internet bool
+		dst      netip.Addr
+		hosts    []string
+		host     string
+	}{
+		"another address, on the internet":        {true, publicAddr, []string{secretAt.String()}, publicAddr2.String()},
+		"another port of the address":             {true, publicAddr, []string{secretAt.String()}, publicAddr.String() + ":443"},
+		"no Host":                                 {true, publicAddr, []string{secretAt.String()}, ""},
+		"another address than the one hosts name": {false, publicAddr2, []string{secretAt.String(), other.String()}, publicAddr.String()},
+		"a connection to an address not in hosts": {false, publicAddr2, []string{secretAt.String()}, publicAddr.String()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// send sends one request on a connection that was going to dst on port 80.
+			send := func(dst netip.Addr, host string) (int, int, []netip.AddrPort) {
+				tr := redirected(t, netip.AddrPortFrom(dst, 80))
+				is := newIssuer(t)
+				tr.roots.AddCert(is.cert)
+				hits := tr.serveNamed(is, nil, publicAddr, publicAddr2)
+				tb := addressTable(secretAt)
+				tb.Workspaces[0].Hosts, tb.Workspaces[0].Internet = tt.hosts, tt.internet
+				if len(tt.hosts) > 1 {
+					tb.Secrets = []egressapi.Secret{secret{Value: value}.seal(github, tt.hosts...)}
+				}
+				require.NoError(t, tr.gw.SetTable(tb))
+
+				c := dialFrom(t, loopback, tr.addr(httpPort))
+				request := "GET /x HTTP/1.1\r\nHost: " + host + "\r\nAuthorization: Bearer GH_TOKEN\r\n\r\n"
+				_, err := io.WriteString(c, request)
+				require.NoError(t, err)
+				resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+				require.NoError(t, err)
+				defer func() { _ = resp.Body.Close() }()
+				return resp.StatusCode, int(hits.Load()), tr.dials()
+			}
+
+			status, hits, dials := send(tt.dst, tt.host)
+			assert.Equal(t, http.StatusMisdirectedRequest, status)
+			assert.Zero(t, hits)
+			assert.Empty(t, dials)
+			status, _, _ = send(publicAddr, publicAddr.String())
+			assert.Equal(t, http.StatusOK, status, "control: Host is where the connection was going")
+		})
+	}
+}
+
+// The LLM listener and a token provider reach no host service, though the table lists the address.
+func TestGateway_OpensNoHostServiceToTheLLMListenerNorATokenProvider(t *testing.T) {
+	t.Run("the LLM listener", func(t *testing.T) {
+		at := netip.AddrPortFrom(hostAddr, 443)
+		f := newFixture(t)
+		is := newIssuer(t)
+		f.roots.AddCert(is.cert)
+		hits := f.serveNamed(is, nil, hostAddr)
+		tb := llmTable(egressapi.LLMAnthropic)
+		tb.Workspaces[0].Hosts, tb.Workspaces[0].Internal = []string{at.String()}, []string{at.String()}
+		tb.HostServices = []string{at.String()}
+		tb.Secrets = []egressapi.Secret{secret{Value: llmKey, Provider: egressapi.ProviderLLM,
+			LLM: &egressapi.LLM{Provider: egressapi.LLMAnthropic, AllowedModels: []string{"m-a"}}}.seal(claude, at.String())}
+		require.NoError(t, f.gw.SetTable(tb))
+
+		resp := f.llmRequest(loopback, "claude", "X-Api-Key", llmPlaceholder, "m-a")
+		assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+		assert.Zero(t, hits.Load())
+		assert.Empty(t, f.dials())
+		resp, _, _ = f.send(connectTo(at.String()))
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "control: the workspace itself reaches it")
+	})
+	t.Run("a token provider", func(t *testing.T) {
+		at := netip.AddrPortFrom(hostAddr, 443)
+		f, _ := secretFixture(t, []string{"api.github.com"}, secret{})
+		e := &tokenEndpoint{oauth: true}
+		f.serveTokens(e, hostAddr)
+		tb := secretTable([]string{"api.github.com"}, secret{Value: marker + "refresh", Provider: egressapi.ProviderOAuthRefresh,
+			OAuth: &egressapi.OAuthRefresh{TokenURL: "https://" + at.String() + "/token", ClientID: "client",
+				ClientAuth: egressapi.ClientAuthPost, ClientSecret: marker + "clientsecret"}})
+		tb.HostServices = []string{at.String()}
+		tb.Workspaces[0].Hosts = append(tb.Workspaces[0].Hosts, at.String())
+		tb.Workspaces[0].Internal = []string{at.String()}
+		require.NoError(t, f.gw.SetTable(tb))
+
+		status, _, answer := do(t, f.client(), newRequest(t, http.MethodGet, "https://api.github.com/x", "", "Authorization", "Bearer GH_TOKEN"))
+		assert.Equal(t, http.StatusBadGateway, status)
+		assert.Contains(t, answer, "addresses a workspace may not reach")
+		assert.NotContains(t, f.dials(), at)
+		assert.Zero(t, e.count())
+	})
 }

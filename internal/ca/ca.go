@@ -201,16 +201,19 @@ func (c *CA) issue(host string, now time.Time) (*tls.Certificate, error) {
 	if c.cert.NotAfter.Before(end) {
 		end = c.cert.NotAfter
 	}
+	var subject pkix.Name
 	var names []string
 	var addresses []net.IP
 	if a, err := netip.ParseAddr(host); err == nil {
+		// No subject: OpenSSL reads a common name as a DNS name when a certificate has none among
+		// its alternative names, and holds an IPv4 address there to the CA's name constraints.
 		addresses = []net.IP{a.Unmap().AsSlice()}
 	} else {
-		names = []string{host}
+		subject.CommonName, names = host, []string{host}
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: host},
+		Subject:      subject,
 		DNSNames:     names,
 		IPAddresses:  addresses,
 		NotBefore:    now.Add(-skew),

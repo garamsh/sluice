@@ -145,16 +145,51 @@ func (g *Gateway) serveHTTP(c *held) {
 			g.refuse(c, rec, refusal{http.StatusForbidden, reason})
 			return
 		}
-		req.URL.Scheme, req.URL.Host = "http", rec.host
-		g.send(c, req, limited, st, ws, rec, destination{rec.host, rec.port, ws.Intercepts(rec.host, rec.port)})
+		req.URL.Scheme, req.URL.Host = "http", urlHost(rec.host)
+		to := destination{rec.host, rec.port, ws.Intercepts(rec.host, rec.port)}
+		if rec.port == 80 {
+			// As the URL with no port that the proxy takes: 443 where a bound secret goes there.
+			to, _ = route(req.URL, ws)
+			rec.port = to.port
+		}
+		if to.verified && !(ok && g.goingToHost(c.Conn, host, port)) {
+			g.refuse(c, rec, misdirected)
+			return
+		}
+		g.send(c, req, limited, st, ws, rec, to)
 		return
 	}
 	if !ok || port != 80 {
 		g.refuse(c, rec, refusal{http.StatusBadRequest, "the request's Host does not name a host on port 80"})
 		return
 	}
-	req.URL.Scheme, req.URL.Host = "http", host
+	req.URL.Scheme, req.URL.Host = "http", urlHost(host)
+	// An address in Host gets a secret only when the connection was going there.
+	if to, permitted := route(req.URL, ws); permitted && to.verified && !named(host) && !g.goingToHost(c.Conn, host, port) {
+		rec.port = to.port
+		g.refuse(c, rec, misdirected)
+		return
+	}
 	g.forward(c, req, limited, st, ws, rec)
+}
+
+// misdirected is the refusal of a request whose Host is not the address its connection was going to,
+// where the gateway would open TLS (sluice ADR 0037).
+var misdirected = refusal{http.StatusMisdirectedRequest, "the request's Host is not the address and port the connection was going to"}
+
+// goingToHost reports whether the redirected connection c was going to host, an IP address, and port.
+func (g *Gateway) goingToHost(c net.Conn, host string, port uint16) bool {
+	dst, err := g.conf.OriginalDst(c)
+	a, perr := netip.ParseAddr(host)
+	return err == nil && perr == nil && a.Unmap() == dst.Addr().Unmap() && port == dst.Port()
+}
+
+// urlHost returns host as a URL holds it: an IPv6 address in brackets.
+func urlHost(host string) string {
+	if a, err := netip.ParseAddr(host); err == nil && a.Is6() {
+		return "[" + host + "]"
+	}
+	return host
 }
 
 // named reports whether host is a name, and not empty or an IP address.

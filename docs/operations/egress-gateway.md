@@ -327,6 +327,11 @@ A workspace may reach a node's own service at a fixed address ([ADR 0037](../arc
 - **Do not list loopback, link-local, a metadata service or the table's listen address.** The gateway refuses the whole table.
 - **Upgrade the gateway first.** One of an earlier release refuses a table with `hostServices`.
 
+To go back to an earlier release:
+
+1. **On the release that runs,** set a table without `hostServices` and without every workspace that was given a secret for an address. That removes their CAs.
+2. **Install the earlier release,** and give it only tables with no `hostServices` and no address in a secret's `hosts`.
+
 ## Trust a CA for some destinations alone
 
 Give the gateway the CA's PEM file and the destinations it signs for, once for each file ([ADR 0038](../architecture/adr/0038-a-flag-gives-a-destination-a-ca-file-of-its-own-which-stands-for-the-hosts-trust-store-there-and-nowhere-else.md)):
@@ -338,7 +343,8 @@ Give the gateway the CA's PEM file and the destinations it signs for, once for e
 - **Write each destination as the request names it,** a name or an IP address, with its port. One for a name does not cover its address.
 - **The host's roots no longer count there.** A destination a public CA signs is refused while it is listed.
 - **Replace the file to change the CA.** The next connection reads it; the gateway is not restarted.
-- **A missing or empty file refuses its destinations** with 502 until the file holds a certificate.
+- **Until a certificate is first read, its destinations are refused** with 502.
+- **Deleting or emptying the file does not withdraw the CA.** The gateway keeps trusting the one it last read. To stop trusting it, put another CA in the file, or restart the gateway.
 
 ## Reach a database or a device with no proxy
 
